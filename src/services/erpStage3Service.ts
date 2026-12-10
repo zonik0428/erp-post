@@ -1,0 +1,2715 @@
+import {
+  collection,
+  doc,
+  getCountFromServer,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  startAfter,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+  type DocumentData,
+  type QueryConstraint,
+  type QueryDocumentSnapshot,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { readSheet } from 'read-excel-file/browser';
+import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
+import { db } from '../lib/firebase.ts';
+import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
+import type {
+  Branch,
+  BranchProductConfig,
+  Brand,
+  Category,
+  InventoryBalance,
+  InventoryMovement,
+  InventoryMovementType,
+  PriceHistoryEntry,
+  Product,
+  StockTransfer,
+  StockTransferItem,
+  Warehouse,
+} from '../types/erp.ts';
+import { recordAuditLog } from './erpStage1Service.ts';
+
+function sanitizeDocId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 128);
+}
+
+function sanitizeSku(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9._-]/g, '-')
+    .slice(0, 48);
+}
+
+function truncate(raw: string, max: number): string {
+  return raw.trim().slice(0, max);
+}
+
+function nonNegNumber(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.round(num * 1000) / 1000;
+}
+
+function nonNegInt(val: unknown, fallback = 0): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.trunc(num);
+}
+
+export function normalizeSafeImageUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    if (trimmed.length > 60000) {
+      throw new Error('La imagen seleccionada supera el tamaño máximo permitido.');
+    }
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed.slice(0, 400);
+    }
+  } catch {
+    // URL inválida
+  }
+  throw new Error('La imagen debe ser un archivo válido del equipo o una URL http(s)://');
+}
+
+function timestampToMs(value?: Timestamp | null): number {
+  if (!value) return 0;
+  try {
+    return value.toMillis();
+  } catch {
+    return 0;
+  }
+}
+
+// ============================================================
+// SUSCRIPCIONES EN TIEMPO REAL
+// ============================================================
+
+export function subscribeCategories(
+  isAdminUser: boolean,
+  onData: (items: Category[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'categories';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(250))
+    : query(collection(db, path), where('isActive', '==', true), limit(250));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Category, 'id'>) }));
+      list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeBrands(
+  isAdminUser: boolean,
+  onData: (items: Brand[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'brands';
+  const q = isAdminUser
+    ? query(collection(db, path), limit(250))
+    : query(collection(db, path), where('isActive', '==', true), limit(250));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Brand, 'id'>) }));
+      list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeProducts(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: Product[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'products';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+
+  if (hasGlobalScope) {
+    const q = query(collection(db, path), limit(600));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+        list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+  }
+
+  // Consulta particionada para cumplir reglas de aislamiento por sede
+  const globalMap = new Map<string, Product>();
+  const branchMap = new Map<string, Product>();
+  const emitMerged = () => {
+    const merged = new Map<string, Product>([...globalMap, ...branchMap]);
+    const list = Array.from(merged.values());
+    list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    onData(list);
+  };
+
+  const unsubs: Unsubscribe[] = [];
+  unsubs.push(
+    onSnapshot(
+      query(collection(db, path), where('isGlobal', '==', true), limit(450)),
+      (snap) => {
+        globalMap.clear();
+        snap.docs.forEach((d) => globalMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    )
+  );
+
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (scopes.length > 0) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, path), where('exclusiveBranchCode', 'in', scopes), limit(150)),
+        (snap) => {
+          branchMap.clear();
+          snap.docs.forEach((d) => branchMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+          emitMerged();
+        },
+        (error) => {
+          try {
+            handleFirestoreError(error, OperationType.LIST, path);
+          } catch (e) {
+            onError(e instanceof Error ? e : new Error(String(e)));
+          }
+        }
+      )
+    );
+  }
+
+  return () => unsubs.forEach((u) => u());
+}
+
+export function subscribeBranchProductConfigs(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: BranchProductConfig[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'branch_product_configs';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobalScope && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobalScope
+    ? query(collection(db, path), limit(600))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(600));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchProductConfig, 'id'>) }));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribePriceHistory(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: PriceHistoryEntry[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'price_history';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = ['GLOBAL', ...branchScope.filter((s) => s && s !== 'ALL')].slice(0, 10);
+
+  const q = hasGlobalScope
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(200))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(200));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PriceHistoryEntry, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeInventoryBalances(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: InventoryBalance[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'inventory_balances';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobalScope && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobalScope
+    ? query(collection(db, path), limit(700))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(700));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }));
+      list.sort((a, b) => a.productName.localeCompare(b.productName, 'es'));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeInventoryMovements(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: InventoryMovement[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'inventory_movements';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobalScope && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobalScope
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(350))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(350));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeStockTransfers(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: StockTransfer[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'stock_transfers';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+
+  if (hasGlobalScope) {
+    const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(200));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+        list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+  }
+
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const fromMap = new Map<string, StockTransfer>();
+  const toMap = new Map<string, StockTransfer>();
+  const emitMerged = () => {
+    const merged = new Map<string, StockTransfer>([...fromMap, ...toMap]);
+    const list = Array.from(merged.values());
+    list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+    onData(list);
+  };
+
+  const unsubs: Unsubscribe[] = [
+    onSnapshot(
+      query(collection(db, path), where('fromBranchCode', 'in', scopes), limit(150)),
+      (snap) => {
+        fromMap.clear();
+        snap.docs.forEach((d) => fromMap.set(d.id, { id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    ),
+    onSnapshot(
+      query(collection(db, path), where('toBranchCode', 'in', scopes), limit(150)),
+      (snap) => {
+        toMap.clear();
+        snap.docs.forEach((d) => toMap.set(d.id, { id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    ),
+  ];
+
+  return () => unsubs.forEach((u) => u());
+}
+
+// ============================================================
+// INICIALIZACIÓN EXPLÍCITA DE CATEGORÍAS Y MARCAS COMERCIALES
+// ============================================================
+
+export async function initializeBaseCategoriesAndBrands(
+  actorUid: string,
+  actorName: string
+): Promise<boolean> {
+  const existingCats = await getDocs(query(collection(db, 'categories'), limit(1)));
+  if (!existingCats.empty) {
+    return false;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    const baseCategories = [
+      { id: 'cat_hogar', name: 'Hogar y Cocina' },
+      { id: 'cat_belleza', name: 'Belleza y Cuidado Personal' },
+      { id: 'cat_tecnologia', name: 'Tecnología y Accesorios' },
+      { id: 'cat_juguetes', name: 'Juguetes y Regalos' },
+      { id: 'cat_navidad', name: 'Artículos Navideños' },
+      { id: 'cat_otros', name: 'Otros Productos' },
+    ];
+
+    for (const c of baseCategories) {
+      batch.set(doc(db, 'categories', c.id), {
+        name: c.name,
+        parentId: '',
+        parentName: '',
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const baseBrands = [
+      { id: 'brand_importado', name: 'Importado / Estándar' },
+      { id: 'brand_veronica_select', name: 'Verónica Select' },
+    ];
+
+    for (const b of baseBrands) {
+      batch.set(doc(db, 'brands', b.id), {
+        name: b.name,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
+
+    await recordAuditLog({
+      actorUid,
+      actorName,
+      module: 'productos',
+      action: 'INIT_CATEGORIES_BRANDS',
+      entityType: 'catalog_base',
+      entityId: 'initial_categories_brands',
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: { categories: baseCategories.length, brands: baseBrands.length },
+      result: 'success',
+      summary: 'Inicialización de 6 categorías comerciales y 2 marcas base del catálogo.',
+    });
+
+    return true;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'categories');
+  }
+}
+
+// ============================================================
+// CATEGORÍAS Y MARCAS
+// ============================================================
+
+export async function saveCategory(params: {
+  actorUid: string;
+  actorName: string;
+  existing: Category | null;
+  name: string;
+  parentId: string;
+  parentName: string;
+  isActive: boolean;
+}): Promise<void> {
+  const cleanName = truncate(params.name, 80);
+  if (cleanName.length < 2) {
+    throw new Error('El nombre de la categoría debe tener al menos 2 caracteres.');
+  }
+  const catId = params.existing ? params.existing.id : sanitizeDocId(`cat_${cleanName}`);
+  const path = `categories/${catId}`;
+
+  try {
+    if (params.existing) {
+      await updateDoc(doc(db, 'categories', catId), {
+        name: cleanName,
+        parentId: truncate(params.parentId, 128),
+        parentName: truncate(params.parentName, 80),
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'categories', catId), {
+        name: cleanName,
+        parentId: truncate(params.parentId, 128),
+        parentName: truncate(params.parentName, 80),
+        isActive: params.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: params.existing ? 'UPDATE_CATEGORY' : 'CREATE_CATEGORY',
+      entityType: 'category',
+      entityId: catId,
+      branchCode: 'ALL',
+      previousValues: params.existing ? { name: params.existing.name, isActive: params.existing.isActive } : {},
+      newValues: { name: cleanName, isActive: params.isActive },
+      result: 'success',
+      summary: `${params.existing ? 'Actualización' : 'Creación'} de categoría "${cleanName}".`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveBrand(params: {
+  actorUid: string;
+  actorName: string;
+  existing: Brand | null;
+  name: string;
+  isActive: boolean;
+}): Promise<void> {
+  const cleanName = truncate(params.name, 80);
+  if (cleanName.length < 1) {
+    throw new Error('Ingresa el nombre de la marca.');
+  }
+  const brandId = params.existing ? params.existing.id : sanitizeDocId(`brand_${cleanName}`);
+  const path = `brands/${brandId}`;
+
+  try {
+    if (params.existing) {
+      await updateDoc(doc(db, 'brands', brandId), {
+        name: cleanName,
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'brands', brandId), {
+        name: cleanName,
+        isActive: params.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: params.existing ? 'UPDATE_BRAND' : 'CREATE_BRAND',
+      entityType: 'brand',
+      entityId: brandId,
+      branchCode: 'ALL',
+      previousValues: params.existing ? { name: params.existing.name, isActive: params.existing.isActive } : {},
+      newValues: { name: cleanName, isActive: params.isActive },
+      result: 'success',
+      summary: `${params.existing ? 'Actualización' : 'Creación'} de marca "${cleanName}".`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================
+// PRODUCTOS E HISTORIAL DE PRECIOS
+// ============================================================
+
+export function computeNextCorrelativeSkuFromList(productsList: Product[]): string {
+  let maxNum = 0;
+  for (const p of productsList) {
+    const match = /^PROD-(\d+)$/i.exec(p.internalCode.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  const next = maxNum + 1;
+  return `PROD-${String(next).padStart(4, '0')}`;
+}
+
+export async function generateNextCorrelativeSku(knownProducts: Product[] = []): Promise<string> {
+  let maxNum = 0;
+  const scan = (code: string) => {
+    const match = /^PROD-(\d+)$/i.exec(code.trim());
+    if (match) {
+      const n = Number(match[1]);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  };
+  knownProducts.forEach((p) => scan(p.internalCode));
+
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'products'),
+        where('internalCode', '>=', 'PROD-'),
+        where('internalCode', '<=', 'PROD-\uf8ff'),
+        limit(500)
+      )
+    );
+    snap.docs.forEach((d) => {
+      const data = d.data() as { internalCode?: string };
+      if (data.internalCode) scan(data.internalCode);
+    });
+  } catch {
+    // Fallback al listado en memoria o timestamp si la consulta filtrada no está disponible
+  }
+
+  let candidateNum = maxNum + 1;
+  for (let i = 0; i < 15; i++) {
+    const candidate = `PROD-${String(candidateNum).padStart(4, '0')}`;
+    const candidateId = sanitizeDocId(`prod_${candidate}`);
+    const existingDoc = await getDoc(doc(db, 'products', candidateId));
+    if (!existingDoc.exists()) {
+      return candidate;
+    }
+    candidateNum++;
+  }
+  return `PROD-${Date.now().toString().slice(-6)}`;
+}
+
+export interface SaveProductParams {
+  actorUid: string;
+  actorName: string;
+  existing: Product | null;
+  internalCode: string;
+  barcode: string;
+  name: string;
+  description: string;
+  categoryId: string;
+  categoryName: string;
+  subCategoryName: string;
+  brandId: string;
+  brandName: string;
+  unitOfMeasure: string;
+  imageUrl: string;
+  purchasePrice: number;
+  salePrice: number;
+  wholesalePrice: number;
+  extraPrices: Record<string, number>;
+  variantsSummary: string[];
+  minStockDefault: number;
+  isGlobal: boolean;
+  exclusiveBranchCode: string;
+  isActive: boolean;
+  priceChangeReason?: string;
+  knownProducts?: Product[];
+}
+
+export async function saveProduct(params: SaveProductParams): Promise<Product> {
+  let cleanCode = sanitizeSku(params.internalCode);
+  if (!params.existing && cleanCode.length === 0) {
+    cleanCode = await generateNextCorrelativeSku(params.knownProducts);
+  }
+  if (cleanCode.length < 2) {
+    throw new Error('Si ingresas un SKU manual, debe tener al menos 2 caracteres alfanuméricos.');
+  }
+  const cleanName = truncate(params.name, 160);
+  if (cleanName.length < 2) {
+    throw new Error('El nombre del producto debe tener al menos 2 caracteres.');
+  }
+
+  const safeImg = normalizeSafeImageUrl(params.imageUrl);
+  const productId = params.existing ? params.existing.id : sanitizeDocId(`prod_${cleanCode}`);
+  const path = `products/${productId}`;
+
+  const purchasePrice = nonNegNumber(params.purchasePrice);
+  const salePrice = nonNegNumber(params.salePrice);
+  const wholesalePrice = nonNegNumber(params.wholesalePrice);
+  const minStockDefault = nonNegInt(params.minStockDefault);
+
+  const extraPricesClean: Record<string, number> = {};
+  Object.entries(params.extraPrices).slice(0, 10).forEach(([k, v]) => {
+    const key = truncate(k, 40);
+    if (key) extraPricesClean[key] = nonNegNumber(v);
+  });
+
+  const variantsClean = params.variantsSummary
+    .map((v) => truncate(v, 64))
+    .filter(Boolean)
+    .slice(0, 15);
+
+  const exclusiveCode = params.isGlobal ? '' : truncate(params.exclusiveBranchCode, 32);
+  const effectiveCode = params.existing ? params.existing.internalCode : cleanCode;
+  const averageCost = params.existing && params.existing.averageCost > 0 ? params.existing.averageCost : purchasePrice;
+
+  try {
+    if (params.existing) {
+      await updateDoc(doc(db, 'products', productId), {
+        barcode: truncate(params.barcode, 64),
+        name: cleanName,
+        nameLower: cleanName.toLowerCase(),
+        description: truncate(params.description, 500),
+        categoryId: truncate(params.categoryId, 128),
+        categoryName: truncate(params.categoryName, 80),
+        subCategoryName: truncate(params.subCategoryName, 80),
+        brandId: truncate(params.brandId, 128),
+        brandName: truncate(params.brandName, 80),
+        unitOfMeasure: truncate(params.unitOfMeasure || 'UND', 24),
+        imageUrl: safeImg,
+        purchasePrice,
+        averageCost,
+        salePrice,
+        wholesalePrice,
+        extraPrices: extraPricesClean,
+        variantsSummary: variantsClean,
+        minStockDefault,
+        isGlobal: params.isGlobal,
+        exclusiveBranchCode: exclusiveCode,
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+
+      const priceChanged =
+        params.existing.salePrice !== salePrice || params.existing.purchasePrice !== purchasePrice;
+
+      if (priceChanged) {
+        const histRef = doc(collection(db, 'price_history'));
+        await setDoc(histRef, {
+          productId,
+          productCode: params.existing.internalCode,
+          productName: cleanName,
+          branchCode: 'GLOBAL',
+          previousSalePrice: params.existing.salePrice,
+          newSalePrice: salePrice,
+          previousPurchasePrice: params.existing.purchasePrice,
+          newPurchasePrice: purchasePrice,
+          actorUid: params.actorUid,
+          actorName: truncate(params.actorName, 120),
+          reason: truncate(params.priceChangeReason || 'Actualización desde ficha de producto', 200),
+          createdAt: serverTimestamp(),
+        });
+      }
+    } else {
+      await setDoc(doc(db, 'products', productId), {
+        internalCode: cleanCode,
+        barcode: truncate(params.barcode, 64),
+        name: cleanName,
+        nameLower: cleanName.toLowerCase(),
+        description: truncate(params.description, 500),
+        categoryId: truncate(params.categoryId, 128),
+        categoryName: truncate(params.categoryName, 80),
+        subCategoryName: truncate(params.subCategoryName, 80),
+        brandId: truncate(params.brandId, 128),
+        brandName: truncate(params.brandName, 80),
+        unitOfMeasure: truncate(params.unitOfMeasure || 'UND', 24),
+        imageUrl: safeImg,
+        purchasePrice,
+        averageCost: purchasePrice,
+        salePrice,
+        wholesalePrice,
+        extraPrices: extraPricesClean,
+        variantsSummary: variantsClean,
+        minStockDefault,
+        isGlobal: params.isGlobal,
+        exclusiveBranchCode: exclusiveCode,
+        isActive: params.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const histRef = doc(collection(db, 'price_history'));
+      await setDoc(histRef, {
+        productId,
+        productCode: cleanCode,
+        productName: cleanName,
+        branchCode: 'GLOBAL',
+        previousSalePrice: 0,
+        newSalePrice: salePrice,
+        previousPurchasePrice: 0,
+        newPurchasePrice: purchasePrice,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        reason: 'Precio inicial de alta de producto',
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: params.existing ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
+      entityType: 'product',
+      entityId: productId,
+      branchCode: params.isGlobal ? 'ALL' : exclusiveCode || 'ALL',
+      previousValues: params.existing
+        ? {
+            salePrice: params.existing.salePrice,
+            purchasePrice: params.existing.purchasePrice,
+            isActive: params.existing.isActive,
+          }
+        : {},
+      newValues: {
+        internalCode: effectiveCode,
+        name: cleanName,
+        salePrice,
+        purchasePrice,
+        isActive: params.isActive,
+      },
+      result: 'success',
+      summary: `${params.existing ? 'Edición' : 'Alta'} de producto ${effectiveCode} — ${cleanName}.`,
+    });
+
+    return {
+      id: productId,
+      internalCode: effectiveCode,
+      barcode: truncate(params.barcode, 64),
+      name: cleanName,
+      nameLower: cleanName.toLowerCase(),
+      description: truncate(params.description, 500),
+      categoryId: truncate(params.categoryId, 128),
+      categoryName: truncate(params.categoryName, 80),
+      subCategoryName: truncate(params.subCategoryName, 80),
+      brandId: truncate(params.brandId, 128),
+      brandName: truncate(params.brandName, 80),
+      unitOfMeasure: truncate(params.unitOfMeasure || 'UND', 24),
+      imageUrl: safeImg,
+      purchasePrice,
+      averageCost,
+      salePrice,
+      wholesalePrice,
+      extraPrices: extraPricesClean,
+      variantsSummary: variantsClean,
+      minStockDefault,
+      isGlobal: params.isGlobal,
+      exclusiveBranchCode: exclusiveCode,
+      isActive: params.isActive,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveBranchProductConfig(params: {
+  actorUid: string;
+  actorName: string;
+  branch: Branch;
+  product: Product;
+  existing: BranchProductConfig | null;
+  isEnabled: boolean;
+  salePrice: number;
+  wholesalePrice: number;
+  minStock: number;
+  reason?: string;
+}): Promise<void> {
+  const configId = sanitizeDocId(`${params.branch.code}_${params.product.id}`);
+  const path = `branch_product_configs/${configId}`;
+  const newSalePrice = nonNegNumber(params.salePrice);
+  const newWholesalePrice = nonNegNumber(params.wholesalePrice);
+  const newMinStock = nonNegInt(params.minStock);
+
+  try {
+    const prevSale = params.existing ? params.existing.salePrice : params.product.salePrice;
+    const payload = {
+      branchId: params.branch.id,
+      branchCode: truncate(params.branch.code, 32),
+      productId: params.product.id,
+      productCode: truncate(params.product.internalCode, 48),
+      productName: truncate(params.product.name, 160),
+      isEnabled: params.isEnabled,
+      salePrice: newSalePrice,
+      wholesalePrice: newWholesalePrice,
+      minStock: newMinStock,
+      updatedByUid: params.actorUid,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (params.existing) {
+      await updateDoc(doc(db, 'branch_product_configs', configId), {
+        productCode: payload.productCode,
+        productName: payload.productName,
+        isEnabled: payload.isEnabled,
+        salePrice: payload.salePrice,
+        wholesalePrice: payload.wholesalePrice,
+        minStock: payload.minStock,
+        updatedByUid: payload.updatedByUid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'branch_product_configs', configId), payload);
+    }
+
+    if (prevSale !== newSalePrice) {
+      await setDoc(doc(collection(db, 'price_history')), {
+        productId: params.product.id,
+        productCode: params.product.internalCode,
+        productName: params.product.name,
+        branchCode: params.branch.code,
+        previousSalePrice: prevSale,
+        newSalePrice,
+        previousPurchasePrice: params.product.purchasePrice,
+        newPurchasePrice: params.product.purchasePrice,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        reason: truncate(params.reason || `Tarifa específica para ${params.branch.name}`, 200),
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: 'SET_BRANCH_PRICE',
+      entityType: 'branch_product_config',
+      entityId: configId,
+      branchCode: params.branch.code,
+      previousValues: { salePrice: prevSale, isEnabled: params.existing?.isEnabled ?? true },
+      newValues: { salePrice: newSalePrice, wholesalePrice: newWholesalePrice, isEnabled: params.isEnabled },
+      result: 'success',
+      summary: `Tarifa en ${params.branch.code} para ${params.product.internalCode}: S/ ${newSalePrice.toFixed(2)}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================
+// IMPORTACIÓN Y EXPORTACIÓN EXCEL (.xlsx) / CSV
+// ============================================================
+
+export interface ParsedImportProductRow {
+  rowNumber: number;
+  internalCode: string;
+  barcode: string;
+  name: string;
+  categoryName: string;
+  subCategoryName: string;
+  brandName: string;
+  unitOfMeasure: string;
+  purchasePrice: number;
+  salePrice: number;
+  wholesalePrice: number;
+  minStockDefault: number;
+  exclusiveBranchCode: string;
+  description: string;
+  imageUrl: string;
+  error?: string;
+}
+
+function parseCsvLines(text: string): string[][] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.map((line) => {
+    const separator = line.includes(';') && !line.includes(',') ? ';' : ',';
+    return line.split(separator).map((cell) => cell.replace(/^"|"$/g, '').trim());
+  });
+}
+
+export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedImportProductRow[]> {
+  let rawRows: unknown[][];
+
+  if (file.name.toLowerCase().endsWith('.csv')) {
+    const text = await file.text();
+    rawRows = parseCsvLines(text);
+  } else {
+    rawRows = await readSheet(file);
+  }
+
+  if (rawRows.length < 2) {
+    throw new Error('El archivo debe contener una fila de encabezados y al menos una fila de producto.');
+  }
+
+  const headers = rawRows[0].map((h) =>
+    String(h ?? '')
+      .trim()
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, '_')
+  );
+
+  const colIndex = (candidates: string[]): number =>
+    headers.findIndex((h) => candidates.includes(h));
+
+  const idxSku = colIndex(['codigo_interno', 'sku', 'codigo']);
+  const idxBarcode = colIndex(['codigo_barras', 'barcode', 'ean']);
+  const idxName = colIndex(['nombre', 'producto', 'descripcion_corta']);
+  const idxCat = colIndex(['categoria', 'rubro']);
+  const idxSubCat = colIndex(['subcategoria', 'sub_categoria']);
+  const idxBrand = colIndex(['marca']);
+  const idxUnit = colIndex(['unidad_medida', 'unidad', 'und']);
+  const idxPurchase = colIndex(['precio_compra', 'costo', 'costo_compra']);
+  const idxSale = colIndex(['precio_venta', 'pvp', 'precio']);
+  const idxWholesale = colIndex(['precio_mayor', 'precio_mayorista']);
+  const idxMinStock = colIndex(['stock_minimo', 'min_stock']);
+  const idxBranch = colIndex(['sede_exclusiva', 'sede']);
+  const idxDesc = colIndex(['descripcion', 'detalle']);
+  const idxImg = colIndex(['imagen_url', 'url_imagen', 'imagen']);
+
+  if (idxSku === -1 || idxName === -1 || idxSale === -1) {
+    throw new Error(
+      'Faltan columnas obligatorias en el archivo. Usa la plantilla oficial (codigo_interno, nombre, precio_venta).'
+    );
+  }
+
+  const results: ParsedImportProductRow[] = [];
+
+  for (let i = 1; i < rawRows.length; i++) {
+    const row = rawRows[i];
+    if (!row || row.every((c) => c === null || c === undefined || String(c).trim() === '')) {
+      continue;
+    }
+
+    const getCell = (idx: number): string => (idx >= 0 && row[idx] !== null && row[idx] !== undefined ? String(row[idx]).trim() : '');
+    const rawSku = getCell(idxSku);
+    const cleanSku = sanitizeSku(rawSku);
+    const name = truncate(getCell(idxName), 160);
+    const purchasePrice = nonNegNumber(getCell(idxPurchase), 0);
+    const salePrice = nonNegNumber(getCell(idxSale), 0);
+    const wholesalePrice = nonNegNumber(getCell(idxWholesale), salePrice);
+    const minStockDefault = nonNegInt(getCell(idxMinStock), 5);
+    const rawImg = getCell(idxImg);
+
+    let rowError: string | undefined;
+    if (cleanSku.length < 2) rowError = 'SKU inválido (mín. 2 caracteres)';
+    else if (name.length < 2) rowError = 'Nombre inválido';
+    else if (rawImg && !/^https?:\/\//i.test(rawImg)) rowError = 'URL de imagen debe iniciar con http(s)://';
+
+    results.push({
+      rowNumber: i + 1,
+      internalCode: cleanSku,
+      barcode: truncate(getCell(idxBarcode), 64),
+      name,
+      categoryName: truncate(getCell(idxCat) || 'Otros Productos', 80),
+      subCategoryName: truncate(getCell(idxSubCat), 80),
+      brandName: truncate(getCell(idxBrand) || 'Importado / Estándar', 80),
+      unitOfMeasure: truncate(getCell(idxUnit).toUpperCase() || 'UND', 24),
+      purchasePrice,
+      salePrice,
+      wholesalePrice,
+      minStockDefault,
+      exclusiveBranchCode: truncate(getCell(idxBranch).toUpperCase(), 32),
+      description: truncate(getCell(idxDesc), 500),
+      imageUrl: truncate(rawImg, 400),
+      error: rowError,
+    });
+  }
+
+  return results;
+}
+
+export async function importProductsBatch(params: {
+  actorUid: string;
+  actorName: string;
+  rows: ParsedImportProductRow[];
+  existingCategories: Category[];
+  existingBrands: Brand[];
+  existingProducts: Product[];
+}): Promise<{ createdCount: number; updatedCount: number }> {
+  const validRows = params.rows.filter((r) => !r.error);
+  if (validRows.length === 0) {
+    throw new Error('No hay filas válidas para importar.');
+  }
+
+  const categoryByLower = new Map(params.existingCategories.map((c) => [c.name.toLowerCase(), c]));
+  const brandByLower = new Map(params.existingBrands.map((b) => [b.name.toLowerCase(), b]));
+  const productBySku = new Map(params.existingProducts.map((p) => [p.internalCode.toUpperCase(), p]));
+
+  try {
+    // 1. Crear categorías y marcas faltantes del Excel primero
+    const taxonomyBatch = writeBatch(db);
+    let taxOps = 0;
+
+    for (const row of validRows) {
+      const catKey = row.categoryName.toLowerCase();
+      if (!categoryByLower.has(catKey)) {
+        const catId = sanitizeDocId(`cat_${row.categoryName}`);
+        const newCat: Category = {
+          id: catId,
+          name: row.categoryName,
+          parentId: '',
+          parentName: '',
+          isActive: true,
+        };
+        categoryByLower.set(catKey, newCat);
+        taxonomyBatch.set(doc(db, 'categories', catId), {
+          name: row.categoryName,
+          parentId: '',
+          parentName: '',
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        taxOps++;
+      }
+
+      const brandKey = row.brandName.toLowerCase();
+      if (!brandByLower.has(brandKey)) {
+        const brandId = sanitizeDocId(`brand_${row.brandName}`);
+        const newBrand: Brand = {
+          id: brandId,
+          name: row.brandName,
+          isActive: true,
+        };
+        brandByLower.set(brandKey, newBrand);
+        taxonomyBatch.set(doc(db, 'brands', brandId), {
+          name: row.brandName,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        taxOps++;
+      }
+    }
+
+    if (taxOps > 0) {
+      await taxonomyBatch.commit();
+    }
+
+    // 2. Importar productos en lotes de máximo 400 operaciones
+    let createdCount = 0;
+    let updatedCount = 0;
+    let batch = writeBatch(db);
+    let ops = 0;
+
+    for (const row of validRows) {
+      const cat = categoryByLower.get(row.categoryName.toLowerCase());
+      const brand = brandByLower.get(row.brandName.toLowerCase());
+      const existing = productBySku.get(row.internalCode.toUpperCase());
+      const isGlobal = !row.exclusiveBranchCode || row.exclusiveBranchCode === 'ALL';
+      const productId = existing ? existing.id : sanitizeDocId(`prod_${row.internalCode}`);
+
+      if (existing) {
+        updatedCount++;
+        batch.update(doc(db, 'products', productId), {
+          barcode: row.barcode,
+          name: row.name,
+          nameLower: row.name.toLowerCase(),
+          description: row.description,
+          categoryId: cat?.id ?? '',
+          categoryName: cat?.name ?? row.categoryName,
+          subCategoryName: row.subCategoryName,
+          brandId: brand?.id ?? '',
+          brandName: brand?.name ?? row.brandName,
+          unitOfMeasure: row.unitOfMeasure,
+          imageUrl: row.imageUrl,
+          purchasePrice: row.purchasePrice,
+          averageCost: existing.averageCost > 0 ? existing.averageCost : row.purchasePrice,
+          salePrice: row.salePrice,
+          wholesalePrice: row.wholesalePrice,
+          extraPrices: existing.extraPrices ?? {},
+          variantsSummary: existing.variantsSummary ?? [],
+          minStockDefault: row.minStockDefault,
+          isGlobal,
+          exclusiveBranchCode: isGlobal ? '' : row.exclusiveBranchCode,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        createdCount++;
+        batch.set(doc(db, 'products', productId), {
+          internalCode: row.internalCode,
+          barcode: row.barcode,
+          name: row.name,
+          nameLower: row.name.toLowerCase(),
+          description: row.description,
+          categoryId: cat?.id ?? '',
+          categoryName: cat?.name ?? row.categoryName,
+          subCategoryName: row.subCategoryName,
+          brandId: brand?.id ?? '',
+          brandName: brand?.name ?? row.brandName,
+          unitOfMeasure: row.unitOfMeasure,
+          imageUrl: row.imageUrl,
+          purchasePrice: row.purchasePrice,
+          averageCost: row.purchasePrice,
+          salePrice: row.salePrice,
+          wholesalePrice: row.wholesalePrice,
+          extraPrices: {},
+          variantsSummary: [],
+          minStockDefault: row.minStockDefault,
+          isGlobal,
+          exclusiveBranchCode: isGlobal ? '' : row.exclusiveBranchCode,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      ops++;
+      if (ops >= 400) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: 'IMPORT_EXCEL_CATALOG',
+      entityType: 'product_batch',
+      entityId: `import_${Date.now()}`,
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: { createdCount, updatedCount, totalRows: validRows.length },
+      result: 'success',
+      summary: `Importación masiva Excel: ${createdCount} productos nuevos y ${updatedCount} actualizados.`,
+    });
+
+    return { createdCount, updatedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products');
+  }
+}
+
+export async function downloadProductsImportTemplateExcel(): Promise<void> {
+  const data: SheetData = [
+    [
+      { value: 'codigo_interno', fontWeight: 'bold' },
+      { value: 'codigo_barras', fontWeight: 'bold' },
+      { value: 'nombre', fontWeight: 'bold' },
+      { value: 'categoria', fontWeight: 'bold' },
+      { value: 'subcategoria', fontWeight: 'bold' },
+      { value: 'marca', fontWeight: 'bold' },
+      { value: 'unidad_medida', fontWeight: 'bold' },
+      { value: 'precio_compra', fontWeight: 'bold' },
+      { value: 'precio_venta', fontWeight: 'bold' },
+      { value: 'precio_mayor', fontWeight: 'bold' },
+      { value: 'stock_minimo', fontWeight: 'bold' },
+      { value: 'sede_exclusiva', fontWeight: 'bold' },
+      { value: 'descripcion', fontWeight: 'bold' },
+      { value: 'imagen_url', fontWeight: 'bold' },
+    ],
+    [
+      'HOG-TERMO-001',
+      '7750123456789',
+      'Termo Acero Inoxidable 1L Negro Mate',
+      'Hogar y Cocina',
+      'Termos y Botellas',
+      'Verónica Select',
+      'UND',
+      24.5,
+      45.0,
+      38.0,
+      10,
+      '',
+      'Doble pared térmica mantiene 12h frío/calor',
+      '',
+    ],
+    [
+      'NAV-ARBOL-180',
+      '7750987654321',
+      'Árbol Navideño Nevado 1.80m Premium',
+      'Artículos Navideños',
+      'Árboles',
+      'Importado / Estándar',
+      'UND',
+      95.0,
+      189.0,
+      165.0,
+      4,
+      'SEDE-01',
+      'Incluye base metálica plegable',
+      '',
+    ],
+  ];
+
+  await writeXlsxFile(data, { sheet: 'Plantilla_Productos' }).toFile(
+    'plantilla_importacion_productos_veronica_valladares.xlsx'
+  );
+}
+
+export async function exportProductsCatalogExcel(products: Product[]): Promise<void> {
+  const header: SheetData[number] = [
+    { value: 'SKU Interno', fontWeight: 'bold' },
+    { value: 'Código Barras', fontWeight: 'bold' },
+    { value: 'Producto', fontWeight: 'bold' },
+    { value: 'Categoría', fontWeight: 'bold' },
+    { value: 'Marca', fontWeight: 'bold' },
+    { value: 'Unidad', fontWeight: 'bold' },
+    { value: 'Costo Compra (S/)', fontWeight: 'bold' },
+    { value: 'Precio Venta (S/)', fontWeight: 'bold' },
+    { value: 'Precio Mayor (S/)', fontWeight: 'bold' },
+    { value: 'Alcance', fontWeight: 'bold' },
+    { value: 'Estado', fontWeight: 'bold' },
+  ];
+
+  const rows: SheetData = [
+    header,
+    ...products.map((p) => [
+      p.internalCode,
+      p.barcode,
+      p.name,
+      p.categoryName,
+      p.brandName,
+      p.unitOfMeasure,
+      p.purchasePrice,
+      p.salePrice,
+      p.wholesalePrice,
+      p.isGlobal ? 'Todas las sedes' : p.exclusiveBranchCode,
+      p.isActive ? 'Activo' : 'Inactivo',
+    ]),
+  ];
+
+  await writeXlsxFile(rows, { sheet: 'Catalogo' }).toFile(
+    `catalogo_productos_${new Date().toISOString().slice(0, 10)}.xlsx`
+  );
+}
+
+export async function exportInventoryBalancesExcel(balances: InventoryBalance[]): Promise<void> {
+  const header: SheetData[number] = [
+    { value: 'Sede', fontWeight: 'bold' },
+    { value: 'Almacén', fontWeight: 'bold' },
+    { value: 'SKU', fontWeight: 'bold' },
+    { value: 'Producto', fontWeight: 'bold' },
+    { value: 'Stock Actual', fontWeight: 'bold' },
+    { value: 'Stock Mínimo', fontWeight: 'bold' },
+    { value: 'Costo Promedio (S/)', fontWeight: 'bold' },
+    { value: 'Valorización Total (S/)', fontWeight: 'bold' },
+  ];
+
+  const rows: SheetData = [
+    header,
+    ...balances.map((b) => [
+      b.branchCode,
+      `${b.warehouseCode} - ${b.warehouseName}`,
+      b.productCode,
+      b.productName,
+      b.quantity,
+      b.minStock,
+      b.averageCost,
+      Math.round(b.quantity * b.averageCost * 100) / 100,
+    ]),
+  ];
+
+  await writeXlsxFile(rows, { sheet: 'Valorizacion' }).toFile(
+    `inventario_valorizado_${new Date().toISOString().slice(0, 10)}.xlsx`
+  );
+}
+
+// ============================================================
+// MOVIMIENTOS DE INVENTARIO, KARDEX Y CONTEOS FÍSICOS (TRANSACCIONES)
+// ============================================================
+
+export async function recordInventoryMovement(params: {
+  actorUid: string;
+  actorName: string;
+  warehouse: Warehouse;
+  product: Product;
+  movementType: InventoryMovementType;
+  quantity: number;
+  unitCost: number;
+  notes: string;
+  referenceType?: string;
+  referenceId?: string;
+  minStockOverride?: number;
+}): Promise<{ previousQuantity: number; newQuantity: number }> {
+  const qtyInput = nonNegNumber(params.quantity);
+  if (qtyInput <= 0 && params.movementType !== 'conteo_fisico') {
+    throw new Error('La cantidad del movimiento debe ser mayor a cero.');
+  }
+
+  const balanceId = sanitizeDocId(`${params.warehouse.id}_${params.product.id}`);
+  const balanceRef = doc(db, 'inventory_balances', balanceId);
+  const movementRef = doc(collection(db, 'inventory_movements'));
+  const unitCost = nonNegNumber(
+    params.unitCost > 0 ? params.unitCost : params.product.averageCost || params.product.purchasePrice
+  );
+
+  let resultPrev = 0;
+  let resultNew = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const balSnap = await tx.get(balanceRef);
+      const existingData = balSnap.exists() ? (balSnap.data() as Omit<InventoryBalance, 'id'>) : null;
+      const previousQuantity = existingData ? existingData.quantity : 0;
+      const existingAvgCost = existingData
+        ? existingData.averageCost
+        : params.product.averageCost || params.product.purchasePrice;
+
+      let delta = 0;
+      if (params.movementType === 'entrada' || params.movementType === 'ajuste_positivo' || params.movementType === 'transferencia_entrada') {
+        delta = qtyInput;
+      } else if (params.movementType === 'salida' || params.movementType === 'ajuste_negativo' || params.movementType === 'transferencia_salida') {
+        delta = -qtyInput;
+      } else if (params.movementType === 'conteo_fisico') {
+        delta = Math.round((qtyInput - previousQuantity) * 1000) / 1000;
+      }
+
+      const newQuantity = Math.round((previousQuantity + delta) * 1000) / 1000;
+      if (newQuantity < 0) {
+        throw new Error(
+          `Stock insuficiente en ${params.warehouse.code} para ${params.product.internalCode}: disponible ${previousQuantity}, intento de salida ${Math.abs(delta)}.`
+        );
+      }
+
+      let newAverageCost = existingAvgCost;
+      if (delta > 0 && unitCost > 0 && newQuantity > 0) {
+        const totalValue = previousQuantity * existingAvgCost + delta * unitCost;
+        newAverageCost = Math.round((totalValue / newQuantity) * 1000) / 1000;
+      }
+
+      const minStock =
+        params.minStockOverride !== undefined
+          ? nonNegInt(params.minStockOverride)
+          : existingData
+            ? existingData.minStock
+            : nonNegInt(params.product.minStockDefault);
+
+      if (balSnap.exists()) {
+        tx.update(balanceRef, {
+          productCode: params.product.internalCode,
+          productName: truncate(params.product.name, 160),
+          barcode: truncate(params.product.barcode, 64),
+          quantity: newQuantity,
+          minStock,
+          averageCost: newAverageCost,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(balanceRef, {
+          branchId: params.warehouse.branchId,
+          branchCode: truncate(params.warehouse.branchCode, 32),
+          warehouseId: params.warehouse.id,
+          warehouseCode: truncate(params.warehouse.code, 32),
+          warehouseName: truncate(params.warehouse.name, 100),
+          productId: params.product.id,
+          productCode: params.product.internalCode,
+          productName: truncate(params.product.name, 160),
+          barcode: truncate(params.product.barcode, 64),
+          quantity: newQuantity,
+          minStock,
+          averageCost: newAverageCost,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(movementRef, {
+        branchId: params.warehouse.branchId,
+        branchCode: truncate(params.warehouse.branchCode, 32),
+        warehouseId: params.warehouse.id,
+        warehouseCode: truncate(params.warehouse.code, 32),
+        productId: params.product.id,
+        productCode: params.product.internalCode,
+        productName: truncate(params.product.name, 160),
+        movementType: params.movementType,
+        quantityDelta: delta,
+        previousQuantity,
+        newQuantity,
+        unitCost,
+        referenceType: truncate(params.referenceType || 'movimiento_manual', 64),
+        referenceId: truncate(params.referenceId || movementRef.id, 128),
+        notes: truncate(params.notes, 300),
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+      });
+
+      resultPrev = previousQuantity;
+      resultNew = newQuantity;
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'inventario',
+      action: `MOV_${params.movementType.toUpperCase()}`,
+      entityType: 'inventory_balance',
+      entityId: balanceId,
+      branchCode: params.warehouse.branchCode,
+      previousValues: { quantity: resultPrev },
+      newValues: { quantity: resultNew, warehouse: params.warehouse.code, product: params.product.internalCode },
+      result: 'success',
+      summary: `${params.movementType}: ${params.product.internalCode} en ${params.warehouse.code} (${resultPrev} → ${resultNew}).`,
+    });
+
+    return { previousQuantity: resultPrev, newQuantity: resultNew };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Stock insuficiente')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `inventory_balances/${balanceId}`);
+  }
+}
+
+export async function transferBetweenWarehousesImmediate(params: {
+  actorUid: string;
+  actorName: string;
+  fromWarehouse: Warehouse;
+  toWarehouse: Warehouse;
+  product: Product;
+  quantity: number;
+  notes?: string;
+}): Promise<{ fromPrevious: number; fromNew: number; toPrevious: number; toNew: number }> {
+  if (params.fromWarehouse.id === params.toWarehouse.id) {
+    throw new Error('El almacén de origen y destino deben ser distintos.');
+  }
+  const qty = nonNegNumber(params.quantity);
+  if (qty <= 0) {
+    throw new Error('La cantidad a trasladar debe ser mayor a cero.');
+  }
+
+  const fromBalId = sanitizeDocId(`${params.fromWarehouse.id}_${params.product.id}`);
+  const toBalId = sanitizeDocId(`${params.toWarehouse.id}_${params.product.id}`);
+  const fromBalRef = doc(db, 'inventory_balances', fromBalId);
+  const toBalRef = doc(db, 'inventory_balances', toBalId);
+  const transferRefId = `tr_dir_${Date.now()}`;
+
+  let fromPrevious = 0;
+  let fromNew = 0;
+  let toPrevious = 0;
+  let toNew = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [fromSnap, toSnap] = await Promise.all([tx.get(fromBalRef), tx.get(toBalRef)]);
+      const fromData = fromSnap.exists() ? (fromSnap.data() as Omit<InventoryBalance, 'id'>) : null;
+      const toData = toSnap.exists() ? (toSnap.data() as Omit<InventoryBalance, 'id'>) : null;
+
+      fromPrevious = fromData ? fromData.quantity : 0;
+      fromNew = Math.round((fromPrevious - qty) * 1000) / 1000;
+      if (fromNew < 0) {
+        throw new Error(
+          `Stock insuficiente en ${params.fromWarehouse.code} para ${params.product.internalCode}: disponible ${fromPrevious}, intento de traslado ${qty}.`
+        );
+      }
+
+      const unitCost = nonNegNumber(
+        fromData?.averageCost || params.product.averageCost || params.product.purchasePrice
+      );
+      toPrevious = toData ? toData.quantity : 0;
+      toNew = Math.round((toPrevious + qty) * 1000) / 1000;
+      const toAvgCost = toData ? toData.averageCost : unitCost;
+      const newToAvgCost =
+        unitCost > 0 && toNew > 0
+          ? Math.round(((toPrevious * toAvgCost + qty * unitCost) / toNew) * 1000) / 1000
+          : toAvgCost;
+
+      tx.update(fromBalRef, {
+        quantity: fromNew,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (toSnap.exists()) {
+        tx.update(toBalRef, {
+          productCode: params.product.internalCode,
+          productName: truncate(params.product.name, 160),
+          barcode: truncate(params.product.barcode, 64),
+          quantity: toNew,
+          averageCost: newToAvgCost,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.set(toBalRef, {
+          branchId: params.toWarehouse.branchId,
+          branchCode: truncate(params.toWarehouse.branchCode, 32),
+          warehouseId: params.toWarehouse.id,
+          warehouseCode: truncate(params.toWarehouse.code, 32),
+          warehouseName: truncate(params.toWarehouse.name, 100),
+          productId: params.product.id,
+          productCode: params.product.internalCode,
+          productName: truncate(params.product.name, 160),
+          barcode: truncate(params.product.barcode, 64),
+          quantity: toNew,
+          minStock: nonNegInt(params.product.minStockDefault),
+          averageCost: newToAvgCost,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const outNote = truncate(
+        params.notes?.trim()
+          ? `Traslado hacia ${params.toWarehouse.code}: ${params.notes.trim()}`
+          : `Traslado directo hacia ${params.toWarehouse.code}`,
+        300
+      );
+      const inNote = truncate(
+        params.notes?.trim()
+          ? `Traslado desde ${params.fromWarehouse.code}: ${params.notes.trim()}`
+          : `Traslado directo desde ${params.fromWarehouse.code}`,
+        300
+      );
+
+      tx.set(doc(collection(db, 'inventory_movements')), {
+        branchId: params.fromWarehouse.branchId,
+        branchCode: truncate(params.fromWarehouse.branchCode, 32),
+        warehouseId: params.fromWarehouse.id,
+        warehouseCode: truncate(params.fromWarehouse.code, 32),
+        productId: params.product.id,
+        productCode: params.product.internalCode,
+        productName: truncate(params.product.name, 160),
+        movementType: 'transferencia_salida',
+        quantityDelta: -qty,
+        previousQuantity: fromPrevious,
+        newQuantity: fromNew,
+        unitCost,
+        referenceType: 'traslado_almacen',
+        referenceId: transferRefId,
+        notes: outNote,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(doc(collection(db, 'inventory_movements')), {
+        branchId: params.toWarehouse.branchId,
+        branchCode: truncate(params.toWarehouse.branchCode, 32),
+        warehouseId: params.toWarehouse.id,
+        warehouseCode: truncate(params.toWarehouse.code, 32),
+        productId: params.product.id,
+        productCode: params.product.internalCode,
+        productName: truncate(params.product.name, 160),
+        movementType: 'transferencia_entrada',
+        quantityDelta: qty,
+        previousQuantity: toPrevious,
+        newQuantity: toNew,
+        unitCost,
+        referenceType: 'traslado_almacen',
+        referenceId: transferRefId,
+        notes: inNote,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'inventario',
+      action: 'TRANSFER_WAREHOUSE_DIRECT',
+      entityType: 'inventory_balance',
+      entityId: fromBalId,
+      branchCode: params.fromWarehouse.branchCode,
+      previousValues: { fromQuantity: fromPrevious, toQuantity: toPrevious },
+      newValues: {
+        fromQuantity: fromNew,
+        toQuantity: toNew,
+        fromWarehouse: params.fromWarehouse.code,
+        toWarehouse: params.toWarehouse.code,
+        product: params.product.internalCode,
+        quantity: qty,
+      },
+      result: 'success',
+      summary: `Traslado de ${qty} und. de ${params.product.internalCode}: ${params.fromWarehouse.code} → ${params.toWarehouse.code}.`,
+    });
+
+    return { fromPrevious, fromNew, toPrevious, toNew };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Stock insuficiente')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `inventory_balances/${fromBalId}`);
+  }
+}
+
+export async function applyBulkInventoryAdjustments(params: {
+  actorUid: string;
+  actorName: string;
+  items: {
+    warehouse: Warehouse;
+    product: Product;
+    realQuantity: number;
+  }[];
+  notes?: string;
+}): Promise<number> {
+  if (params.items.length === 0) return 0;
+
+  let adjustedCount = 0;
+  const cleanNotes = truncate(params.notes?.trim() || 'Ajuste directo de inventario', 300);
+
+  // Procesar en lotes seguros de hasta 40 ajustes por transacción
+  for (let i = 0; i < params.items.length; i += 40) {
+    const chunk = params.items.slice(i, i + 40);
+    await runTransaction(db, async (tx) => {
+      const reads = await Promise.all(
+        chunk.map(async (item) => {
+          const balId = sanitizeDocId(`${item.warehouse.id}_${item.product.id}`);
+          const balRef = doc(db, 'inventory_balances', balId);
+          const balSnap = await tx.get(balRef);
+          return { item, balRef, balSnap };
+        })
+      );
+
+      for (const { item, balRef, balSnap } of reads) {
+        const targetQty = nonNegNumber(item.realQuantity);
+        const existingData = balSnap.exists() ? (balSnap.data() as Omit<InventoryBalance, 'id'>) : null;
+        const prevQty = existingData ? existingData.quantity : 0;
+        const delta = Math.round((targetQty - prevQty) * 1000) / 1000;
+        if (delta === 0 && balSnap.exists()) continue;
+
+        const avgCost = existingData
+          ? existingData.averageCost
+          : nonNegNumber(item.product.averageCost || item.product.purchasePrice);
+
+        if (balSnap.exists()) {
+          tx.update(balRef, {
+            productCode: item.product.internalCode,
+            productName: truncate(item.product.name, 160),
+            barcode: truncate(item.product.barcode, 64),
+            quantity: targetQty,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(balRef, {
+            branchId: item.warehouse.branchId,
+            branchCode: truncate(item.warehouse.branchCode, 32),
+            warehouseId: item.warehouse.id,
+            warehouseCode: truncate(item.warehouse.code, 32),
+            warehouseName: truncate(item.warehouse.name, 100),
+            productId: item.product.id,
+            productCode: item.product.internalCode,
+            productName: truncate(item.product.name, 160),
+            barcode: truncate(item.product.barcode, 64),
+            quantity: targetQty,
+            minStock: nonNegInt(item.product.minStockDefault),
+            averageCost: avgCost,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const movRef = doc(collection(db, 'inventory_movements'));
+        tx.set(movRef, {
+          branchId: item.warehouse.branchId,
+          branchCode: truncate(item.warehouse.branchCode, 32),
+          warehouseId: item.warehouse.id,
+          warehouseCode: truncate(item.warehouse.code, 32),
+          productId: item.product.id,
+          productCode: item.product.internalCode,
+          productName: truncate(item.product.name, 160),
+          movementType: 'conteo_fisico',
+          quantityDelta: delta,
+          previousQuantity: prevQty,
+          newQuantity: targetQty,
+          unitCost: avgCost,
+          referenceType: 'ajuste_masivo',
+          referenceId: movRef.id,
+          notes: cleanNotes,
+          actorUid: params.actorUid,
+          actorName: truncate(params.actorName, 120),
+          createdAt: serverTimestamp(),
+        });
+
+        adjustedCount++;
+      }
+    });
+  }
+
+  if (adjustedCount > 0) {
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'inventario',
+      action: 'BULK_INVENTORY_ADJUST',
+      entityType: 'inventory_balance',
+      entityId: `bulk_${Date.now()}`,
+      branchCode: params.items[0]?.warehouse.branchCode || 'ALL',
+      previousValues: {},
+      newValues: { adjustedCount },
+      result: 'success',
+      summary: `Ajuste directo de inventario aplicado sobre ${adjustedCount} registro(s).`,
+    });
+  }
+
+  return adjustedCount;
+}
+
+// ============================================================
+// TRANSFERENCIAS ENTRE SEDES / ALMACENES (FLUJO DE 6 ESTADOS)
+// ============================================================
+
+export async function createStockTransfer(params: {
+  actorUid: string;
+  actorName: string;
+  fromWarehouse: Warehouse;
+  toWarehouse: Warehouse;
+  items: StockTransferItem[];
+  notes: string;
+}): Promise<string> {
+  if (params.fromWarehouse.id === params.toWarehouse.id) {
+    throw new Error('El almacén de origen y destino deben ser distintos.');
+  }
+  const cleanItems = params.items
+    .filter((i) => i.quantity > 0)
+    .slice(0, 30)
+    .map((i) => ({
+      productId: i.productId,
+      productCode: truncate(i.productCode, 48),
+      productName: truncate(i.productName, 160),
+      quantity: nonNegNumber(i.quantity),
+      unitCost: nonNegNumber(i.unitCost),
+    }));
+
+  if (cleanItems.length === 0) {
+    throw new Error('Agrega al menos un producto con cantidad mayor a cero.');
+  }
+
+  const nowTag = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+  const code = `TRF-${nowTag}-${randomSuffix}`;
+  const transferRef = doc(collection(db, 'stock_transfers'));
+
+  try {
+    await setDoc(transferRef, {
+      code,
+      fromBranchId: params.fromWarehouse.branchId,
+      fromBranchCode: truncate(params.fromWarehouse.branchCode, 32),
+      fromWarehouseId: params.fromWarehouse.id,
+      fromWarehouseCode: truncate(params.fromWarehouse.code, 32),
+      fromWarehouseName: truncate(params.fromWarehouse.name, 100),
+      toBranchId: params.toWarehouse.branchId,
+      toBranchCode: truncate(params.toWarehouse.branchCode, 32),
+      toWarehouseId: params.toWarehouse.id,
+      toWarehouseCode: truncate(params.toWarehouse.code, 32),
+      toWarehouseName: truncate(params.toWarehouse.name, 100),
+      status: 'solicitada',
+      items: cleanItems,
+      notes: truncate(params.notes, 300),
+      requestedByUid: params.actorUid,
+      requestedByName: truncate(params.actorName, 120),
+      authorizedByName: '',
+      preparedByName: '',
+      dispatchedByName: '',
+      receivedByName: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'inventario',
+      action: 'CREATE_TRANSFER',
+      entityType: 'stock_transfer',
+      entityId: transferRef.id,
+      branchCode: params.fromWarehouse.branchCode,
+      previousValues: {},
+      newValues: {
+        code,
+        from: params.fromWarehouse.code,
+        to: params.toWarehouse.code,
+        itemCount: cleanItems.length,
+      },
+      result: 'success',
+      summary: `Solicitud de transferencia ${code}: ${params.fromWarehouse.code} → ${params.toWarehouse.code} (${cleanItems.length} ítems).`,
+    });
+
+    return transferRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'stock_transfers');
+  }
+}
+
+export async function advanceStockTransfer(params: {
+  actorUid: string;
+  actorName: string;
+  transfer: StockTransfer;
+  action: 'autorizar' | 'rechazar' | 'preparar' | 'despachar' | 'recibir';
+  productsById: Map<string, Product>;
+}): Promise<void> {
+  const transferRef = doc(db, 'stock_transfers', params.transfer.id);
+  const path = `stock_transfers/${params.transfer.id}`;
+
+  try {
+    if (params.action === 'autorizar' || params.action === 'rechazar') {
+      if (params.transfer.status !== 'solicitada') {
+        throw new Error('Solo se pueden autorizar o rechazar transferencias en estado Solicitada.');
+      }
+      const nextStatus = params.action === 'autorizar' ? 'autorizada' : 'rechazada';
+      await updateDoc(transferRef, {
+        status: nextStatus,
+        authorizedByName: truncate(params.actorName, 120),
+        updatedAt: serverTimestamp(),
+      });
+
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'inventario',
+        action: params.action === 'autorizar' ? 'AUTHORIZE_TRANSFER' : 'REJECT_TRANSFER',
+        entityType: 'stock_transfer',
+        entityId: params.transfer.id,
+        branchCode: params.transfer.fromBranchCode,
+        previousValues: { status: params.transfer.status },
+        newValues: { status: nextStatus },
+        result: 'success',
+        summary: `Transferencia ${params.transfer.code} marcada como ${nextStatus}.`,
+      });
+      return;
+    }
+
+    if (params.action === 'preparar') {
+      if (params.transfer.status !== 'autorizada') {
+        throw new Error('La transferencia debe estar Autorizada antes de pasar a preparación.');
+      }
+      await updateDoc(transferRef, {
+        status: 'en_preparacion',
+        preparedByName: truncate(params.actorName, 120),
+        updatedAt: serverTimestamp(),
+      });
+
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'inventario',
+        action: 'PREPARE_TRANSFER',
+        entityType: 'stock_transfer',
+        entityId: params.transfer.id,
+        branchCode: params.transfer.fromBranchCode,
+        previousValues: { status: params.transfer.status },
+        newValues: { status: 'en_preparacion' },
+        result: 'success',
+        summary: `Transferencia ${params.transfer.code} en preparación en almacén origen.`,
+      });
+      return;
+    }
+
+    if (params.action === 'despachar') {
+      if (params.transfer.status !== 'autorizada' && params.transfer.status !== 'en_preparacion') {
+        throw new Error('La transferencia debe estar Autorizada o En preparación para despacharse.');
+      }
+
+      await runTransaction(db, async (tx) => {
+        const tSnap = await tx.get(transferRef);
+        if (!tSnap.exists()) throw new Error('Transferencia no encontrada.');
+        const tData = tSnap.data() as Omit<StockTransfer, 'id'>;
+        if (tData.status !== 'autorizada' && tData.status !== 'en_preparacion') {
+          throw new Error('La transferencia ya fue procesada por otro usuario.');
+        }
+
+        // Leer todos los saldos origen antes de escribir (requisito de Firestore Transaction)
+        const reads = await Promise.all(
+          tData.items.map(async (item) => {
+            const balId = sanitizeDocId(`${tData.fromWarehouseId}_${item.productId}`);
+            const balRef = doc(db, 'inventory_balances', balId);
+            const balSnap = await tx.get(balRef);
+            return { item, balRef, balSnap };
+          })
+        );
+
+        for (const { item, balRef, balSnap } of reads) {
+          const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+          const newQty = Math.round((prevQty - item.quantity) * 1000) / 1000;
+          if (newQty < 0) {
+            throw new Error(
+              `Stock insuficiente en ${tData.fromWarehouseCode} para ${item.productCode}: disponible ${prevQty}, requerido ${item.quantity}.`
+            );
+          }
+
+          tx.update(balRef, {
+            quantity: newQty,
+            updatedAt: serverTimestamp(),
+          });
+
+          const movRef = doc(collection(db, 'inventory_movements'));
+          tx.set(movRef, {
+            branchId: tData.fromBranchId,
+            branchCode: tData.fromBranchCode,
+            warehouseId: tData.fromWarehouseId,
+            warehouseCode: tData.fromWarehouseCode,
+            productId: item.productId,
+            productCode: item.productCode,
+            productName: item.productName,
+            movementType: 'transferencia_salida',
+            quantityDelta: -item.quantity,
+            previousQuantity: prevQty,
+            newQuantity: newQty,
+            unitCost: item.unitCost,
+            referenceType: 'stock_transfer',
+            referenceId: params.transfer.id,
+            notes: truncate(`Despacho transferencia ${tData.code} hacia ${tData.toWarehouseCode}`, 300),
+            actorUid: params.actorUid,
+            actorName: truncate(params.actorName, 120),
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.update(transferRef, {
+          status: 'despachada',
+          dispatchedByName: truncate(params.actorName, 120),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'inventario',
+        action: 'DISPATCH_TRANSFER',
+        entityType: 'stock_transfer',
+        entityId: params.transfer.id,
+        branchCode: params.transfer.fromBranchCode,
+        previousValues: { status: params.transfer.status },
+        newValues: { status: 'despachada' },
+        result: 'success',
+        summary: `Despacho ejecutado de ${params.transfer.code} desde ${params.transfer.fromWarehouseCode}.`,
+      });
+      return;
+    }
+
+    if (params.action === 'recibir') {
+      if (params.transfer.status !== 'despachada') {
+        throw new Error('Solo se pueden recibir transferencias que estén Despachadas (En tránsito).');
+      }
+
+      await runTransaction(db, async (tx) => {
+        const tSnap = await tx.get(transferRef);
+        if (!tSnap.exists()) throw new Error('Transferencia no encontrada.');
+        const tData = tSnap.data() as Omit<StockTransfer, 'id'>;
+        if (tData.status !== 'despachada') {
+          throw new Error('Esta transferencia ya fue recibida anteriormente.');
+        }
+
+        const reads = await Promise.all(
+          tData.items.map(async (item) => {
+            const balId = sanitizeDocId(`${tData.toWarehouseId}_${item.productId}`);
+            const balRef = doc(db, 'inventory_balances', balId);
+            const balSnap = await tx.get(balRef);
+            return { item, balRef, balSnap };
+          })
+        );
+
+        for (const { item, balRef, balSnap } of reads) {
+          const existing = balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
+          const prevQty = existing ? existing.quantity : 0;
+          const newQty = Math.round((prevQty + item.quantity) * 1000) / 1000;
+          const prod = params.productsById.get(item.productId);
+          const avgCost = existing ? existing.averageCost : item.unitCost;
+          const newAvgCost =
+            item.unitCost > 0 && newQty > 0
+              ? Math.round(((prevQty * avgCost + item.quantity * item.unitCost) / newQty) * 1000) / 1000
+              : avgCost;
+
+          if (balSnap.exists()) {
+            tx.update(balRef, {
+              quantity: newQty,
+              averageCost: newAvgCost,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(balRef, {
+              branchId: tData.toBranchId,
+              branchCode: tData.toBranchCode,
+              warehouseId: tData.toWarehouseId,
+              warehouseCode: tData.toWarehouseCode,
+              warehouseName: tData.toWarehouseName,
+              productId: item.productId,
+              productCode: item.productCode,
+              productName: item.productName,
+              barcode: prod?.barcode ?? '',
+              quantity: newQty,
+              minStock: nonNegInt(prod?.minStockDefault ?? 5),
+              averageCost: newAvgCost,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const movRef = doc(collection(db, 'inventory_movements'));
+          tx.set(movRef, {
+            branchId: tData.toBranchId,
+            branchCode: tData.toBranchCode,
+            warehouseId: tData.toWarehouseId,
+            warehouseCode: tData.toWarehouseCode,
+            productId: item.productId,
+            productCode: item.productCode,
+            productName: item.productName,
+            movementType: 'transferencia_entrada',
+            quantityDelta: item.quantity,
+            previousQuantity: prevQty,
+            newQuantity: newQty,
+            unitCost: item.unitCost,
+            referenceType: 'stock_transfer',
+            referenceId: params.transfer.id,
+            notes: truncate(`Recepción transferencia ${tData.code} desde ${tData.fromWarehouseCode}`, 300),
+            actorUid: params.actorUid,
+            actorName: truncate(params.actorName, 120),
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.update(transferRef, {
+          status: 'recibida',
+          receivedByName: truncate(params.actorName, 120),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'inventario',
+        action: 'RECEIVE_TRANSFER',
+        entityType: 'stock_transfer',
+        entityId: params.transfer.id,
+        branchCode: params.transfer.toBranchCode,
+        previousValues: { status: params.transfer.status },
+        newValues: { status: 'recibida' },
+        result: 'success',
+        summary: `Recepción confirmada de ${params.transfer.code} en ${params.transfer.toWarehouseCode}.`,
+      });
+    }
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('Stock insuficiente') ||
+        error.message.includes('Solo se pueden') ||
+        error.message.includes('ya fue') ||
+        error.message.includes('debe estar'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================
+// ETAPA 4.5 — ESCALABILIDAD 8,000–15,000 SKUs
+// Paginación por cursor, conteo en servidor, búsqueda servidor e importación reanudable
+// ============================================================
+
+export interface CursorPageResult<T> {
+  items: T[];
+  nextCursor: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function countProductsForScope(
+  isAdminUser: boolean,
+  branchScope: string[]
+): Promise<number> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  if (hasGlobal) {
+    const snap = await getCountFromServer(collection(db, 'products'));
+    return snap.data().count;
+  }
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const globalSnap = await getCountFromServer(
+    query(collection(db, 'products'), where('isGlobal', '==', true))
+  );
+  if (scopes.length === 0) return globalSnap.data().count;
+  const branchSnap = await getCountFromServer(
+    query(collection(db, 'products'), where('exclusiveBranchCode', 'in', scopes))
+  );
+  return globalSnap.data().count + branchSnap.data().count;
+}
+
+export async function countScopedCollection(
+  collectionName: 'inventory_balances' | 'inventory_movements',
+  isAdminUser: boolean,
+  branchScope: string[]
+): Promise<number> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  if (hasGlobal) {
+    const snap = await getCountFromServer(collection(db, collectionName));
+    return snap.data().count;
+  }
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (scopes.length === 0) return 0;
+  const snap = await getCountFromServer(
+    query(collection(db, collectionName), where('branchCode', 'in', scopes))
+  );
+  return snap.data().count;
+}
+
+export async function fetchProductsPage(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<CursorPageResult<Product>> {
+  const pageSize = params.pageSize ?? 50;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const constraints: QueryConstraint[] = [];
+
+  if (!hasGlobal) {
+    constraints.push(where('isGlobal', '==', true));
+  }
+  constraints.push(orderBy('nameLower', 'asc'));
+  if (params.cursor) {
+    constraints.push(startAfter(params.cursor));
+  }
+  constraints.push(limit(pageSize));
+
+  const snap = await getDocs(query(collection(db, 'products'), ...constraints));
+  const items: Product[] = snap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<Product, 'id'>),
+  }));
+
+  if (!hasGlobal && !params.cursor) {
+    const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+    if (scopes.length > 0) {
+      const branchSnap = await getDocs(
+        query(
+          collection(db, 'products'),
+          where('exclusiveBranchCode', 'in', scopes),
+          orderBy('nameLower', 'asc'),
+          limit(pageSize)
+        )
+      );
+      const map = new Map(items.map((p) => [p.id, p]));
+      branchSnap.docs.forEach((d) => {
+        map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      });
+      const merged = Array.from(map.values()).sort((a, b) => a.nameLower.localeCompare(b.nameLower, 'es'));
+      return {
+        items: merged,
+        nextCursor: snap.docs[snap.docs.length - 1] ?? null,
+        hasMore: snap.docs.length === pageSize,
+      };
+    }
+  }
+
+  return {
+    items,
+    nextCursor: snap.docs[snap.docs.length - 1] ?? null,
+    hasMore: snap.docs.length === pageSize,
+  };
+}
+
+export async function searchProductsServer(params: {
+  term: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  maxResults?: number;
+}): Promise<Product[]> {
+  const raw = params.term.trim();
+  if (!raw) return [];
+  const lower = raw.toLowerCase();
+  const upperSku = raw.toUpperCase();
+  const maxResults = params.maxResults ?? 40;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  const byId = new Map<string, Product>();
+  const addSnap = (snapDocs: QueryDocumentSnapshot<DocumentData>[]) => {
+    snapDocs.forEach((d) => {
+      if (!byId.has(d.id)) {
+        byId.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      }
+    });
+  };
+
+  if (hasGlobal) {
+    const [byBarcode, bySku, byName] = await Promise.all([
+      getDocs(query(collection(db, 'products'), where('barcode', '==', raw), limit(10))),
+      getDocs(query(collection(db, 'products'), where('internalCode', '==', upperSku), limit(10))),
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('nameLower', '>=', lower),
+          where('nameLower', '<=', `${lower}\uf8ff`),
+          orderBy('nameLower', 'asc'),
+          limit(maxResults)
+        )
+      ),
+    ]);
+    addSnap(byBarcode.docs);
+    addSnap(bySku.docs);
+    addSnap(byName.docs);
+  } else {
+    const queries: Promise<void>[] = [
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('isGlobal', '==', true),
+          where('barcode', '==', raw),
+          limit(10)
+        )
+      ).then((s) => addSnap(s.docs)),
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('isGlobal', '==', true),
+          where('internalCode', '==', upperSku),
+          limit(10)
+        )
+      ).then((s) => addSnap(s.docs)),
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('isGlobal', '==', true),
+          where('nameLower', '>=', lower),
+          where('nameLower', '<=', `${lower}\uf8ff`),
+          orderBy('nameLower', 'asc'),
+          limit(maxResults)
+        )
+      ).then((s) => addSnap(s.docs)),
+    ];
+
+    if (scopes.length > 0) {
+      queries.push(
+        getDocs(
+          query(
+            collection(db, 'products'),
+            where('exclusiveBranchCode', 'in', scopes),
+            where('barcode', '==', raw),
+            limit(10)
+          )
+        ).then((s) => addSnap(s.docs)),
+        getDocs(
+          query(
+            collection(db, 'products'),
+            where('exclusiveBranchCode', 'in', scopes),
+            where('internalCode', '==', upperSku),
+            limit(10)
+          )
+        ).then((s) => addSnap(s.docs))
+      );
+      if (scopes.length === 1) {
+        queries.push(
+          getDocs(
+            query(
+              collection(db, 'products'),
+              where('exclusiveBranchCode', '==', scopes[0]),
+              where('nameLower', '>=', lower),
+              where('nameLower', '<=', `${lower}\uf8ff`),
+              orderBy('nameLower', 'asc'),
+              limit(20)
+            )
+          ).then((s) => addSnap(s.docs))
+        );
+      }
+    }
+
+    await Promise.all(queries);
+  }
+
+  return Array.from(byId.values()).slice(0, maxResults);
+}
+
+export async function fetchInventoryBalancesPage(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  warehouseId?: string;
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<CursorPageResult<InventoryBalance>> {
+  const pageSize = params.pageSize ?? 50;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+
+  const constraints: QueryConstraint[] = [];
+  if (params.warehouseId && params.warehouseId !== 'all') {
+    constraints.push(where('warehouseId', '==', params.warehouseId));
+  } else if (!hasGlobal) {
+    constraints.push(where('branchCode', 'in', scopes));
+  }
+  constraints.push(orderBy('productName', 'asc'));
+  if (params.cursor) constraints.push(startAfter(params.cursor));
+  constraints.push(limit(pageSize));
+
+  const snap = await getDocs(query(collection(db, 'inventory_balances'), ...constraints));
+  return {
+    items: snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) })),
+    nextCursor: snap.docs[snap.docs.length - 1] ?? null,
+    hasMore: snap.docs.length === pageSize,
+  };
+}
+
+export async function fetchInventoryMovementsPage(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  pageSize?: number;
+  cursor?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<CursorPageResult<InventoryMovement>> {
+  const pageSize = params.pageSize ?? 50;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+
+  const constraints: QueryConstraint[] = [];
+  if (!hasGlobal) {
+    constraints.push(where('branchCode', 'in', scopes));
+  }
+  constraints.push(orderBy('createdAt', 'desc'));
+  if (params.cursor) constraints.push(startAfter(params.cursor));
+  constraints.push(limit(pageSize));
+
+  const snap = await getDocs(query(collection(db, 'inventory_movements'), ...constraints));
+  return {
+    items: snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) })),
+    nextCursor: snap.docs[snap.docs.length - 1] ?? null,
+    hasMore: snap.docs.length === pageSize,
+  };
+}
+
+export interface ChunkedImportProgress {
+  processedCount: number;
+  totalValidCount: number;
+  createdCount: number;
+  updatedCount: number;
+  currentChunk: number;
+  totalChunks: number;
+  rowErrors: { rowNumber: number; sku: string; message: string }[];
+}
+
+export async function importProductsChunked(params: {
+  actorUid: string;
+  actorName: string;
+  rows: ParsedImportProductRow[];
+  existingCategories: Category[];
+  existingBrands: Brand[];
+  startIndex?: number;
+  batchSize?: number;
+  shouldPauseRef?: { current: boolean };
+  onProgress?: (progress: ChunkedImportProgress) => void;
+}): Promise<{
+  createdCount: number;
+  updatedCount: number;
+  processedCount: number;
+  pausedAtIndex: number | null;
+  rowErrors: { rowNumber: number; sku: string; message: string }[];
+}> {
+  const validRows = params.rows.filter((r) => !r.error);
+  if (validRows.length === 0) {
+    throw new Error('No hay filas válidas para importar.');
+  }
+
+  const batchSize = Math.min(30, Math.max(10, params.batchSize ?? 30));
+  const startIndex = Math.max(0, params.startIndex ?? 0);
+
+  const categoryByLower = new Map(params.existingCategories.map((c) => [c.name.toLowerCase(), c]));
+  const brandByLower = new Map(params.existingBrands.map((b) => [b.name.toLowerCase(), b]));
+
+  // 1. Crear categorías y marcas faltantes en lotes de máximo 300 ops
+  let taxBatch = writeBatch(db);
+  let taxOps = 0;
+
+  for (const row of validRows) {
+    const catKey = row.categoryName.toLowerCase();
+    if (!categoryByLower.has(catKey)) {
+      const catId = sanitizeDocId(`cat_${row.categoryName}`);
+      const newCat: Category = {
+        id: catId,
+        name: row.categoryName,
+        parentId: '',
+        parentName: '',
+        isActive: true,
+      };
+      categoryByLower.set(catKey, newCat);
+      taxBatch.set(doc(db, 'categories', catId), {
+        name: row.categoryName,
+        parentId: '',
+        parentName: '',
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      taxOps++;
+      if (taxOps >= 300) {
+        await taxBatch.commit();
+        taxBatch = writeBatch(db);
+        taxOps = 0;
+      }
+    }
+
+    const brandKey = row.brandName.toLowerCase();
+    if (!brandByLower.has(brandKey)) {
+      const brandId = sanitizeDocId(`brand_${row.brandName}`);
+      const newBrand: Brand = {
+        id: brandId,
+        name: row.brandName,
+        isActive: true,
+      };
+      brandByLower.set(brandKey, newBrand);
+      taxBatch.set(doc(db, 'brands', brandId), {
+        name: row.brandName,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      taxOps++;
+      if (taxOps >= 300) {
+        await taxBatch.commit();
+        taxBatch = writeBatch(db);
+        taxOps = 0;
+      }
+    }
+  }
+  if (taxOps > 0) {
+    await taxBatch.commit();
+  }
+
+  let createdCount = 0;
+  let updatedCount = 0;
+  let processedCount = startIndex;
+  let pausedAtIndex: number | null = null;
+  const rowErrors: { rowNumber: number; sku: string; message: string }[] = [];
+  const totalChunks = Math.ceil(validRows.length / batchSize);
+
+  for (let idx = startIndex; idx < validRows.length; idx += batchSize) {
+    if (params.shouldPauseRef?.current) {
+      pausedAtIndex = idx;
+      break;
+    }
+
+    const chunk = validRows.slice(idx, idx + batchSize);
+    const skus = Array.from(new Set(chunk.map((r) => r.internalCode.toUpperCase())));
+
+    // Consultar existencia real en Firestore por SKU (lote <= 30) para no sobreescribir mal en catálogos de 15k SKUs
+    const existingBySku = new Map<string, Product>();
+    if (skus.length > 0) {
+      const existingSnap = await getDocs(
+        query(collection(db, 'products'), where('internalCode', 'in', skus))
+      );
+      existingSnap.docs.forEach((d) => {
+        const data = d.data() as Omit<Product, 'id'>;
+        existingBySku.set(data.internalCode.toUpperCase(), { id: d.id, ...data });
+      });
+    }
+
+    const batch = writeBatch(db);
+    let ops = 0;
+
+    for (const row of chunk) {
+      try {
+        const cat = categoryByLower.get(row.categoryName.toLowerCase());
+        const brand = brandByLower.get(row.brandName.toLowerCase());
+        const existing = existingBySku.get(row.internalCode.toUpperCase());
+        const isGlobal = !row.exclusiveBranchCode || row.exclusiveBranchCode === 'ALL';
+        const productId = existing ? existing.id : sanitizeDocId(`prod_${row.internalCode}`);
+
+        if (existing) {
+          updatedCount++;
+          batch.update(doc(db, 'products', productId), {
+            barcode: row.barcode,
+            name: row.name,
+            nameLower: row.name.toLowerCase(),
+            description: row.description,
+            categoryId: cat?.id ?? '',
+            categoryName: cat?.name ?? row.categoryName,
+            subCategoryName: row.subCategoryName,
+            brandId: brand?.id ?? '',
+            brandName: brand?.name ?? row.brandName,
+            unitOfMeasure: row.unitOfMeasure,
+            imageUrl: row.imageUrl,
+            purchasePrice: row.purchasePrice,
+            averageCost: existing.averageCost > 0 ? existing.averageCost : row.purchasePrice,
+            salePrice: row.salePrice,
+            wholesalePrice: row.wholesalePrice,
+            extraPrices: existing.extraPrices ?? {},
+            variantsSummary: existing.variantsSummary ?? [],
+            minStockDefault: row.minStockDefault,
+            isGlobal,
+            exclusiveBranchCode: isGlobal ? '' : row.exclusiveBranchCode,
+            isActive: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          createdCount++;
+          batch.set(doc(db, 'products', productId), {
+            internalCode: row.internalCode,
+            barcode: row.barcode,
+            name: row.name,
+            nameLower: row.name.toLowerCase(),
+            description: row.description,
+            categoryId: cat?.id ?? '',
+            categoryName: cat?.name ?? row.categoryName,
+            subCategoryName: row.subCategoryName,
+            brandId: brand?.id ?? '',
+            brandName: brand?.name ?? row.brandName,
+            unitOfMeasure: row.unitOfMeasure,
+            imageUrl: row.imageUrl,
+            purchasePrice: row.purchasePrice,
+            averageCost: row.purchasePrice,
+            salePrice: row.salePrice,
+            wholesalePrice: row.wholesalePrice,
+            extraPrices: {},
+            variantsSummary: [],
+            minStockDefault: row.minStockDefault,
+            isGlobal,
+            exclusiveBranchCode: isGlobal ? '' : row.exclusiveBranchCode,
+            isActive: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        ops++;
+      } catch (rowErr) {
+        rowErrors.push({
+          rowNumber: row.rowNumber,
+          sku: row.internalCode,
+          message: rowErr instanceof Error ? rowErr.message : 'Error preparando fila',
+        });
+      }
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+    }
+
+    processedCount = Math.min(validRows.length, idx + chunk.length);
+    params.onProgress?.({
+      processedCount,
+      totalValidCount: validRows.length,
+      createdCount,
+      updatedCount,
+      currentChunk: Math.floor(idx / batchSize) + 1,
+      totalChunks,
+      rowErrors: [...rowErrors],
+    });
+  }
+
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+    module: 'productos',
+    action: 'IMPORT_EXCEL_CATALOG',
+    entityType: 'product_batch',
+    entityId: `import_${Date.now()}`,
+    branchCode: 'ALL',
+    previousValues: {},
+    newValues: {
+      createdCount,
+      updatedCount,
+      processedCount,
+      pausedAtIndex,
+      errorCount: rowErrors.length,
+    },
+    result: 'success',
+    summary: `Importación masiva por lotes: ${createdCount} nuevos, ${updatedCount} actualizados (${processedCount}/${validRows.length} filas).`,
+  });
+
+  return {
+    createdCount,
+    updatedCount,
+    processedCount,
+    pausedAtIndex,
+    rowErrors,
+  };
+}
+

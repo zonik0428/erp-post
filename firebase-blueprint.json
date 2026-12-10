@@ -1,0 +1,831 @@
+{
+  "entities": {
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Marcador de privilegio de Administrador General para verificación O(1) en reglas de seguridad.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "Role": {
+      "title": "Role",
+      "description": "Rol empresarial con matriz de permisos por módulo y operación.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "permissions": { "type": "object", "description": "Mapa de módulo a lista de acciones permitidas" },
+        "isSystem": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "permissions", "isSystem", "isActive", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil operativo de trabajador vinculado a rol, alcance de sedes y cajas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "roleId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$" },
+        "roleName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "branchScope": { "type": "array", "description": "Lista de códigos de sede autorizados (máx. 20)" },
+        "registerScope": { "type": "array", "description": "Lista de códigos de caja autorizados (máx. 30)" },
+        "status": { "type": "string", "enum": ["active", "blocked", "inactive"] },
+        "isSuperAdmin": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "fullName", "roleId", "roleName", "branchScope", "registerScope", "status", "isSuperAdmin", "createdAt", "updatedAt"]
+    },
+    "UserPrivatePII": {
+      "title": "UserPrivatePII",
+      "description": "Datos personales sensibles (PII) aislados del trabajador.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "dni": { "type": "string", "maxLength": 20 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "dni", "phone", "notes", "updatedAt"]
+    },
+    "SystemBootstrap": {
+      "title": "SystemBootstrap",
+      "description": "Marcador único de inicialización del Administrador General (system/bootstrap).",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adminUid", "claimedAt"]
+    },
+    "SupervisorPin": {
+      "title": "SupervisorPin",
+      "description": "Hash SHA-256 con salt para PIN de autorización de supervisor en POS.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^[a-z0-9_]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "pinSalt": { "type": "string", "minLength": 16, "maxLength": 64 },
+        "pinHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]+$" },
+        "isActive": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "fullName", "pinSalt", "pinHash", "isActive", "updatedByUid", "updatedAt"]
+    },
+    "UserSession": {
+      "title": "UserSession",
+      "description": "Sesión activa de un trabajador con capacidad de revocación remota.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "userFullName": { "type": "string", "maxLength": 120 },
+        "roleName": { "type": "string", "maxLength": 80 },
+        "deviceLabel": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["active", "revoked", "ended"] },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "revokedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "userFullName", "roleName", "deviceLabel", "status", "startedAt", "lastActivityAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro inmutable de auditoría para operaciones críticas y control de permisos.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "module": { "type": "string", "maxLength": 64 },
+        "action": { "type": "string", "maxLength": 64 },
+        "entityType": { "type": "string", "maxLength": 64 },
+        "entityId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "registerCode": { "type": "string", "maxLength": 32 },
+        "previousValues": { "type": "object" },
+        "newValues": { "type": "object" },
+        "result": { "type": "string", "enum": ["success", "denied", "error"] },
+        "summary": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "module", "action", "entityType", "entityId", "branchCode", "registerCode", "previousValues", "newValues", "result", "summary", "createdAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Sede física comercial de Importaciones Verónica Valladares.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "address": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "sunatEstablishmentCode": { "type": "string", "minLength": 1, "maxLength": 10 },
+        "isMain": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "address", "phone", "sunatEstablishmentCode", "isMain", "isActive", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Almacén físico perteneciente a una sede específica.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "locationNote": { "type": "string", "maxLength": 160 },
+        "isPrimary": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "code", "name", "locationNote", "isPrimary", "isActive", "createdAt", "updatedAt"]
+    },
+    "CashRegister": {
+      "title": "CashRegister",
+      "description": "Caja registradora asignada a una sede con responsable y estado operativo.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["open", "closed", "disconnected", "inactive"] },
+        "assignedUserUid": { "type": "string", "maxLength": 128 },
+        "assignedUserName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "lastHeartbeatAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "code", "name", "status", "assignedUserUid", "assignedUserName", "isActive", "createdAt", "updatedAt"]
+    },
+    "DocumentSeries": {
+      "title": "DocumentSeries",
+      "description": "Serie y correlativo de comprobantes electrónicos o tickets por sede.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "documentType": { "type": "string", "enum": ["boleta", "factura", "nota_credito", "nota_debito", "ticket"] },
+        "series": { "type": "string", "minLength": 2, "maxLength": 10, "pattern": "^[A-Z0-9]+$" },
+        "currentCorrelative": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "documentType", "series", "currentCorrelative", "isActive", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Categoría o subcategoría del catálogo comercial.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "parentId": { "type": "string", "maxLength": 128 },
+        "parentName": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "parentId", "parentName", "isActive", "createdAt", "updatedAt"]
+    },
+    "Brand": {
+      "title": "Brand",
+      "description": "Marca comercial de productos.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "isActive", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Producto maestro del catálogo central con precios base y costos.",
+      "type": "object",
+      "properties": {
+        "internalCode": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[A-Z0-9._-]+$" },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "nameLower": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "categoryId": { "type": "string", "maxLength": 128 },
+        "categoryName": { "type": "string", "maxLength": 80 },
+        "subCategoryName": { "type": "string", "maxLength": 80 },
+        "brandId": { "type": "string", "maxLength": 128 },
+        "brandName": { "type": "string", "maxLength": 80 },
+        "unitOfMeasure": { "type": "string", "maxLength": 24 },
+        "imageUrl": { "type": "string", "maxLength": 60000 },
+        "purchasePrice": { "type": "number" },
+        "averageCost": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "wholesalePrice": { "type": "number" },
+        "extraPrices": { "type": "object" },
+        "variantsSummary": { "type": "array" },
+        "minStockDefault": { "type": "integer" },
+        "isGlobal": { "type": "boolean" },
+        "exclusiveBranchCode": { "type": "string", "maxLength": 32 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["internalCode", "barcode", "name", "nameLower", "description", "categoryId", "categoryName", "subCategoryName", "brandId", "brandName", "unitOfMeasure", "imageUrl", "purchasePrice", "averageCost", "salePrice", "wholesalePrice", "extraPrices", "variantsSummary", "minStockDefault", "isGlobal", "exclusiveBranchCode", "isActive", "createdAt", "updatedAt"]
+    },
+    "BranchProductConfig": {
+      "title": "BranchProductConfig",
+      "description": "Tarifa, stock mínimo y habilitación específica de un producto por sede.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 48 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "isEnabled": { "type": "boolean" },
+        "salePrice": { "type": "number" },
+        "wholesalePrice": { "type": "number" },
+        "minStock": { "type": "integer" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "productId", "productCode", "productName", "isEnabled", "salePrice", "wholesalePrice", "minStock", "updatedByUid", "updatedAt"]
+    },
+    "PriceHistory": {
+      "title": "PriceHistory",
+      "description": "Historial inmutable de cambios de precios y costos.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 48 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "previousSalePrice": { "type": "number" },
+        "newSalePrice": { "type": "number" },
+        "previousPurchasePrice": { "type": "number" },
+        "newPurchasePrice": { "type": "number" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productCode", "productName", "branchCode", "previousSalePrice", "newSalePrice", "previousPurchasePrice", "newPurchasePrice", "actorUid", "actorName", "reason", "createdAt"]
+    },
+    "InventoryBalance": {
+      "title": "InventoryBalance",
+      "description": "Existencia actual de un producto en un almacén específico.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "warehouseName": { "type": "string", "maxLength": 100 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 48 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "quantity": { "type": "number" },
+        "minStock": { "type": "integer" },
+        "averageCost": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "warehouseId", "warehouseCode", "warehouseName", "productId", "productCode", "productName", "barcode", "quantity", "minStock", "averageCost", "updatedAt"]
+    },
+    "InventoryMovement": {
+      "title": "InventoryMovement",
+      "description": "Registro inmutable de Kardex por cada entrada, salida, ajuste o transferencia.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productCode": { "type": "string", "maxLength": 48 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "movementType": { "type": "string", "enum": ["entrada", "salida", "ajuste_positivo", "ajuste_negativo", "conteo_fisico", "transferencia_salida", "transferencia_entrada"] },
+        "quantityDelta": { "type": "number" },
+        "previousQuantity": { "type": "number" },
+        "newQuantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "referenceType": { "type": "string", "maxLength": 64 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "warehouseId", "warehouseCode", "productId", "productCode", "productName", "movementType", "quantityDelta", "previousQuantity", "newQuantity", "unitCost", "referenceType", "referenceId", "notes", "actorUid", "actorName", "createdAt"]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Transferencia trazable entre almacenes o sedes con flujo de 6 pasos.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "fromBranchId": { "type": "string", "maxLength": 128 },
+        "fromBranchCode": { "type": "string", "maxLength": 32 },
+        "fromWarehouseId": { "type": "string", "maxLength": 128 },
+        "fromWarehouseCode": { "type": "string", "maxLength": 32 },
+        "fromWarehouseName": { "type": "string", "maxLength": 100 },
+        "toBranchId": { "type": "string", "maxLength": 128 },
+        "toBranchCode": { "type": "string", "maxLength": 32 },
+        "toWarehouseId": { "type": "string", "maxLength": 128 },
+        "toWarehouseCode": { "type": "string", "maxLength": 32 },
+        "toWarehouseName": { "type": "string", "maxLength": 100 },
+        "status": { "type": "string", "enum": ["solicitada", "autorizada", "en_preparacion", "despachada", "recibida", "rechazada"] },
+        "items": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByName": { "type": "string", "maxLength": 120 },
+        "authorizedByName": { "type": "string", "maxLength": 120 },
+        "preparedByName": { "type": "string", "maxLength": 120 },
+        "dispatchedByName": { "type": "string", "maxLength": 120 },
+        "receivedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "fromBranchId", "fromBranchCode", "fromWarehouseId", "fromWarehouseCode", "fromWarehouseName", "toBranchId", "toBranchCode", "toWarehouseId", "toWarehouseCode", "toWarehouseName", "status", "items", "notes", "requestedByUid", "requestedByName", "authorizedByName", "preparedByName", "dispatchedByName", "receivedByName", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Cliente comercial (DNI, RUC o consumidor final) para emisión de comprobantes en POS.",
+      "type": "object",
+      "properties": {
+        "documentType": { "type": "string", "enum": ["dni", "ruc", "ce", "varios"] },
+        "documentNumber": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "customerType": { "type": "string", "enum": ["minorista", "mayorista", "corporativo"] },
+        "address": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentType", "documentNumber", "fullName", "address", "phone", "email", "isActive", "createdAt", "updatedAt"]
+    },
+    "CashSession": {
+      "title": "CashSession",
+      "description": "Turno de apertura y cierre inalterable de una caja registradora.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "registerId": { "type": "string", "maxLength": 128 },
+        "registerCode": { "type": "string", "maxLength": 32 },
+        "registerName": { "type": "string", "maxLength": 100 },
+        "openedByUid": { "type": "string", "maxLength": 128 },
+        "openedByName": { "type": "string", "maxLength": 120 },
+        "openingAmount": { "type": "number" },
+        "expectedCash": { "type": "number" },
+        "declaredCash": { "type": "number" },
+        "differenceAmount": { "type": "number" },
+        "salesTotal": { "type": "number" },
+        "salesCount": { "type": "integer" },
+        "cashSalesTotal": { "type": "number" },
+        "digitalSalesTotal": { "type": "number" },
+        "cardSalesTotal": { "type": "number" },
+        "cashInTotal": { "type": "number" },
+        "cashOutTotal": { "type": "number" },
+        "closingNotes": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "closedByUid": { "type": "string", "maxLength": 128 },
+        "closedByName": { "type": "string", "maxLength": 120 },
+        "openedAt": { "type": "string", "format": "date-time" },
+        "closedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["branchId", "branchCode", "registerId", "registerCode", "registerName", "openedByUid", "openedByName", "openingAmount", "expectedCash", "declaredCash", "differenceAmount", "salesTotal", "salesCount", "cashSalesTotal", "digitalSalesTotal", "cardSalesTotal", "cashInTotal", "cashOutTotal", "closingNotes", "status", "openedAt", "updatedAt"]
+    },
+    "CashMovement": {
+      "title": "CashMovement",
+      "description": "Ingreso o retiro manual de efectivo registrado en un turno abierto de caja.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "registerId": { "type": "string", "maxLength": 128 },
+        "registerCode": { "type": "string", "maxLength": 32 },
+        "type": { "type": "string", "enum": ["income", "withdrawal"] },
+        "amount": { "type": "number" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "authorizedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "branchId", "branchCode", "registerId", "registerCode", "type", "amount", "reason", "actorUid", "actorName", "authorizedByName", "createdAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Venta POS transaccional e idempotente con pagos mixtos, snapshot de costos y control de anulación.",
+      "type": "object",
+      "properties": {
+        "idempotencyKey": { "type": "string", "maxLength": 64 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "registerId": { "type": "string", "maxLength": 128 },
+        "registerCode": { "type": "string", "maxLength": 32 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "documentType": { "type": "string", "enum": ["boleta", "factura", "ticket"] },
+        "seriesId": { "type": "string", "maxLength": 128 },
+        "series": { "type": "string", "maxLength": 10 },
+        "correlative": { "type": "integer" },
+        "fullNumber": { "type": "string", "maxLength": 24 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerDocType": { "type": "string", "maxLength": 16 },
+        "customerDocNumber": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "sellerUid": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "cashierUid": { "type": "string", "maxLength": 128 },
+        "cashierName": { "type": "string", "maxLength": 120 },
+        "items": { "type": "array" },
+        "payments": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountTotal": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "total": { "type": "number" },
+        "cashReceived": { "type": "number" },
+        "changeAmount": { "type": "number" },
+        "discountAuthorizedBy": { "type": "string", "maxLength": 120 },
+        "discountAuthorizedByUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["completed", "voided"] },
+        "voidReason": { "type": "string", "maxLength": 240 },
+        "voidedByUid": { "type": "string", "maxLength": 128 },
+        "voidedByName": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["idempotencyKey", "branchId", "branchCode", "warehouseId", "warehouseCode", "registerId", "registerCode", "sessionId", "documentType", "seriesId", "series", "correlative", "fullNumber", "customerId", "customerDocType", "customerDocNumber", "customerName", "sellerUid", "sellerName", "cashierUid", "cashierName", "items", "payments", "subtotal", "discountTotal", "taxTotal", "total", "cashReceived", "changeAmount", "discountAuthorizedBy", "status", "voidReason", "voidedByUid", "voidedByName", "notes", "createdAt", "updatedAt"]
+    },
+    "HeldOrder": {
+      "title": "HeldOrder",
+      "description": "Pedido en espera o preventa preparada por vendedor para cobro en caja.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "orderName": { "type": "string", "maxLength": 80 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "sellerUid": { "type": "string", "maxLength": 128 },
+        "sellerName": { "type": "string", "maxLength": 120 },
+        "customerDocNumber": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "items": { "type": "array" },
+        "total": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "branchId", "branchCode", "sellerUid", "sellerName", "customerDocNumber", "customerName", "items", "total", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "ProductPack": {
+      "title": "ProductPack",
+      "description": "Conjunto, pack o promoción comercial vinculada a múltiples SKUs del catálogo.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[A-Z0-9._-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 300 },
+        "items": { "type": "array" },
+        "packPrice": { "type": "number" },
+        "wholesalePackPrice": { "type": "number" },
+        "isGlobal": { "type": "boolean" },
+        "exclusiveBranchCode": { "type": "string", "maxLength": 32 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "description", "items", "packPrice", "wholesalePackPrice", "isGlobal", "exclusiveBranchCode", "isActive", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Proveedor nacional o internacional para órdenes de compra e importaciones.",
+      "type": "object",
+      "properties": {
+        "documentType": { "type": "string", "enum": ["ruc", "dni", "extranjero"] },
+        "documentNumber": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "businessName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "contactName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "paymentTerms": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentType", "documentNumber", "businessName", "contactName", "phone", "email", "address", "paymentTerms", "notes", "isActive", "createdAt", "updatedAt"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Orden de compra emitida a un proveedor para reposición de sede y almacén.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pendiente", "aprobada", "recibida", "anulada"] },
+        "items": { "type": "array" },
+        "totalEstimatedPen": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "supplierId", "supplierName", "branchId", "branchCode", "warehouseId", "warehouseCode", "status", "items", "totalEstimatedPen", "notes", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "PurchaseRecord": {
+      "title": "PurchaseRecord",
+      "description": "Compra nacional o importación con prorrateo de costos de flete/aduana e ingreso a Kardex.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierDocNumber": { "type": "string", "maxLength": 30 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "purchaseType": { "type": "string", "enum": ["nacional", "importacion"] },
+        "documentType": { "type": "string", "enum": ["factura", "invoice", "boleta", "dua"] },
+        "documentNumber": { "type": "string", "maxLength": 40 },
+        "currency": { "type": "string", "enum": ["PEN", "USD"] },
+        "exchangeRate": { "type": "number" },
+        "prorationMethod": { "type": "string", "enum": ["valor", "cantidad"] },
+        "extraCosts": { "type": "array" },
+        "items": { "type": "array" },
+        "subtotalGoodsPen": { "type": "number" },
+        "extraCostsTotalPen": { "type": "number" },
+        "totalLandedPen": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["confirmada", "anulada"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "supplierId", "supplierDocNumber", "supplierName", "branchId", "branchCode", "warehouseId", "warehouseCode", "purchaseType", "documentType", "documentNumber", "currency", "exchangeRate", "prorationMethod", "extraCosts", "items", "subtotalGoodsPen", "extraCostsTotalPen", "totalLandedPen", "orderId", "status", "notes", "actorUid", "actorName", "createdAt", "updatedAt"]
+    },
+    "SupplierReturn": {
+      "title": "SupplierReturn",
+      "description": "Devolución de mercadería a proveedor con salida atómica de almacén.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "purchaseId": { "type": "string", "maxLength": 128 },
+        "purchaseCode": { "type": "string", "maxLength": 32 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "warehouseId": { "type": "string", "maxLength": 128 },
+        "warehouseCode": { "type": "string", "maxLength": 32 },
+        "items": { "type": "array" },
+        "totalPen": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 300 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "purchaseId", "purchaseCode", "supplierId", "supplierName", "branchId", "branchCode", "warehouseId", "warehouseCode", "items", "totalPen", "reason", "actorUid", "actorName", "createdAt"]
+    },
+    "SunatDocument": {
+      "title": "SunatDocument",
+      "description": "Comprobante electrónico SUNAT (Boleta, Factura, Nota de Crédito) y estado PSE.",
+      "type": "object",
+      "properties": {
+        "saleId": { "type": "string", "maxLength": 128 },
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "documentType": { "type": "string", "enum": ["boleta", "factura", "nota_credito"] },
+        "series": { "type": "string", "maxLength": 10 },
+        "correlative": { "type": "integer" },
+        "fullNumber": { "type": "string", "maxLength": 24 },
+        "customerDocType": { "type": "string", "maxLength": 16 },
+        "customerDocNumber": { "type": "string", "maxLength": 20 },
+        "customerName": { "type": "string", "maxLength": 160 },
+        "total": { "type": "number" },
+        "taxTotal": { "type": "number" },
+        "pseProvider": { "type": "string", "enum": ["nubefact_sandbox", "nubefact_prod", "interno"] },
+        "pseStatus": { "type": "string", "enum": ["pending_send", "sent_accepted", "observed", "rejected", "voided_communicated"] },
+        "pseMessage": { "type": "string", "maxLength": 300 },
+        "pseHash": { "type": "string", "maxLength": 128 },
+        "psePayloadJson": { "type": "string", "maxLength": 20000 },
+        "relatedFullNumber": { "type": "string", "maxLength": 24 },
+        "creditNoteReason": { "type": "string", "maxLength": 240 },
+        "restocked": { "type": "boolean" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["saleId", "branchId", "branchCode", "documentType", "series", "correlative", "fullNumber", "customerDocType", "customerDocNumber", "customerName", "total", "taxTotal", "pseProvider", "pseStatus", "pseMessage", "pseHash", "psePayloadJson", "relatedFullNumber", "creditNoteReason", "restocked", "actorUid", "actorName", "createdAt", "updatedAt"]
+    },
+    "CompanySettings": {
+      "title": "CompanySettings",
+      "description": "Configuración fiscal, pie de ticket y adaptador PSE de la empresa.",
+      "type": "object",
+      "properties": {
+        "ruc": { "type": "string", "minLength": 11, "maxLength": 11 },
+        "businessName": { "type": "string", "maxLength": 160 },
+        "tradeName": { "type": "string", "maxLength": 160 },
+        "fiscalAddress": { "type": "string", "maxLength": 240 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "ticketFooter": { "type": "string", "maxLength": 300 },
+        "logoUrl": { "type": "string", "maxLength": 400 },
+        "pseProvider": { "type": "string", "enum": ["nubefact_sandbox", "nubefact_prod", "interno"] },
+        "pseMode": { "type": "string", "enum": ["sandbox", "produccion"] },
+        "pseEndpointUrl": { "type": "string", "maxLength": 300 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ruc", "businessName", "tradeName", "fiscalAddress", "phone", "email", "ticketFooter", "logoUrl", "pseProvider", "pseMode", "pseEndpointUrl", "updatedByUid", "updatedAt"]
+    },
+    "UiPreferences": {
+      "title": "UiPreferences",
+      "description": "Preferencias visuales de tema, color de acento, densidad y tipografía del ERP.",
+      "type": "object",
+      "properties": {
+        "accentColor": { "type": "string", "enum": ["slate", "emerald", "blue", "indigo", "rose", "amber"] },
+        "sidebarTheme": { "type": "string", "enum": ["white", "soft_gray", "dark_slate"] },
+        "density": { "type": "string", "enum": ["compact", "standard", "comfortable"] },
+        "fontScale": { "type": "string", "enum": ["normal", "large"] },
+        "borderRadius": { "type": "string", "enum": ["sharp", "standard", "rounded"] },
+        "brandSubtitle": { "type": "string", "maxLength": 80 },
+        "showClockLima": { "type": "boolean" },
+        "posGridColumns": { "type": "string", "enum": ["auto", "3", "4", "5", "6"] },
+        "posCardSize": { "type": "string", "enum": ["compact", "standard", "large"] },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accentColor", "sidebarTheme", "density", "fontScale", "borderRadius", "brandSubtitle", "showClockLima", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Control estricto de administradores generales."
+    },
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/Role" },
+      "description": "Roles y matriz de permisos configurables."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Perfiles operativos de usuarios del ERP."
+    },
+    "/users/{userId}/private/pii": {
+      "schema": { "$ref": "#/entities/UserPrivatePII" },
+      "description": "Información personal aislada del trabajador."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemBootstrap" },
+      "description": "Documento único de bootstrap inicial del sistema (system/bootstrap)."
+    },
+    "/supervisor_pins/{uid}": {
+      "schema": { "$ref": "#/entities/SupervisorPin" },
+      "description": "PIN de supervisor con salt y hash SHA-256 para autorizaciones en POS."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/UserSession" },
+      "description": "Sesiones activas y revocadas por trabajador."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Historial inmutable de auditoría del sistema."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Sedes comerciales independientes."
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Almacenes físicos vinculados a cada sede."
+    },
+    "/cash_registers/{registerId}": {
+      "schema": { "$ref": "#/entities/CashRegister" },
+      "description": "Cajas registradoras independientes por sede."
+    },
+    "/document_series/{seriesId}": {
+      "schema": { "$ref": "#/entities/DocumentSeries" },
+      "description": "Series y correlativos por sede y tipo de comprobante."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Categorías y subcategorías del catálogo."
+    },
+    "/brands/{brandId}": {
+      "schema": { "$ref": "#/entities/Brand" },
+      "description": "Marcas del catálogo."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catálogo central de productos."
+    },
+    "/branch_product_configs/{configId}": {
+      "schema": { "$ref": "#/entities/BranchProductConfig" },
+      "description": "Tarifas y disponibilidad de productos por sede."
+    },
+    "/price_history/{historyId}": {
+      "schema": { "$ref": "#/entities/PriceHistory" },
+      "description": "Historial inmutable de precios."
+    },
+    "/inventory_balances/{balanceId}": {
+      "schema": { "$ref": "#/entities/InventoryBalance" },
+      "description": "Existencias por almacén y producto."
+    },
+    "/inventory_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/InventoryMovement" },
+      "description": "Kardex inmutable de movimientos."
+    },
+    "/stock_transfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Transferencias entre almacenes y sedes."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Clientes registrados para boletas y facturas."
+    },
+    "/cash_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CashSession" },
+      "description": "Turnos de apertura y cierre de caja."
+    },
+    "/cash_movements/{movementId}": {
+      "schema": { "$ref": "#/entities/CashMovement" },
+      "description": "Ingresos y retiros manuales de efectivo en caja."
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Ventas POS con clave idempotente y snapshot de costos."
+    },
+    "/held_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/HeldOrder" },
+      "description": "Pedidos en espera y preventas por sede."
+    },
+    "/product_packs/{packId}": {
+      "schema": { "$ref": "#/entities/ProductPack" },
+      "description": "Packs y promociones comerciales compuestas."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Directorio de proveedores nacionales e internacionales."
+    },
+    "/purchase_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Órdenes de compra emitidas por sede y almacén."
+    },
+    "/purchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/PurchaseRecord" },
+      "description": "Compras e importaciones confirmadas con costo aterrizado."
+    },
+    "/supplier_returns/{returnId}": {
+      "schema": { "$ref": "#/entities/SupplierReturn" },
+      "description": "Devoluciones de mercadería a proveedores."
+    },
+    "/sunat_documents/{docId}": {
+      "schema": { "$ref": "#/entities/SunatDocument" },
+      "description": "Comprobantes electrónicos SUNAT y respuestas PSE."
+    },
+    "/company_settings/{docId}": {
+      "schema": { "$ref": "#/entities/CompanySettings" },
+      "description": "Configuración global de empresa, PSE y personalización UI."
+    }
+  }
+}

@@ -1,0 +1,1136 @@
+import React, { useMemo, useState } from 'react';
+import { Building2, CheckCircle2, Edit3, FileText, Monitor, Plus, Sparkles, Warehouse as WarehouseIcon, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
+import {
+  initializeBaseOrganizationStructure,
+  saveBranch,
+  saveCashRegister,
+  saveDocumentSeries,
+  saveWarehouse,
+} from '../services/erpStage2Service.ts';
+import { markRegisterDisconnected } from '../services/erpStage4Service.ts';
+import {
+  DOCUMENT_TYPE_LABELS,
+  type Branch,
+  type CashRegister,
+  type DocumentSeries,
+  type DocumentType,
+  type RegisterStatus,
+  type UserProfile,
+  type Warehouse,
+} from '../types/erp.ts';
+
+interface BranchesOrganizationViewProps {
+  branches: Branch[];
+  warehouses: Warehouse[];
+  registers: CashRegister[];
+  seriesList: DocumentSeries[];
+  users: UserProfile[];
+}
+
+type OrgSubTab = 'branches' | 'warehouses' | 'registers' | 'series';
+
+export function BranchesOrganizationView({
+  branches,
+  warehouses,
+  registers,
+  seriesList,
+  users,
+}: BranchesOrganizationViewProps) {
+  const { profile, can } = useAuth();
+  const canCreate = Boolean(profile?.isSuperAdmin) || can('sedes_cajas', 'crear');
+  const canEdit = Boolean(profile?.isSuperAdmin) || can('sedes_cajas', 'editar');
+
+  const [subTab, setSubTab] = useState<OrgSubTab>('branches');
+  const [branchFilter, setBranchFilter] = useState<string>('all');
+  const [initializing, setInitializing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Modal de Sede
+  const [branchModalOpen, setBranchModalOpen] = useState(false);
+  const [editingBranch, setEditingBranch] = useState<Branch | null>(null);
+  const [bCode, setBCode] = useState('');
+  const [bName, setBName] = useState('');
+  const [bAddress, setBAddress] = useState('');
+  const [bPhone, setBPhone] = useState('');
+  const [bSunatCode, setBSunatCode] = useState('0000');
+  const [bIsMain, setBIsMain] = useState(false);
+  const [bIsActive, setBIsActive] = useState(true);
+
+  // Modal de Almacén
+  const [warehouseModalOpen, setWarehouseModalOpen] = useState(false);
+  const [editingWarehouse, setEditingWarehouse] = useState<Warehouse | null>(null);
+  const [wBranchId, setWBranchId] = useState('');
+  const [wCode, setWCode] = useState('');
+  const [wName, setWName] = useState('');
+  const [wLocationNote, setWLocationNote] = useState('');
+  const [wIsPrimary, setWIsPrimary] = useState(true);
+  const [wIsActive, setWIsActive] = useState(true);
+
+  // Modal de Caja
+  const [registerModalOpen, setRegisterModalOpen] = useState(false);
+  const [editingRegister, setEditingRegister] = useState<CashRegister | null>(null);
+  const [rBranchId, setRBranchId] = useState('');
+  const [rCode, setRCode] = useState('');
+  const [rName, setRName] = useState('');
+  const [rStatus, setRStatus] = useState<RegisterStatus>('closed');
+  const [rAssignedUid, setRAssignedUid] = useState('');
+  const [rIsActive, setRIsActive] = useState(true);
+
+  // Modal de Serie Documental
+  const [seriesModalOpen, setSeriesModalOpen] = useState(false);
+  const [editingSeries, setEditingSeries] = useState<DocumentSeries | null>(null);
+  const [sBranchId, setSBranchId] = useState('');
+  const [sDocType, setSDocType] = useState<DocumentType>('boleta');
+  const [sSeries, setSSeries] = useState('');
+  const [sCorrelative, setSCorrelative] = useState(0);
+  const [sIsActive, setSIsActive] = useState(true);
+
+  const visibleBranches = useMemo(() => {
+    if (!profile) return branches;
+    if (profile.isSuperAdmin || profile.branchScope.includes('ALL')) return branches;
+    return branches.filter((b) => profile.branchScope.includes(b.code));
+  }, [branches, profile]);
+
+  const filteredWarehouses = useMemo(() => {
+    return warehouses.filter((w) => branchFilter === 'all' || w.branchId === branchFilter);
+  }, [warehouses, branchFilter]);
+
+  const filteredRegisters = useMemo(() => {
+    return registers.filter((r) => branchFilter === 'all' || r.branchId === branchFilter);
+  }, [registers, branchFilter]);
+
+  const filteredSeries = useMemo(() => {
+    return seriesList.filter((s) => branchFilter === 'all' || s.branchId === branchFilter);
+  }, [seriesList, branchFilter]);
+
+  const handleInitBase = async () => {
+    if (!profile) return;
+    setInitializing(true);
+    setFeedback(null);
+    try {
+      const created = await initializeBaseOrganizationStructure(profile.uid, profile.fullName);
+      if (created) {
+        setFeedback({
+          type: 'success',
+          text: 'Estructura base inicializada: 2 sedes, 2 almacenes, 7 cajas registradoras y 6 series documentales.',
+        });
+      } else {
+        setFeedback({ type: 'error', text: 'Ya existen sedes registradas en el sistema.' });
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setInitializing(false);
+    }
+  };
+
+  // Apertura de modales
+  const openBranchModal = (b: Branch | null) => {
+    setEditingBranch(b);
+    setBCode(b?.code ?? `SEDE-0${branches.length + 1}`);
+    setBName(b?.name ?? '');
+    setBAddress(b?.address ?? '');
+    setBPhone(b?.phone ?? '');
+    setBSunatCode(b?.sunatEstablishmentCode ?? `000${branches.length}`);
+    setBIsMain(b?.isMain ?? branches.length === 0);
+    setBIsActive(b?.isActive ?? true);
+    setBranchModalOpen(true);
+  };
+
+  const openWarehouseModal = (w: Warehouse | null) => {
+    setEditingWarehouse(w);
+    setWBranchId(w?.branchId ?? visibleBranches[0]?.id ?? '');
+    setWCode(w?.code ?? `ALM-0${warehouses.length + 1}`);
+    setWName(w?.name ?? '');
+    setWLocationNote(w?.locationNote ?? '');
+    setWIsPrimary(w?.isPrimary ?? false);
+    setWIsActive(w?.isActive ?? true);
+    setWarehouseModalOpen(true);
+  };
+
+  const openRegisterModal = (r: CashRegister | null) => {
+    setEditingRegister(r);
+    setRBranchId(r?.branchId ?? visibleBranches[0]?.id ?? '');
+    setRCode(r?.code ?? `CAJA-0${registers.length + 1}`);
+    setRName(r?.name ?? '');
+    setRStatus(r?.status ?? 'closed');
+    setRAssignedUid(r?.assignedUserUid ?? '');
+    setRIsActive(r?.isActive ?? true);
+    setRegisterModalOpen(true);
+  };
+
+  const openSeriesModal = (s: DocumentSeries | null) => {
+    setEditingSeries(s);
+    setSBranchId(s?.branchId ?? visibleBranches[0]?.id ?? '');
+    setSDocType(s?.documentType ?? 'boleta');
+    setSSeries(s?.series ?? '');
+    setSCorrelative(s?.currentCorrelative ?? 0);
+    setSIsActive(s?.isActive ?? true);
+    setSeriesModalOpen(true);
+  };
+
+  // Guardado de entidades
+  const handleSaveBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveBranch({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        existing: editingBranch,
+        code: bCode,
+        name: bName,
+        address: bAddress,
+        phone: bPhone,
+        sunatEstablishmentCode: bSunatCode,
+        isMain: bIsMain,
+        isActive: bIsActive,
+      });
+      setBranchModalOpen(false);
+      setFeedback({ type: 'success', text: `Sede "${bName}" guardada correctamente.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveWarehouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const branch = branches.find((b) => b.id === wBranchId);
+    if (!branch) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveWarehouse({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        existing: editingWarehouse,
+        branchId: branch.id,
+        branchCode: branch.code,
+        code: wCode,
+        name: wName,
+        locationNote: wLocationNote,
+        isPrimary: wIsPrimary,
+        isActive: wIsActive,
+      });
+      setWarehouseModalOpen(false);
+      setFeedback({ type: 'success', text: `Almacén "${wName}" guardado correctamente.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const branch = branches.find((b) => b.id === rBranchId);
+    if (!branch) return;
+    const assignedUser = users.find((u) => u.uid === rAssignedUid);
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveCashRegister({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        existing: editingRegister,
+        branchId: branch.id,
+        branchCode: branch.code,
+        code: rCode,
+        name: rName,
+        status: rStatus,
+        assignedUserUid: assignedUser?.uid ?? '',
+        assignedUserName: assignedUser?.fullName ?? '',
+        isActive: rIsActive,
+      });
+      setRegisterModalOpen(false);
+      setFeedback({ type: 'success', text: `Caja "${rName}" guardada correctamente.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveSeries = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const branch = branches.find((b) => b.id === sBranchId);
+    if (!branch) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveDocumentSeries({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        existing: editingSeries,
+        branchId: branch.id,
+        branchCode: branch.code,
+        documentType: sDocType,
+        series: sSeries,
+        currentCorrelative: sCorrelative,
+        isActive: sIsActive,
+      });
+      setSeriesModalOpen(false);
+      setFeedback({ type: 'success', text: `Serie "${sSeries.toUpperCase()}" guardada correctamente.` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
+        <div>
+          <p className="text-xs font-medium text-slate-500">Etapa 2 · Estructura Física y Comercial</p>
+          <h1 className="mt-1 text-2xl font-semibold text-slate-900">Sedes, Almacenes, Cajas y Series</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {branches.length === 0 && canCreate && (
+            <button
+              type="button"
+              disabled={initializing}
+              onClick={() => void handleInitBase()}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-4 h-4" />
+              {initializing ? 'Inicializando...' : 'Inicializar 2 sedes y 7 cajas'}
+            </button>
+          )}
+          {canCreate && subTab === 'branches' && branches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openBranchModal(null)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva sede
+            </button>
+          )}
+          {canCreate && subTab === 'warehouses' && visibleBranches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openWarehouseModal(null)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Nuevo almacén
+            </button>
+          )}
+          {canCreate && subTab === 'registers' && visibleBranches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openRegisterModal(null)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva caja
+            </button>
+          )}
+          {canCreate && subTab === 'series' && visibleBranches.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openSeriesModal(null)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              Nueva serie
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-lg border text-sm flex items-start justify-between gap-3 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="cursor-pointer opacity-70 hover:opacity-100">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Métricas reales de infraestructura */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs font-medium text-slate-500">Sedes activas</p>
+          <p className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {visibleBranches.filter((b) => b.isActive).length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs font-medium text-slate-500">Almacenes</p>
+          <p className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {warehouses.filter((w) => w.isActive).length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs font-medium text-slate-500">Cajas registradoras</p>
+          <p className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {registers.filter((r) => r.isActive).length}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <p className="text-xs font-medium text-slate-500">Series SUNAT / Tickets</p>
+          <p className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+            {seriesList.filter((s) => s.isActive).length}
+          </p>
+        </div>
+      </div>
+
+      {/* Pestañas y filtro por sede */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg self-start">
+          {(
+            [
+              { id: 'branches', label: 'Sedes', icon: Building2 },
+              { id: 'warehouses', label: 'Almacenes', icon: WarehouseIcon },
+              { id: 'registers', label: 'Cajas registradoras', icon: Monitor },
+              { id: 'series', label: 'Series documentales', icon: FileText },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  subTab === t.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {subTab !== 'branches' && visibleBranches.length > 0 && (
+          <select
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+          >
+            <option value="all">Todas las sedes</option>
+            {visibleBranches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.code} — {b.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {/* Contenido por sub-pestaña */}
+      {subTab === 'branches' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Código / Sede</th>
+                  <th className="py-3 px-4">Dirección y teléfono</th>
+                  <th className="py-3 px-4">Cód. SUNAT</th>
+                  <th className="py-3 px-4">Capacidad</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {visibleBranches.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      No hay sedes registradas. Utiliza el botón superior para inicializar las 2 sedes y 7 cajas o crea una sede nueva.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleBranches.map((b) => {
+                    const whCount = warehouses.filter((w) => w.branchId === b.id && w.isActive).length;
+                    const regCount = registers.filter((r) => r.branchId === b.id && r.isActive).length;
+                    return (
+                      <tr key={b.id} className="hover:bg-slate-50/80">
+                        <td className="py-3 px-4">
+                          <p className="font-medium text-slate-900">
+                            {b.name}
+                            {b.isMain && <span className="ml-2 text-xs text-slate-500 font-normal">Matriz</span>}
+                          </p>
+                          <p className="text-xs font-mono text-slate-500">{b.code}</p>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          <div>{b.address || 'Sin dirección registrada'}</div>
+                          {b.phone && <div className="font-mono text-slate-400 mt-0.5">{b.phone}</div>}
+                        </td>
+                        <td className="py-3 px-4 text-xs font-mono text-slate-700 tabular-nums">
+                          {b.sunatEstablishmentCode}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700 tabular-nums">
+                          {whCount} almacenes · {regCount} cajas
+                        </td>
+                        <td className="py-3 px-4 text-xs font-medium">
+                          <span className={b.isActive ? 'text-emerald-700' : 'text-slate-400'}>
+                            {b.isActive ? 'Activa' : 'Inactiva'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openBranchModal(b)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Editar
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'warehouses' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Almacén</th>
+                  <th className="py-3 px-4">Sede</th>
+                  <th className="py-3 px-4">Ubicación / Notas</th>
+                  <th className="py-3 px-4">Tipo</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredWarehouses.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      No hay almacenes registrados para este filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredWarehouses.map((w) => (
+                    <tr key={w.id} className="hover:bg-slate-50/80">
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-900">{w.name}</p>
+                        <p className="text-xs font-mono text-slate-500">{w.code}</p>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-mono text-slate-700">{w.branchCode}</td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{w.locationNote || '—'}</td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {w.isPrimary ? 'Almacén principal' : 'Secundario'}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium">
+                        <span className={w.isActive ? 'text-emerald-700' : 'text-slate-400'}>
+                          {w.isActive ? 'Activo' : 'Inactivo'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openWarehouseModal(w)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Editar
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'registers' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Caja</th>
+                  <th className="py-3 px-4">Sede</th>
+                  <th className="py-3 px-4">Responsable asignado</th>
+                  <th className="py-3 px-4">Estado operativo</th>
+                  <th className="py-3 px-4">Habilitación</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredRegisters.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      No hay cajas registradoras para este filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRegisters.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-50/80">
+                      <td className="py-3 px-4">
+                        <p className="font-medium text-slate-900">{r.name}</p>
+                        <p className="text-xs font-mono text-slate-500">{r.code}</p>
+                      </td>
+                      <td className="py-3 px-4 text-xs font-mono text-slate-700">{r.branchCode}</td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {r.assignedUserName || <span className="text-slate-400">Sin cajero fijo asignado</span>}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium">
+                        {r.status === 'open' ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Abierta
+                          </span>
+                        ) : r.status === 'closed' ? (
+                          <span className="text-slate-600">Cerrada</span>
+                        ) : r.status === 'disconnected' ? (
+                          <span className="text-amber-700">Desconectada</span>
+                        ) : (
+                          <span className="text-red-700">Inactiva</span>
+                        )}
+                        {r.lastHeartbeatAt && (
+                          <p className="text-[11px] font-mono font-normal text-slate-400 mt-0.5">
+                            Latido: {formatLimaDateTime(r.lastHeartbeatAt)}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-xs">
+                        <span className={r.isActive ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                          {r.isActive ? 'Habilitada' : 'Deshabilitada'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {r.status === 'open' && (canEdit || can('pos_ventas', 'autorizar')) && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                if (!profile) return;
+                                setSaving(true);
+                                void markRegisterDisconnected({
+                                  register: r,
+                                  actorUid: profile.uid,
+                                  actorName: profile.fullName,
+                                  reason: `Caja ${r.code} marcada como desconectada desde Sedes y Cajas.`,
+                                })
+                                  .then(() => {
+                                    setFeedback({
+                                      type: 'success',
+                                      text: `Caja ${r.code} marcada como desconectada.`,
+                                    });
+                                  })
+                                  .catch((err) => setFeedback({ type: 'error', text: extractReadableError(err) }))
+                                  .finally(() => setSaving(false));
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 rounded-md hover:bg-amber-100 cursor-pointer"
+                            >
+                              Desconectar
+                            </button>
+                          )}
+                          {r.status === 'disconnected' && profile?.isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => {
+                                if (!profile) return;
+                                setSaving(true);
+                                void saveCashRegister({
+                                  actorUid: profile.uid,
+                                  actorName: profile.fullName,
+                                  existing: r,
+                                  branchId: r.branchId,
+                                  branchCode: r.branchCode,
+                                  code: r.code,
+                                  name: r.name,
+                                  status: 'closed',
+                                  assignedUserUid: '',
+                                  assignedUserName: '',
+                                  isActive: r.isActive,
+                                })
+                                  .then(() => {
+                                    setFeedback({
+                                      type: 'success',
+                                      text: `Caja ${r.code} liberada y marcada como cerrada.`,
+                                    });
+                                  })
+                                  .catch((err) => setFeedback({ type: 'error', text: extractReadableError(err) }))
+                                  .finally(() => setSaving(false));
+                              }}
+                              className="px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-md hover:bg-emerald-100 cursor-pointer"
+                            >
+                              Liberar a cerrada
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openRegisterModal(r)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              Editar
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'series' && (
+        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="py-3 px-4">Serie</th>
+                  <th className="py-3 px-4">Tipo de comprobante</th>
+                  <th className="py-3 px-4">Sede</th>
+                  <th className="py-3 px-4 text-right">Correlativo actual</th>
+                  <th className="py-3 px-4">Estado</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredSeries.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                      No hay series documentales registradas para este filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredSeries.map((s) => (
+                    <tr key={s.id} className="hover:bg-slate-50/80">
+                      <td className="py-3 px-4 font-mono font-semibold text-slate-900">{s.series}</td>
+                      <td className="py-3 px-4 text-xs text-slate-700">
+                        {DOCUMENT_TYPE_LABELS[s.documentType]}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-mono text-slate-700">{s.branchCode}</td>
+                      <td className="py-3 px-4 text-right font-mono text-slate-900 tabular-nums">
+                        {String(s.currentCorrelative).padStart(8, '0')}
+                      </td>
+                      <td className="py-3 px-4 text-xs font-medium">
+                        <span className={s.isActive ? 'text-emerald-700' : 'text-slate-400'}>
+                          {s.isActive ? 'Activa' : 'Inactiva'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openSeriesModal(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Editar
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Sede */}
+      {branchModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                {editingBranch ? `Editar sede ${editingBranch.code}` : 'Nueva sede comercial'}
+              </h2>
+              <button type="button" onClick={() => setBranchModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBranch} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Código de sede</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingBranch)}
+                    value={bCode}
+                    onChange={(e) => setBCode(e.target.value.toUpperCase())}
+                    placeholder="SEDE-03"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Cód. Establecimiento SUNAT</label>
+                  <input
+                    type="text"
+                    required
+                    value={bSunatCode}
+                    onChange={(e) => setBSunatCode(e.target.value)}
+                    placeholder="0000"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre de la sede</label>
+                <input
+                  type="text"
+                  required
+                  value={bName}
+                  onChange={(e) => setBName(e.target.value)}
+                  placeholder="Ej. Sede Norte"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dirección fiscal / comercial</label>
+                <input
+                  type="text"
+                  value={bAddress}
+                  onChange={(e) => setBAddress(e.target.value)}
+                  placeholder="Av. / Jr. / Distrito"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Teléfono</label>
+                <input
+                  type="text"
+                  value={bPhone}
+                  onChange={(e) => setBPhone(e.target.value)}
+                  placeholder="01 000 0000"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex items-center gap-6 pt-1 text-sm text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={bIsMain} onChange={(e) => setBIsMain(e.target.checked)} />
+                  <span>Sede principal</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={bIsActive} onChange={(e) => setBIsActive(e.target.checked)} />
+                  <span>Sede activa</span>
+                </label>
+              </div>
+              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+                <button type="button" onClick={() => setBranchModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
+                  Cancelar
+                </button>
+                <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                  {saving ? 'Guardando...' : 'Guardar sede'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Almacén */}
+      {warehouseModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                {editingWarehouse ? `Editar almacén ${editingWarehouse.code}` : 'Nuevo almacén'}
+              </h2>
+              <button type="button" onClick={() => setWarehouseModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveWarehouse} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Sede</label>
+                  <select
+                    disabled={Boolean(editingWarehouse)}
+                    value={wBranchId}
+                    onChange={(e) => setWBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  >
+                    {visibleBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Código de almacén</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingWarehouse)}
+                    value={wCode}
+                    onChange={(e) => setWCode(e.target.value.toUpperCase())}
+                    placeholder="ALM-03"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre del almacén</label>
+                <input
+                  type="text"
+                  required
+                  value={wName}
+                  onChange={(e) => setWName(e.target.value)}
+                  placeholder="Ej. Almacén Navideño / Piso 2"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Ubicación interna</label>
+                <input
+                  type="text"
+                  value={wLocationNote}
+                  onChange={(e) => setWLocationNote(e.target.value)}
+                  placeholder="Piso, puerta o referencia física"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex items-center gap-6 pt-1 text-sm text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={wIsPrimary} onChange={(e) => setWIsPrimary(e.target.checked)} />
+                  <span>Almacén principal de sede</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={wIsActive} onChange={(e) => setWIsActive(e.target.checked)} />
+                  <span>Activo</span>
+                </label>
+              </div>
+              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+                <button type="button" onClick={() => setWarehouseModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
+                  Cancelar
+                </button>
+                <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                  {saving ? 'Guardando...' : 'Guardar almacén'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Caja Registradora */}
+      {registerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                {editingRegister ? `Editar caja ${editingRegister.code}` : 'Nueva caja registradora'}
+              </h2>
+              <button type="button" onClick={() => setRegisterModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveRegister} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Sede asignada</label>
+                  <select
+                    disabled={Boolean(editingRegister)}
+                    value={rBranchId}
+                    onChange={(e) => setRBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  >
+                    {visibleBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Código de caja</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingRegister)}
+                    value={rCode}
+                    onChange={(e) => setRCode(e.target.value.toUpperCase())}
+                    placeholder="CAJA-08"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre descriptivo</label>
+                <input
+                  type="text"
+                  required
+                  value={rName}
+                  onChange={(e) => setRName(e.target.value)}
+                  placeholder="Ej. Caja 08 — Tecnología"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Responsable asignado</label>
+                  <select
+                    value={rAssignedUid}
+                    onChange={(e) => setRAssignedUid(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="">Sin asignación fija</option>
+                    {users
+                      .filter((u) => u.status === 'active')
+                      .map((u) => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.fullName} ({u.roleName})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Estado operativo</label>
+                  <select
+                    value={rStatus}
+                    onChange={(e) => setRStatus(e.target.value as RegisterStatus)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                  >
+                    <option value="closed">Cerrada</option>
+                    <option value="open">Abierta</option>
+                    <option value="disconnected">Desconectada</option>
+                    <option value="inactive">Inactiva</option>
+                  </select>
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={rIsActive} onChange={(e) => setRIsActive(e.target.checked)} />
+                <span>Caja habilitada para operar en POS</span>
+              </label>
+              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+                <button type="button" onClick={() => setRegisterModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
+                  Cancelar
+                </button>
+                <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                  {saving ? 'Guardando...' : 'Guardar caja'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Serie Documental */}
+      {seriesModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h2 className="text-base font-semibold text-slate-900">
+                {editingSeries ? `Editar serie ${editingSeries.series}` : 'Nueva serie de comprobantes'}
+              </h2>
+              <button type="button" onClick={() => setSeriesModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSeries} className="p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Sede</label>
+                  <select
+                    disabled={Boolean(editingSeries)}
+                    value={sBranchId}
+                    onChange={(e) => setSBranchId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  >
+                    {visibleBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Tipo de comprobante</label>
+                  <select
+                    disabled={Boolean(editingSeries)}
+                    value={sDocType}
+                    onChange={(e) => setSDocType(e.target.value as DocumentType)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  >
+                    {Object.entries(DOCUMENT_TYPE_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Serie (SUNAT)</label>
+                  <input
+                    type="text"
+                    required
+                    disabled={Boolean(editingSeries)}
+                    value={sSeries}
+                    onChange={(e) => setSSeries(e.target.value.toUpperCase())}
+                    placeholder="B001 / F001 / BC01"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Correlativo inicial / actual</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={sCorrelative}
+                    onChange={(e) => setSCorrelative(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                <input type="checkbox" checked={sIsActive} onChange={(e) => setSIsActive(e.target.checked)} />
+                <span>Serie activa para emisión</span>
+              </label>
+              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+                <button type="button" onClick={() => setSeriesModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
+                  Cancelar
+                </button>
+                <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                  {saving ? 'Guardando...' : 'Guardar serie'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

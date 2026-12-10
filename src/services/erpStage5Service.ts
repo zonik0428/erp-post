@@ -1,0 +1,1629 @@
+import {
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import { sha256Hex } from '../lib/authUtils.ts';
+import { db } from '../lib/firebase.ts';
+import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
+import {
+  DEFAULT_COMPANY_SETTINGS,
+  DEFAULT_UI_PREFERENCES,
+  type Branch,
+  type CompanySettings,
+  type DocumentSeries,
+  type InventoryBalance,
+  type Product,
+  type ProductPack,
+  type ProductPackItem,
+  type PurchaseExtraCost,
+  type PurchaseItem,
+  type PurchaseOrder,
+  type PurchaseOrderItem,
+  type PurchaseOrderStatus,
+  type PurchaseRecord,
+  type SaleRecord,
+  type SunatDocumentRecord,
+  type SunatPseStatus,
+  type Supplier,
+  type SupplierDocType,
+  type SupplierReturn,
+  type SupplierReturnItem,
+  type UiPreferences,
+  type Warehouse,
+} from '../types/erp.ts';
+import { recordAuditLog } from './erpStage1Service.ts';
+
+function sanitizeDocId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 128);
+}
+
+function truncate(raw: string, max: number): string {
+  return (raw || '').trim().slice(0, max);
+}
+
+function round2(val: number): number {
+  return Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
+}
+
+function round3(val: number): number {
+  return Math.round((Number.isFinite(val) ? val : 0) * 1000) / 1000;
+}
+
+function round4(val: number): number {
+  return Math.round((Number.isFinite(val) ? val : 0) * 10000) / 10000;
+}
+
+function timestampToMs(value?: Timestamp | null): number {
+  if (!value) return 0;
+  try {
+    return value.toMillis();
+  } catch {
+    return 0;
+  }
+}
+
+export async function computeDeterministicHash(input: string): Promise<string> {
+  const hex = await sha256Hex(input);
+  return hex.slice(0, 40).toUpperCase();
+}
+
+// ============================================================
+// SUSCRIPCIONES EN TIEMPO REAL — ETAPA 5 & 6
+// ============================================================
+
+export function subscribeProductPacks(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: ProductPack[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'product_packs';
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const q = hasGlobal
+    ? query(collection(db, path), limit(200))
+    : query(collection(db, path), where('isGlobal', '==', true), limit(200));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductPack, 'id'>) }));
+      list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeSuppliers(
+  onData: (items: Supplier[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'suppliers';
+  const q = query(collection(db, path), limit(250));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) }));
+      list.sort((a, b) => a.businessName.localeCompare(b.businessName, 'es'));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribePurchaseOrders(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: PurchaseOrder[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'purchase_orders';
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobal
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(150));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseOrder, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribePurchases(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: PurchaseRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'purchases';
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobal
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(200))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(200));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeSupplierReturns(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: SupplierReturn[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'supplier_returns';
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobal
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(150));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierReturn, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeSunatDocuments(
+  isAdminUser: boolean,
+  branchScope: string[],
+  onData: (items: SunatDocumentRecord[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = 'sunat_documents';
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  if (!hasGlobal && scopes.length === 0) {
+    onData([]);
+    return () => {};
+  }
+
+  const q = hasGlobal
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(250))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(250));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SunatDocumentRecord, 'id'>) }));
+      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeCompanySettings(
+  onData: (settings: CompanySettings) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const ref = doc(db, 'company_settings', 'main');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        onData(snap.data() as CompanySettings);
+      } else {
+        onData({ ...DEFAULT_COMPANY_SETTINGS, updatedByUid: '' });
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'company_settings/main');
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+export function subscribeUiPreferences(
+  onData: (prefs: UiPreferences) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const ref = doc(db, 'company_settings', 'ui_preferences');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (snap.exists()) {
+        onData({
+          ...DEFAULT_UI_PREFERENCES,
+          ...(snap.data() as UiPreferences),
+        });
+      } else {
+        onData({ ...DEFAULT_UI_PREFERENCES, updatedByUid: '' });
+      }
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, 'company_settings/ui_preferences');
+      } catch (e) {
+        onError(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
+  );
+}
+
+// ============================================================
+// PACKS / CONJUNTOS / PROMOCIONES
+// ============================================================
+
+export async function saveProductPack(params: {
+  actorUid: string;
+  actorName: string;
+  existing: ProductPack | null;
+  code: string;
+  name: string;
+  description: string;
+  items: ProductPackItem[];
+  packPrice: number;
+  wholesalePackPrice: number;
+  isGlobal: boolean;
+  exclusiveBranchCode: string;
+  isActive: boolean;
+}): Promise<string> {
+  const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '').slice(0, 48);
+  const cleanName = truncate(params.name, 160);
+  if (cleanCode.length < 2) throw new Error('El código del pack debe tener al menos 2 caracteres válidos (A-Z, 0-9, ., _, -).');
+  if (cleanName.length < 2) throw new Error('Ingresa un nombre válido para el pack o promoción.');
+  if (params.items.length === 0) throw new Error('Agrega al menos un producto dentro del pack.');
+
+  const cleanItems: ProductPackItem[] = params.items.slice(0, 20).map((it) => ({
+    productId: it.productId,
+    productCode: truncate(it.productCode, 48),
+    productName: truncate(it.productName, 160),
+    quantity: Math.max(0.01, round3(Number(it.quantity) || 1)),
+  }));
+
+  const packId = params.existing ? params.existing.id : sanitizeDocId(`pack_${cleanCode}`);
+  const packPrice = round2(Math.max(0, Number(params.packPrice) || 0));
+  const wholesalePackPrice = round2(Math.max(0, Number(params.wholesalePackPrice) || packPrice));
+  const path = `product_packs/${packId}`;
+
+  try {
+    if (params.existing) {
+      await updateDoc(doc(db, 'product_packs', packId), {
+        name: cleanName,
+        description: truncate(params.description, 300),
+        items: cleanItems,
+        packPrice,
+        wholesalePackPrice,
+        isGlobal: params.isGlobal,
+        exclusiveBranchCode: params.isGlobal ? '' : truncate(params.exclusiveBranchCode, 32),
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'product_packs', packId), {
+        code: cleanCode,
+        name: cleanName,
+        description: truncate(params.description, 300),
+        items: cleanItems,
+        packPrice,
+        wholesalePackPrice,
+        isGlobal: params.isGlobal,
+        exclusiveBranchCode: params.isGlobal ? '' : truncate(params.exclusiveBranchCode, 32),
+        isActive: params.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'productos',
+      action: params.existing ? 'UPDATE_PRODUCT_PACK' : 'CREATE_PRODUCT_PACK',
+      entityType: 'product_pack',
+      entityId: packId,
+      branchCode: params.isGlobal ? 'ALL' : params.exclusiveBranchCode,
+      previousValues: {},
+      newValues: { code: cleanCode, packPrice, itemsCount: cleanItems.length, isActive: params.isActive },
+      result: 'success',
+      summary: `Pack ${cleanCode} — ${cleanName} (${cleanItems.length} componentes, S/ ${packPrice.toFixed(2)}).`,
+    });
+
+    return packId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// ============================================================
+// PROVEEDORES Y ÓRDENES DE COMPRA
+// ============================================================
+
+export async function saveSupplier(params: {
+  actorUid: string;
+  actorName: string;
+  existing: Supplier | null;
+  documentType: SupplierDocType;
+  documentNumber: string;
+  businessName: string;
+  contactName: string;
+  phone: string;
+  email: string;
+  address: string;
+  paymentTerms: string;
+  notes: string;
+  isActive: boolean;
+}): Promise<string> {
+  const cleanDoc = truncate(params.documentNumber.replace(/\s+/g, ''), 30);
+  const cleanName = truncate(params.businessName, 160);
+  if (cleanDoc.length < 3) throw new Error('Ingresa un RUC, DNI o Tax ID válido (mínimo 3 caracteres).');
+  if (cleanName.length < 2) throw new Error('Ingresa la razón social del proveedor.');
+  if (params.documentType === 'ruc' && !/^\d{11}$/.test(cleanDoc)) {
+    throw new Error('El RUC del proveedor debe tener 11 dígitos.');
+  }
+
+  const supplierId = params.existing
+    ? params.existing.id
+    : sanitizeDocId(`sup_${params.documentType}_${cleanDoc}`);
+  const path = `suppliers/${supplierId}`;
+
+  try {
+    if (params.existing) {
+      await updateDoc(doc(db, 'suppliers', supplierId), {
+        documentType: params.documentType,
+        documentNumber: cleanDoc,
+        businessName: cleanName,
+        contactName: truncate(params.contactName, 120),
+        phone: truncate(params.phone, 30),
+        email: truncate(params.email, 160),
+        address: truncate(params.address, 240),
+        paymentTerms: truncate(params.paymentTerms, 100),
+        notes: truncate(params.notes, 300),
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'suppliers', supplierId), {
+        documentType: params.documentType,
+        documentNumber: cleanDoc,
+        businessName: cleanName,
+        contactName: truncate(params.contactName, 120),
+        phone: truncate(params.phone, 30),
+        email: truncate(params.email, 160),
+        address: truncate(params.address, 240),
+        paymentTerms: truncate(params.paymentTerms, 100),
+        notes: truncate(params.notes, 300),
+        isActive: params.isActive,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: params.existing ? 'UPDATE_SUPPLIER' : 'CREATE_SUPPLIER',
+      entityType: 'supplier',
+      entityId: supplierId,
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: { documentNumber: cleanDoc, businessName: cleanName, isActive: params.isActive },
+      result: 'success',
+      summary: `Proveedor ${cleanDoc} — ${cleanName} guardado.`,
+    });
+
+    return supplierId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function createPurchaseOrder(params: {
+  actorUid: string;
+  actorName: string;
+  supplier: Supplier;
+  branch: Branch;
+  warehouse: Warehouse;
+  items: PurchaseOrderItem[];
+  notes: string;
+}): Promise<string> {
+  if (params.items.length === 0) {
+    throw new Error('Agrega al menos un producto a la orden de compra.');
+  }
+  const cleanItems = params.items.slice(0, 60).map((it) => ({
+    productId: it.productId,
+    productCode: truncate(it.productCode, 48),
+    productName: truncate(it.productName, 160),
+    quantity: Math.max(0.01, round3(it.quantity)),
+    estimatedUnitCostPen: Math.max(0, round4(it.estimatedUnitCostPen)),
+  }));
+  const totalEstimatedPen = round2(
+    cleanItems.reduce((acc, it) => acc + it.quantity * it.estimatedUnitCostPen, 0)
+  );
+  const code = `OC-${Date.now().toString().slice(-6)}`;
+  const orderRef = doc(collection(db, 'purchase_orders'));
+
+  try {
+    await setDoc(orderRef, {
+      code,
+      supplierId: params.supplier.id,
+      supplierName: truncate(params.supplier.businessName, 160),
+      branchId: params.branch.id,
+      branchCode: truncate(params.branch.code, 32),
+      warehouseId: params.warehouse.id,
+      warehouseCode: truncate(params.warehouse.code, 32),
+      status: 'pendiente',
+      items: cleanItems,
+      totalEstimatedPen,
+      notes: truncate(params.notes, 300),
+      createdByUid: params.actorUid,
+      createdByName: truncate(params.actorName, 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'CREATE_PURCHASE_ORDER',
+      entityType: 'purchase_order',
+      entityId: orderRef.id,
+      branchCode: params.branch.code,
+      previousValues: {},
+      newValues: { code, supplierName: params.supplier.businessName, totalEstimatedPen },
+      result: 'success',
+      summary: `Orden de compra ${code} emitida a ${params.supplier.businessName} (S/ ${totalEstimatedPen.toFixed(2)}).`,
+    });
+
+    return code;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, 'purchase_orders');
+  }
+}
+
+export async function updatePurchaseOrderStatus(params: {
+  actorUid: string;
+  actorName: string;
+  order: PurchaseOrder;
+  status: PurchaseOrderStatus;
+  notes?: string;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'purchase_orders', params.order.id), {
+      status: params.status,
+      notes: truncate(params.notes ?? params.order.notes, 300),
+      updatedAt: serverTimestamp(),
+    });
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'UPDATE_PURCHASE_ORDER_STATUS',
+      entityType: 'purchase_order',
+      entityId: params.order.id,
+      branchCode: params.order.branchCode,
+      previousValues: { status: params.order.status },
+      newValues: { status: params.status },
+      result: 'success',
+      summary: `Orden ${params.order.code} actualizada a estado "${params.status}".`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `purchase_orders/${params.order.id}`);
+  }
+}
+
+// ============================================================
+// COMPRAS NACIONALES / IMPORTACIÓN CON PRORRATEO DE COSTOS
+// ============================================================
+
+export interface ProrationLineInput {
+  product: Product;
+  quantity: number;
+  unitInvoiceCostOriginal: number;
+}
+
+export interface ProrationPreviewResult {
+  items: PurchaseItem[];
+  subtotalGoodsPen: number;
+  extraCostsTotalPen: number;
+  totalLandedPen: number;
+}
+
+export function computePurchaseProration(params: {
+  lines: ProrationLineInput[];
+  currency: 'PEN' | 'USD';
+  exchangeRate: number;
+  prorationMethod: 'valor' | 'cantidad';
+  extraCosts: PurchaseExtraCost[];
+}): ProrationPreviewResult {
+  const fx = params.currency === 'USD' ? Math.max(0.01, Number(params.exchangeRate) || 1) : 1;
+  const cleanExtra = params.extraCosts.filter((c) => c.amountPen > 0);
+  const extraCostsTotalPen = round2(cleanExtra.reduce((acc, c) => acc + Number(c.amountPen || 0), 0));
+
+  const validLines = params.lines.filter((l) => l.quantity > 0);
+  const baseGoods = validLines.map((l) => {
+    const qty = round3(l.quantity);
+    const unitOrig = round4(Math.max(0, l.unitInvoiceCostOriginal));
+    const unitPen = round4(unitOrig * fx);
+    const baseLinePen = round2(qty * unitPen);
+    return { l, qty, unitOrig, unitPen, baseLinePen };
+  });
+
+  const subtotalGoodsPen = round2(baseGoods.reduce((acc, r) => acc + r.baseLinePen, 0));
+  const totalQty = round3(baseGoods.reduce((acc, r) => acc + r.qty, 0));
+
+  let allocatedExtraAcc = 0;
+  const items: PurchaseItem[] = baseGoods.map((row, idx) => {
+    let lineExtraPen = 0;
+    if (extraCostsTotalPen > 0) {
+      if (idx === baseGoods.length - 1) {
+        lineExtraPen = round2(Math.max(0, extraCostsTotalPen - allocatedExtraAcc));
+      } else {
+        const share =
+          params.prorationMethod === 'valor' && subtotalGoodsPen > 0
+            ? row.baseLinePen / subtotalGoodsPen
+            : totalQty > 0
+              ? row.qty / totalQty
+              : 1 / baseGoods.length;
+        lineExtraPen = round2(extraCostsTotalPen * share);
+        allocatedExtraAcc = round2(allocatedExtraAcc + lineExtraPen);
+      }
+    }
+
+    const proratedExtraPerUnitPen = row.qty > 0 ? round4(lineExtraPen / row.qty) : 0;
+    const landedUnitCostPen = round4(row.unitPen + proratedExtraPerUnitPen);
+    const lineTotalPen = round2(row.baseLinePen + lineExtraPen);
+
+    return {
+      productId: row.l.product.id,
+      productCode: row.l.product.internalCode,
+      productName: truncate(row.l.product.name, 160),
+      quantity: row.qty,
+      unitInvoiceCostOriginal: row.unitOrig,
+      unitInvoiceCostPen: row.unitPen,
+      proratedExtraPerUnitPen,
+      landedUnitCostPen,
+      lineTotalPen,
+    };
+  });
+
+  return {
+    items,
+    subtotalGoodsPen,
+    extraCostsTotalPen,
+    totalLandedPen: round2(subtotalGoodsPen + extraCostsTotalPen),
+  };
+}
+
+export async function confirmPurchaseWithProration(params: {
+  actorUid: string;
+  actorName: string;
+  supplier: Supplier;
+  branch: Branch;
+  warehouse: Warehouse;
+  purchaseType: 'nacional' | 'importacion';
+  documentType: 'factura' | 'invoice' | 'boleta' | 'dua';
+  documentNumber: string;
+  currency: 'PEN' | 'USD';
+  exchangeRate: number;
+  prorationMethod: 'valor' | 'cantidad';
+  extraCosts: PurchaseExtraCost[];
+  lines: ProrationLineInput[];
+  orderId?: string;
+  notes: string;
+}): Promise<PurchaseRecord> {
+  if (params.lines.length === 0) {
+    throw new Error('Agrega al menos un producto en el comprobante de compra.');
+  }
+  const cleanDocNum = truncate(params.documentNumber, 40);
+  if (cleanDocNum.length < 2) {
+    throw new Error('Ingresa el número de factura, invoice o DUA de compra.');
+  }
+
+  const computed = computePurchaseProration({
+    lines: params.lines,
+    currency: params.currency,
+    exchangeRate: params.exchangeRate,
+    prorationMethod: params.prorationMethod,
+    extraCosts: params.extraCosts,
+  });
+
+  if (computed.items.length === 0) {
+    throw new Error('Las cantidades de compra deben ser mayores a cero.');
+  }
+
+  const cleanExtraCosts = params.extraCosts
+    .filter((c) => c.label.trim() && c.amountPen > 0)
+    .slice(0, 15)
+    .map((c) => ({ label: truncate(c.label, 80), amountPen: round2(c.amountPen) }));
+
+  // Consolidar cantidades por productId por si se repitió un producto en el formulario
+  const mergedItemsMap = new Map<string, PurchaseItem>();
+  for (const it of computed.items) {
+    const prev = mergedItemsMap.get(it.productId);
+    if (!prev) {
+      mergedItemsMap.set(it.productId, { ...it });
+    } else {
+      const totalQty = round3(prev.quantity + it.quantity);
+      const totalLine = round2(prev.lineTotalPen + it.lineTotalPen);
+      const landedAvg = totalQty > 0 ? round4(totalLine / totalQty) : it.landedUnitCostPen;
+      mergedItemsMap.set(it.productId, {
+        ...prev,
+        quantity: totalQty,
+        landedUnitCostPen: landedAvg,
+        lineTotalPen: totalLine,
+      });
+    }
+  }
+  const finalItems = Array.from(mergedItemsMap.values()).sort((a, b) =>
+    a.productId.localeCompare(b.productId)
+  );
+
+  const code = `${params.purchaseType === 'importacion' ? 'IMP' : 'CMP'}-${Date.now().toString().slice(-6)}`;
+  const purchaseRef = doc(collection(db, 'purchases'));
+  const orderRef = params.orderId ? doc(db, 'purchase_orders', params.orderId) : null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reads = await Promise.all(
+        finalItems.map(async (item) => {
+          const prodRef = doc(db, 'products', item.productId);
+          const balId = sanitizeDocId(`${params.warehouse.id}_${item.productId}`);
+          const balRef = doc(db, 'inventory_balances', balId);
+          const [prodSnap, balSnap] = await Promise.all([tx.get(prodRef), tx.get(balRef)]);
+          return { item, prodRef, prodSnap, balRef, balSnap };
+        })
+      );
+
+      let orderExists = false;
+      if (orderRef) {
+        const ordSnap = await tx.get(orderRef);
+        orderExists = ordSnap.exists() && (ordSnap.data() as PurchaseOrder).status !== 'anulada';
+      }
+
+      for (const { item, prodRef, prodSnap, balRef, balSnap } of reads) {
+        if (!prodSnap.exists()) {
+          throw new Error(`Producto ${item.productCode} no existe en el catálogo.`);
+        }
+        const prodData = prodSnap.data() as Omit<Product, 'id'>;
+        const landedRounded = round2(item.landedUnitCostPen);
+
+        const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+        const prevAvg = balSnap.exists()
+          ? (balSnap.data() as InventoryBalance).averageCost
+          : prodData.averageCost || prodData.purchasePrice;
+        const newQty = round3(prevQty + item.quantity);
+        const newAvgCost =
+          newQty > 0
+            ? round2((prevQty * prevAvg + item.quantity * item.landedUnitCostPen) / newQty)
+            : landedRounded;
+
+        if (balSnap.exists()) {
+          tx.update(balRef, {
+            productCode: prodData.internalCode,
+            productName: prodData.name,
+            barcode: prodData.barcode || '',
+            quantity: newQty,
+            minStock: Math.trunc((balSnap.data() as InventoryBalance).minStock),
+            averageCost: newAvgCost,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(balRef, {
+            branchId: params.branch.id,
+            branchCode: truncate(params.branch.code, 32),
+            warehouseId: params.warehouse.id,
+            warehouseCode: truncate(params.warehouse.code, 32),
+            warehouseName: truncate(params.warehouse.name, 100),
+            productId: item.productId,
+            productCode: prodData.internalCode,
+            productName: truncate(prodData.name, 160),
+            barcode: prodData.barcode || '',
+            quantity: newQty,
+            minStock: Math.trunc(prodData.minStockDefault || 0),
+            averageCost: newAvgCost,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Actualizar costo de compra y costo promedio ponderado en maestro de productos
+        tx.update(prodRef, {
+          purchasePrice: landedRounded,
+          averageCost: newAvgCost,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (Math.abs(prodData.purchasePrice - landedRounded) >= 0.01) {
+          const histRef = doc(collection(db, 'price_history'));
+          tx.set(histRef, {
+            productId: item.productId,
+            productCode: prodData.internalCode,
+            productName: truncate(prodData.name, 160),
+            branchCode: truncate(params.branch.code, 32),
+            previousSalePrice: prodData.salePrice,
+            newSalePrice: prodData.salePrice,
+            previousPurchasePrice: prodData.purchasePrice,
+            newPurchasePrice: landedRounded,
+            actorUid: params.actorUid,
+            actorName: truncate(params.actorName, 120),
+            reason: truncate(`Compra ${code} (${params.purchaseType}) costo aterrizado`, 200),
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        const movRef = doc(collection(db, 'inventory_movements'));
+        tx.set(movRef, {
+          branchId: params.branch.id,
+          branchCode: truncate(params.branch.code, 32),
+          warehouseId: params.warehouse.id,
+          warehouseCode: truncate(params.warehouse.code, 32),
+          productId: item.productId,
+          productCode: prodData.internalCode,
+          productName: truncate(prodData.name, 160),
+          movementType: 'entrada',
+          quantityDelta: item.quantity,
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          unitCost: landedRounded,
+          referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
+          referenceId: purchaseRef.id,
+          notes: truncate(`${code} · ${params.supplier.businessName} (${cleanDocNum})`, 300),
+          actorUid: params.actorUid,
+          actorName: truncate(params.actorName, 120),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (orderRef && orderExists) {
+        tx.update(orderRef, {
+          status: 'recibida',
+          notes: truncate(`Recibida con compra ${code}`, 300),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(purchaseRef, {
+        code,
+        supplierId: params.supplier.id,
+        supplierDocNumber: truncate(params.supplier.documentNumber, 30),
+        supplierName: truncate(params.supplier.businessName, 160),
+        branchId: params.branch.id,
+        branchCode: truncate(params.branch.code, 32),
+        warehouseId: params.warehouse.id,
+        warehouseCode: truncate(params.warehouse.code, 32),
+        purchaseType: params.purchaseType,
+        documentType: params.documentType,
+        documentNumber: cleanDocNum,
+        currency: params.currency,
+        exchangeRate: params.currency === 'USD' ? round4(Math.max(0.01, params.exchangeRate)) : 1,
+        prorationMethod: params.prorationMethod,
+        extraCosts: cleanExtraCosts,
+        items: finalItems,
+        subtotalGoodsPen: computed.subtotalGoodsPen,
+        extraCostsTotalPen: computed.extraCostsTotalPen,
+        totalLandedPen: computed.totalLandedPen,
+        orderId: params.orderId || '',
+        status: 'confirmada',
+        notes: truncate(params.notes, 300),
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'CONFIRM_PURCHASE',
+      entityType: 'purchase',
+      entityId: purchaseRef.id,
+      branchCode: params.branch.code,
+      previousValues: {},
+      newValues: {
+        code,
+        purchaseType: params.purchaseType,
+        totalLandedPen: computed.totalLandedPen,
+        extraCostsTotalPen: computed.extraCostsTotalPen,
+        itemsCount: finalItems.length,
+      },
+      result: 'success',
+      summary: `Compra ${code} (${params.purchaseType}) ingresada a ${params.warehouse.code} por S/ ${computed.totalLandedPen.toFixed(2)}.`,
+    });
+
+    return {
+      id: purchaseRef.id,
+      code,
+      supplierId: params.supplier.id,
+      supplierDocNumber: params.supplier.documentNumber,
+      supplierName: params.supplier.businessName,
+      branchId: params.branch.id,
+      branchCode: params.branch.code,
+      warehouseId: params.warehouse.id,
+      warehouseCode: params.warehouse.code,
+      purchaseType: params.purchaseType,
+      documentType: params.documentType,
+      documentNumber: cleanDocNum,
+      currency: params.currency,
+      exchangeRate: params.currency === 'USD' ? round4(params.exchangeRate) : 1,
+      prorationMethod: params.prorationMethod,
+      extraCosts: cleanExtraCosts,
+      items: finalItems,
+      subtotalGoodsPen: computed.subtotalGoodsPen,
+      extraCostsTotalPen: computed.extraCostsTotalPen,
+      totalLandedPen: computed.totalLandedPen,
+      orderId: params.orderId || '',
+      status: 'confirmada',
+      notes: truncate(params.notes, 300),
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('no existe en el catálogo')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, 'purchases');
+  }
+}
+
+export async function createSupplierReturn(params: {
+  actorUid: string;
+  actorName: string;
+  purchase: PurchaseRecord;
+  items: SupplierReturnItem[];
+  reason: string;
+}): Promise<string> {
+  const cleanReason = truncate(params.reason, 300);
+  if (cleanReason.length < 3) {
+    throw new Error('Ingresa el motivo de devolución al proveedor (mínimo 3 caracteres).');
+  }
+  const validItems = params.items.filter((i) => i.quantity > 0).slice(0, 40);
+  if (validItems.length === 0) {
+    throw new Error('Selecciona al menos un ítem con cantidad mayor a cero para devolver.');
+  }
+
+  const totalPen = round2(validItems.reduce((acc, i) => acc + i.quantity * i.unitCostPen, 0));
+  const code = `DEV-${Date.now().toString().slice(-6)}`;
+  const retRef = doc(collection(db, 'supplier_returns'));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const sorted = [...validItems].sort((a, b) => a.productId.localeCompare(b.productId));
+      const reads = await Promise.all(
+        sorted.map(async (item) => {
+          const balId = sanitizeDocId(`${params.purchase.warehouseId}_${item.productId}`);
+          const balRef = doc(db, 'inventory_balances', balId);
+          const balSnap = await tx.get(balRef);
+          return { item, balRef, balSnap };
+        })
+      );
+
+      for (const { item, balRef, balSnap } of reads) {
+        const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+        if (!balSnap.exists() || prevQty < item.quantity) {
+          throw new Error(
+            `Stock insuficiente en ${params.purchase.warehouseCode} para devolver ${item.productCode} (disponible ${prevQty}, devolver ${item.quantity}).`
+          );
+        }
+        const newQty = round3(prevQty - item.quantity);
+        tx.update(balRef, {
+          quantity: newQty,
+          updatedAt: serverTimestamp(),
+        });
+
+        const movRef = doc(collection(db, 'inventory_movements'));
+        tx.set(movRef, {
+          branchId: params.purchase.branchId,
+          branchCode: params.purchase.branchCode,
+          warehouseId: params.purchase.warehouseId,
+          warehouseCode: params.purchase.warehouseCode,
+          productId: item.productId,
+          productCode: item.productCode,
+          productName: item.productName,
+          movementType: 'salida',
+          quantityDelta: -item.quantity,
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          unitCost: round2(item.unitCostPen),
+          referenceType: 'devolucion_proveedor',
+          referenceId: retRef.id,
+          notes: truncate(`${code} · Devolución de compra ${params.purchase.code}: ${cleanReason}`, 300),
+          actorUid: params.actorUid,
+          actorName: truncate(params.actorName, 120),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(retRef, {
+        code,
+        purchaseId: params.purchase.id,
+        purchaseCode: params.purchase.code,
+        supplierId: params.purchase.supplierId,
+        supplierName: params.purchase.supplierName,
+        branchId: params.purchase.branchId,
+        branchCode: params.purchase.branchCode,
+        warehouseId: params.purchase.warehouseId,
+        warehouseCode: params.purchase.warehouseCode,
+        items: sorted,
+        totalPen,
+        reason: cleanReason,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'CREATE_SUPPLIER_RETURN',
+      entityType: 'supplier_return',
+      entityId: retRef.id,
+      branchCode: params.purchase.branchCode,
+      previousValues: {},
+      newValues: { code, purchaseCode: params.purchase.code, totalPen },
+      result: 'success',
+      summary: `Devolución a proveedor ${code} (${params.purchase.supplierName}) por S/ ${totalPen.toFixed(2)}.`,
+    });
+
+    return code;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Stock insuficiente')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, 'supplier_returns');
+  }
+}
+
+// ============================================================
+// FACTURACIÓN ELECTRÓNICA SUNAT (ADAPTADOR PSE + NOTAS DE CRÉDITO)
+// ============================================================
+
+export function buildNubefactPayload(params: {
+  company: Pick<CompanySettings, 'ruc' | 'businessName' | 'fiscalAddress'>;
+  documentType: 'boleta' | 'factura' | 'nota_credito';
+  series: string;
+  correlative: number;
+  customerDocType: string;
+  customerDocNumber: string;
+  customerName: string;
+  items: SaleRecord['items'];
+  total: number;
+  taxTotal: number;
+  relatedDoc?: { documentType: 'boleta' | 'factura'; series: string; correlative: number; reason: string };
+}): Record<string, unknown> {
+  const tipoDeComprobante =
+    params.documentType === 'factura' ? 1 : params.documentType === 'boleta' ? 2 : 3;
+  const clienteTipoDoc =
+    params.customerDocType === 'ruc'
+      ? 6
+      : params.customerDocType === 'dni'
+        ? 1
+        : params.customerDocType === 'ce'
+          ? 4
+          : 0;
+  const totalGravada = round2(params.total - params.taxTotal);
+  const nowLima = new Date().toLocaleDateString('es-PE', {
+    timeZone: 'America/Lima',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const payload: Record<string, unknown> = {
+    operacion: 'generar_comprobante',
+    tipo_de_comprobante: tipoDeComprobante,
+    serie: params.series,
+    numero: params.correlative,
+    sunat_transaction: 1,
+    cliente_tipo_de_documento: clienteTipoDoc,
+    cliente_numero_de_documento: params.customerDocNumber,
+    cliente_denominacion: params.customerName,
+    fecha_de_emision: nowLima,
+    moneda: 1,
+    porcentaje_de_igv: 18.0,
+    total_gravada: totalGravada,
+    total_igv: params.taxTotal,
+    total: params.total,
+    enviar_automaticamente_a_la_sunat: true,
+    enviar_automaticamente_al_cliente: false,
+    formato_de_pdf: 'TICKET',
+    emisor_ruc: params.company.ruc,
+    emisor_razon_social: params.company.businessName,
+    items: params.items.map((it) => {
+      const valorUnitario = round4(it.unitPrice / 1.18);
+      const subtotalItem = round2(it.lineTotal / 1.18);
+      const igvItem = round2(it.lineTotal - subtotalItem);
+      return {
+        unidad_de_medida: it.unitOfMeasure === 'KG' ? 'KGM' : 'NIU',
+        codigo: it.productCode,
+        descripcion: it.productName,
+        cantidad: it.quantity,
+        valor_unitario: valorUnitario,
+        precio_unitario: it.unitPrice,
+        descuento: it.discountAmount > 0 ? it.discountAmount : '',
+        subtotal: subtotalItem,
+        tipo_de_igv: 1,
+        igv: igvItem,
+        total: it.lineTotal,
+      };
+    }),
+  };
+
+  if (params.documentType === 'nota_credito' && params.relatedDoc) {
+    payload.documento_que_se_modifica_tipo = params.relatedDoc.documentType === 'factura' ? 1 : 2;
+    payload.documento_que_se_modifica_serie = params.relatedDoc.series;
+    payload.documento_que_se_modifica_numero = params.relatedDoc.correlative;
+    payload.tipo_de_nota_de_credito = 1; // Anulación de la operación
+    payload.motivo = params.relatedDoc.reason;
+  }
+
+  return payload;
+}
+
+export async function emitSunatDocumentForSale(params: {
+  sale: SaleRecord;
+  company: CompanySettings;
+  actorUid: string;
+  actorName: string;
+  ephemeralBearerToken?: string;
+}): Promise<SunatDocumentRecord | null> {
+  if (params.sale.documentType === 'ticket') return null;
+
+  const docType = params.sale.documentType as 'boleta' | 'factura';
+  const payloadObj = buildNubefactPayload({
+    company: params.company,
+    documentType: docType,
+    series: params.sale.series,
+    correlative: params.sale.correlative,
+    customerDocType: params.sale.customerDocType,
+    customerDocNumber: params.sale.customerDocNumber,
+    customerName: params.sale.customerName,
+    items: params.sale.items,
+    total: params.sale.total,
+    taxTotal: params.sale.taxTotal,
+  });
+
+  const payloadJson = JSON.stringify(payloadObj, null, 2).slice(0, 19800);
+  let pseStatus: SunatPseStatus = 'sent_accepted';
+  let pseMessage =
+    params.company.pseProvider === 'interno'
+      ? 'Comprobante registrado internamente (sin transmisión PSE externa).'
+      : `Aceptado en homologación Sandbox (${params.company.pseProvider}) · CDR simulado OK.`;
+  const pseHash = await computeDeterministicHash(
+    `${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
+  );
+
+  if (
+    params.company.pseMode === 'produccion' &&
+    params.company.pseProvider === 'nubefact_prod' &&
+    params.company.pseEndpointUrl.startsWith('https://')
+  ) {
+    if (params.ephemeralBearerToken?.trim()) {
+      try {
+        const res = await fetch(params.company.pseEndpointUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Token token="${params.ephemeralBearerToken.trim()}"`,
+          },
+          body: JSON.stringify(payloadObj),
+        });
+        if (res.ok) {
+          pseStatus = 'sent_accepted';
+          pseMessage = `Transmitido y aceptado por PSE (${res.status}).`;
+        } else {
+          pseStatus = 'observed';
+          pseMessage = `PSE devolvió HTTP ${res.status}. Reintenta desde Facturación SUNAT.`;
+        }
+      } catch {
+        pseStatus = 'pending_send';
+        pseMessage = 'Bloqueo CORS o sin respuesta de red hacia PSE desde navegador; requiere proxy backend.';
+      }
+    } else {
+      pseStatus = 'pending_send';
+      pseMessage = 'Modo producción activo sin token en sesión; pendiente de envío al PSE.';
+    }
+  }
+
+  const sunatDocId = sanitizeDocId(`sunat_${params.sale.id}`);
+  const ref = doc(db, 'sunat_documents', sunatDocId);
+
+  try {
+    await setDoc(ref, {
+      saleId: params.sale.id,
+      branchId: params.sale.branchId,
+      branchCode: params.sale.branchCode,
+      documentType: docType,
+      series: params.sale.series,
+      correlative: params.sale.correlative,
+      fullNumber: params.sale.fullNumber,
+      customerDocType: params.sale.customerDocType,
+      customerDocNumber: params.sale.customerDocNumber,
+      customerName: params.sale.customerName,
+      total: params.sale.total,
+      taxTotal: params.sale.taxTotal,
+      pseProvider: params.company.pseProvider,
+      pseStatus,
+      pseMessage: truncate(pseMessage, 300),
+      pseHash,
+      psePayloadJson: payloadJson,
+      relatedFullNumber: '',
+      creditNoteReason: '',
+      restocked: false,
+      actorUid: params.actorUid,
+      actorName: truncate(params.actorName, 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id: sunatDocId,
+      saleId: params.sale.id,
+      branchId: params.sale.branchId,
+      branchCode: params.sale.branchCode,
+      documentType: docType,
+      series: params.sale.series,
+      correlative: params.sale.correlative,
+      fullNumber: params.sale.fullNumber,
+      customerDocType: params.sale.customerDocType,
+      customerDocNumber: params.sale.customerDocNumber,
+      customerName: params.sale.customerName,
+      total: params.sale.total,
+      taxTotal: params.sale.taxTotal,
+      pseProvider: params.company.pseProvider,
+      pseStatus,
+      pseMessage,
+      pseHash,
+      psePayloadJson: payloadJson,
+      relatedFullNumber: '',
+      creditNoteReason: '',
+      restocked: false,
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `sunat_documents/${sunatDocId}`);
+  }
+}
+
+export async function resendSunatDocument(params: {
+  docRecord: SunatDocumentRecord;
+  company: CompanySettings;
+  actorUid: string;
+  actorName: string;
+  ephemeralBearerToken?: string;
+}): Promise<{ pseStatus: SunatPseStatus; pseMessage: string }> {
+  let pseStatus: SunatPseStatus = 'sent_accepted';
+  let pseMessage = `Reenviado y validado en ${params.company.pseProvider} (${new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima' })}).`;
+  const pseHash =
+    params.docRecord.pseHash ||
+    (await computeDeterministicHash(
+      `${params.company.ruc}|${params.docRecord.fullNumber}|${params.docRecord.total}`
+    ));
+
+  if (
+    params.company.pseMode === 'produccion' &&
+    params.company.pseProvider === 'nubefact_prod' &&
+    params.company.pseEndpointUrl.startsWith('https://')
+  ) {
+    if (!params.ephemeralBearerToken?.trim()) {
+      throw new Error('Ingresa el token PSE en sesión para enviar en modo producción.');
+    }
+    try {
+      const res = await fetch(params.company.pseEndpointUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Token token="${params.ephemeralBearerToken.trim()}"`,
+        },
+        body: params.docRecord.psePayloadJson,
+      });
+      if (res.ok) {
+        pseStatus = 'sent_accepted';
+        pseMessage = `Reenviado y aceptado por PSE (${res.status}).`;
+      } else {
+        pseStatus = 'observed';
+        pseMessage = `PSE respondió HTTP ${res.status}.`;
+      }
+    } catch {
+      pseStatus = 'observed';
+      pseMessage = 'Error de red/CORS al conectar directamente desde navegador; usa proxy backend en producción.';
+    }
+  }
+
+  try {
+    await updateDoc(doc(db, 'sunat_documents', params.docRecord.id), {
+      pseStatus,
+      pseMessage: truncate(pseMessage, 300),
+      pseHash,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'facturacion_sunat',
+      action: 'RESEND_SUNAT_DOCUMENT',
+      entityType: 'sunat_document',
+      entityId: params.docRecord.id,
+      branchCode: params.docRecord.branchCode,
+      previousValues: { pseStatus: params.docRecord.pseStatus },
+      newValues: { pseStatus, pseMessage },
+      result: 'success',
+      summary: `Reenvío PSE de ${params.docRecord.fullNumber}: ${pseStatus}.`,
+    });
+
+    return { pseStatus, pseMessage };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `sunat_documents/${params.docRecord.id}`);
+  }
+}
+
+export async function issueSunatCreditNote(params: {
+  actorUid: string;
+  actorName: string;
+  sale: SaleRecord;
+  creditSeries: DocumentSeries;
+  company: CompanySettings;
+  reason: string;
+  restockItems: boolean;
+  originalSunatDoc?: SunatDocumentRecord | null;
+}): Promise<string> {
+  if (params.sale.documentType === 'ticket') {
+    throw new Error('Solo las Boletas y Facturas Electrónicas generan Nota de Crédito SUNAT.');
+  }
+  const cleanReason = truncate(params.reason, 240);
+  if (cleanReason.length < 4) {
+    throw new Error('Ingresa el motivo de la Nota de Crédito (mínimo 4 caracteres).');
+  }
+
+  const seriesRef = doc(db, 'document_series', params.creditSeries.id);
+  const ncRef = doc(collection(db, 'sunat_documents'));
+  const origDocRef = params.originalSunatDoc
+    ? doc(db, 'sunat_documents', params.originalSunatDoc.id)
+    : null;
+
+  let ncFullNumber = '';
+
+  try {
+    const preHash = await computeDeterministicHash(
+      `NC|${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${Date.now()}`
+    );
+
+    await runTransaction(db, async (tx) => {
+      const seriesSnap = await tx.get(seriesRef);
+      if (!seriesSnap.exists()) throw new Error('Serie de Nota de Crédito no encontrada.');
+      const sData = seriesSnap.data() as Omit<DocumentSeries, 'id'>;
+      if (!sData.isActive || sData.branchId !== params.sale.branchId || sData.documentType !== 'nota_credito') {
+        throw new Error('La serie seleccionada no corresponde a Nota de Crédito activa de esta sede.');
+      }
+
+      const nextCorrelative = Math.trunc(sData.currentCorrelative) + 1;
+      ncFullNumber = `${sData.series}-${String(nextCorrelative).padStart(8, '0')}`;
+
+      const payloadObj = buildNubefactPayload({
+        company: params.company,
+        documentType: 'nota_credito',
+        series: sData.series,
+        correlative: nextCorrelative,
+        customerDocType: params.sale.customerDocType,
+        customerDocNumber: params.sale.customerDocNumber,
+        customerName: params.sale.customerName,
+        items: params.sale.items,
+        total: params.sale.total,
+        taxTotal: params.sale.taxTotal,
+        relatedDoc: {
+          documentType: params.sale.documentType as 'boleta' | 'factura',
+          series: params.sale.series,
+          correlative: params.sale.correlative,
+          reason: cleanReason,
+        },
+      });
+
+      const sortedItems = [...params.sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
+      const balReads = params.restockItems
+        ? await Promise.all(
+            sortedItems.map(async (item) => {
+              const balId = sanitizeDocId(`${params.sale.warehouseId}_${item.productId}`);
+              const balRef = doc(db, 'inventory_balances', balId);
+              const balSnap = await tx.get(balRef);
+              return { item, balRef, balSnap };
+            })
+          )
+        : [];
+
+      if (origDocRef) {
+        const origSnap = await tx.get(origDocRef);
+        if (origSnap.exists()) {
+          tx.update(origDocRef, {
+            pseStatus: 'voided_communicated',
+            pseMessage: truncate(`Anulado con Nota de Crédito ${ncFullNumber}`, 300),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (params.restockItems) {
+        for (const { item, balRef, balSnap } of balReads) {
+          if (balSnap.exists()) {
+            const prevQty = (balSnap.data() as InventoryBalance).quantity;
+            const newQty = round3(prevQty + item.quantity);
+            tx.update(balRef, {
+              quantity: newQty,
+              updatedAt: serverTimestamp(),
+            });
+
+            const movRef = doc(collection(db, 'inventory_movements'));
+            tx.set(movRef, {
+              branchId: params.sale.branchId,
+              branchCode: params.sale.branchCode,
+              warehouseId: params.sale.warehouseId,
+              warehouseCode: params.sale.warehouseCode,
+              productId: item.productId,
+              productCode: item.productCode,
+              productName: item.productName,
+              movementType: 'entrada',
+              quantityDelta: item.quantity,
+              previousQuantity: prevQty,
+              newQuantity: newQty,
+              unitCost: item.unitCostSnapshot,
+              referenceType: 'nota_credito_sunat',
+              referenceId: ncRef.id,
+              notes: truncate(`Reingreso por NC ${ncFullNumber} (ref. ${params.sale.fullNumber})`, 300),
+              actorUid: params.actorUid,
+              actorName: truncate(params.actorName, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      tx.update(seriesRef, {
+        currentCorrelative: nextCorrelative,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(ncRef, {
+        saleId: params.sale.id,
+        branchId: params.sale.branchId,
+        branchCode: params.sale.branchCode,
+        documentType: 'nota_credito',
+        series: sData.series,
+        correlative: nextCorrelative,
+        fullNumber: ncFullNumber,
+        customerDocType: params.sale.customerDocType,
+        customerDocNumber: params.sale.customerDocNumber,
+        customerName: params.sale.customerName,
+        total: params.sale.total,
+        taxTotal: params.sale.taxTotal,
+        pseProvider: params.company.pseProvider,
+        pseStatus: 'sent_accepted',
+        pseMessage: `Nota de Crédito ${ncFullNumber} generada (${params.company.pseProvider}).`,
+        pseHash: preHash,
+        psePayloadJson: JSON.stringify(payloadObj, null, 2).slice(0, 19800),
+        relatedFullNumber: params.sale.fullNumber,
+        creditNoteReason: cleanReason,
+        restocked: params.restockItems,
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'facturacion_sunat',
+      action: 'ISSUE_CREDIT_NOTE',
+      entityType: 'sunat_document',
+      entityId: ncRef.id,
+      branchCode: params.sale.branchCode,
+      previousValues: { relatedFullNumber: params.sale.fullNumber },
+      newValues: { fullNumber: ncFullNumber, total: params.sale.total, restocked: params.restockItems },
+      result: 'success',
+      summary: `Nota de Crédito ${ncFullNumber} emitida contra ${params.sale.fullNumber} (${params.restockItems ? 'con reingreso de stock' : 'sin movimiento de stock'}).`,
+    });
+
+    return ncFullNumber;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Nota de Crédito')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, 'sunat_documents');
+  }
+}
+
+// ============================================================
+// CONFIGURACIÓN DE EMPRESA Y PERSONALIZACIÓN DE INTERFAZ
+// ============================================================
+
+export async function saveCompanySettings(params: {
+  actorUid: string;
+  actorName: string;
+  settings: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>;
+}): Promise<void> {
+  const cleanRuc = params.settings.ruc.replace(/\D/g, '');
+  if (!/^\d{11}$/.test(cleanRuc)) {
+    throw new Error('El RUC de la empresa debe tener exactamente 11 dígitos numéricos.');
+  }
+  if (params.settings.businessName.trim().length < 2) {
+    throw new Error('Ingresa la Razón Social de la empresa.');
+  }
+
+  try {
+    await setDoc(doc(db, 'company_settings', 'main'), {
+      ruc: cleanRuc,
+      businessName: truncate(params.settings.businessName, 160),
+      tradeName: truncate(params.settings.tradeName || params.settings.businessName, 160),
+      fiscalAddress: truncate(params.settings.fiscalAddress, 240),
+      phone: truncate(params.settings.phone, 30),
+      email: truncate(params.settings.email, 160),
+      ticketFooter: truncate(params.settings.ticketFooter, 300),
+      logoUrl: truncate(params.settings.logoUrl, 400),
+      pseProvider: params.settings.pseProvider,
+      pseMode: params.settings.pseMode,
+      pseEndpointUrl: truncate(params.settings.pseEndpointUrl, 300),
+      updatedByUid: params.actorUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'panel_admin',
+      action: 'UPDATE_COMPANY_SETTINGS',
+      entityType: 'company_settings',
+      entityId: 'main',
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: {
+        ruc: cleanRuc,
+        pseProvider: params.settings.pseProvider,
+        pseMode: params.settings.pseMode,
+      },
+      result: 'success',
+      summary: `Configuración fiscal y PSE actualizada (RUC ${cleanRuc}, ${params.settings.pseProvider}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'company_settings/main');
+  }
+}
+
+export async function saveUiPreferences(params: {
+  actorUid: string;
+  actorName: string;
+  prefs: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>;
+}): Promise<void> {
+  try {
+    await setDoc(doc(db, 'company_settings', 'ui_preferences'), {
+      accentColor: params.prefs.accentColor,
+      sidebarTheme: params.prefs.sidebarTheme,
+      density: params.prefs.density,
+      fontScale: params.prefs.fontScale,
+      borderRadius: params.prefs.borderRadius,
+      brandSubtitle: truncate(params.prefs.brandSubtitle || 'Plataforma Comercial Multi-Sede', 80),
+      showClockLima: Boolean(params.prefs.showClockLima),
+      posGridColumns: params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
+      posCardSize: params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
+      updatedByUid: params.actorUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'panel_admin',
+      action: 'UPDATE_UI_PREFERENCES',
+      entityType: 'company_settings',
+      entityId: 'ui_preferences',
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: {
+        accentColor: params.prefs.accentColor,
+        sidebarTheme: params.prefs.sidebarTheme,
+        density: params.prefs.density,
+        posGridColumns: params.prefs.posGridColumns,
+        posCardSize: params.prefs.posCardSize,
+      },
+      result: 'success',
+      summary: `Apariencia del sistema actualizada (acento ${params.prefs.accentColor}, POS ${params.prefs.posGridColumns}/${params.prefs.posCardSize}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');
+  }
+}

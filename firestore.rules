@@ -1,0 +1,1377 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Red de seguridad global por defecto (Zero-Trust)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Primitivas globales endurecidas
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isOwnerVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email == 'zonik201694@gmail.com' &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdminClaim() {
+      return isSignedIn() &&
+        (
+          request.auth.token.email == 'admin@erp-valladares.app' ||
+          (
+            request.auth.token.email == 'zonik201694@gmail.com' &&
+            request.auth.token.email_verified == true
+          )
+        ) &&
+        !exists(/databases/$(database)/documents/system/bootstrap);
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        isOwnerVerifiedEmail() ||
+        isBootstrappedAdminClaim()
+      );
+    }
+
+    function isActiveUser() {
+      return isSignedIn() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
+      );
+    }
+
+    function isStringListBounded(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() >= 1 && arr[0].size() <= 64));
+    }
+
+    function hasModulePermission(mod, act) {
+      return isActiveUser() && (
+        isAdmin() ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+          exists(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleId)) &&
+          get(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleId)).data.isActive == true &&
+          mod in get(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleId)).data.permissions &&
+          act in get(/databases/$(database)/documents/roles/$(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleId)).data.permissions[mod]
+        )
+      );
+    }
+
+    function hasBranchAccess(branchCode) {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (
+          ('ALL' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branchScope) ||
+          (branchCode in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.branchScope)
+        )
+      );
+    }
+
+    function hasRegisterAccess(registerCode) {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (
+          ('ALL' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.registerScope) ||
+          (registerCode in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.registerScope)
+        )
+      );
+    }
+
+    // 3. Validadores de entidad (Anti-Update-Gap)
+    function isValidAdminMarker(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRole(data) {
+      return data.keys().hasAll(['name', 'description', 'permissions', 'isSystem', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'description', 'permissions', 'isSystem', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.permissions is map && data.permissions.size() <= 20 &&
+        data.isSystem is bool &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'fullName', 'roleId', 'roleName', 'branchScope', 'registerScope', 'status', 'isSuperAdmin', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'fullName', 'roleId', 'roleName', 'branchScope', 'registerScope', 'status', 'isSuperAdmin', 'mustChangePassword', 'lastLoginAt', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 4 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_]+$') &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.roleId is string && data.roleId.size() >= 2 && data.roleId.size() <= 64 && data.roleId.matches('^[a-zA-Z0-9_-]+$') &&
+        data.roleName is string && data.roleName.size() >= 2 && data.roleName.size() <= 80 &&
+        isStringListBounded(data.branchScope, 20) &&
+        isStringListBounded(data.registerScope, 30) &&
+        data.status in ['active', 'blocked', 'inactive'] &&
+        data.isSuperAdmin is bool &&
+        (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivatePII(data) {
+      return data.keys().hasAll(['email', 'dni', 'phone', 'notes', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'dni', 'phone', 'notes', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.dni is string && data.dni.size() <= 20 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupervisorPin(data, uid) {
+      return data.keys().hasAll(['uid', 'username', 'fullName', 'pinSalt', 'pinHash', 'isActive', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'fullName', 'pinSalt', 'pinHash', 'isActive', 'updatedByUid', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 4 && data.username.size() <= 20 && data.username.matches('^[a-z0-9_]+$') &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.pinSalt is string && data.pinSalt.size() >= 16 && data.pinSalt.size() <= 64 &&
+        data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-f0-9]+$') &&
+        data.isActive is bool &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll(['uid', 'userFullName', 'roleName', 'deviceLabel', 'status', 'startedAt', 'lastActivityAt']) &&
+        data.keys().hasOnly(['uid', 'userFullName', 'roleName', 'deviceLabel', 'status', 'startedAt', 'lastActivityAt', 'revokedByUid']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.userFullName is string && data.userFullName.size() >= 2 && data.userFullName.size() <= 120 &&
+        data.roleName is string && data.roleName.size() >= 2 && data.roleName.size() <= 80 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 2 && data.deviceLabel.size() <= 160 &&
+        data.status in ['active', 'revoked', 'ended'] &&
+        data.startedAt is timestamp &&
+        data.lastActivityAt is timestamp &&
+        (!('revokedByUid' in data) || (data.revokedByUid is string && data.revokedByUid.size() <= 128));
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorName', 'module', 'action', 'entityType', 'entityId', 'branchCode', 'registerCode', 'previousValues', 'newValues', 'result', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['actorUid', 'actorName', 'module', 'action', 'entityType', 'entityId', 'branchCode', 'registerCode', 'previousValues', 'newValues', 'result', 'summary', 'createdAt']) &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.module is string && data.module.size() >= 1 && data.module.size() <= 64 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 64 &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 64 &&
+        data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
+        data.branchCode is string && data.branchCode.size() <= 32 &&
+        data.registerCode is string && data.registerCode.size() <= 32 &&
+        data.previousValues is map && data.previousValues.size() <= 25 &&
+        data.newValues is map && data.newValues.size() <= 25 &&
+        data.result in ['success', 'denied', 'error'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.address is string && data.address.size() <= 200 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.sunatEstablishmentCode is string && data.sunatEstablishmentCode.size() >= 1 && data.sunatEstablishmentCode.size() <= 10 &&
+        data.isMain is bool &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWarehouse(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'code', 'name', 'locationNote', 'isPrimary', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'code', 'name', 'locationNote', 'isPrimary', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.locationNote is string && data.locationNote.size() <= 160 &&
+        data.isPrimary is bool &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCashRegister(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'code', 'name', 'status', 'assignedUserUid', 'assignedUserName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'code', 'name', 'status', 'assignedUserUid', 'assignedUserName', 'isActive', 'lastHeartbeatAt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.status in ['open', 'closed', 'disconnected', 'inactive'] &&
+        data.assignedUserUid is string && data.assignedUserUid.size() <= 128 &&
+        data.assignedUserName is string && data.assignedUserName.size() <= 120 &&
+        data.isActive is bool &&
+        (!('lastHeartbeatAt' in data) || data.lastHeartbeatAt is timestamp) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentSeries(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'documentType', 'series', 'currentCorrelative', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'documentType', 'series', 'currentCorrelative', 'isActive', 'createdAt', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.documentType in ['boleta', 'factura', 'nota_credito', 'nota_debito', 'ticket'] &&
+        data.series is string && data.series.size() >= 2 && data.series.size() <= 10 && data.series.matches('^[A-Z0-9]+$') &&
+        data.currentCorrelative is int && data.currentCorrelative >= 0 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'parentId', 'parentName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'parentId', 'parentName', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        data.parentId is string && data.parentId.size() <= 128 &&
+        data.parentName is string && data.parentName.size() <= 80 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBrand(data) {
+      return data.keys().hasAll(['name', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['internalCode', 'barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['internalCode', 'barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.internalCode is string && data.internalCode.size() >= 2 && data.internalCode.size() <= 48 && data.internalCode.matches('^[A-Z0-9._-]+$') &&
+        data.barcode is string && data.barcode.size() <= 64 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.nameLower is string && data.nameLower.size() >= 2 && data.nameLower.size() <= 160 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.categoryId is string && data.categoryId.size() <= 128 &&
+        data.categoryName is string && data.categoryName.size() <= 80 &&
+        data.subCategoryName is string && data.subCategoryName.size() <= 80 &&
+        data.brandId is string && data.brandId.size() <= 128 &&
+        data.brandName is string && data.brandName.size() <= 80 &&
+        data.unitOfMeasure is string && data.unitOfMeasure.size() >= 1 && data.unitOfMeasure.size() <= 24 &&
+        data.imageUrl is string && data.imageUrl.size() <= 60000 && (data.imageUrl == '' || data.imageUrl.matches('^https?://.*') || data.imageUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')) &&
+        data.purchasePrice is number && data.purchasePrice >= 0 &&
+        data.averageCost is number && data.averageCost >= 0 &&
+        data.salePrice is number && data.salePrice >= 0 &&
+        data.wholesalePrice is number && data.wholesalePrice >= 0 &&
+        data.extraPrices is map && data.extraPrices.size() <= 10 &&
+        isStringListBounded(data.variantsSummary, 15) &&
+        data.minStockDefault is int && data.minStockDefault >= 0 &&
+        data.isGlobal is bool &&
+        data.exclusiveBranchCode is string && data.exclusiveBranchCode.size() <= 32 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBranchProductConfig(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'productId', 'productCode', 'productName', 'isEnabled', 'salePrice', 'wholesalePrice', 'minStock', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'productId', 'productCode', 'productName', 'isEnabled', 'salePrice', 'wholesalePrice', 'minStock', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.productId) &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 48 &&
+        data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 160 &&
+        data.isEnabled is bool &&
+        data.salePrice is number && data.salePrice >= 0 &&
+        data.wholesalePrice is number && data.wholesalePrice >= 0 &&
+        data.minStock is int && data.minStock >= 0 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPriceHistory(data) {
+      return data.keys().hasAll(['productId', 'productCode', 'productName', 'branchCode', 'previousSalePrice', 'newSalePrice', 'previousPurchasePrice', 'newPurchasePrice', 'actorUid', 'actorName', 'reason', 'createdAt']) &&
+        data.keys().hasOnly(['productId', 'productCode', 'productName', 'branchCode', 'previousSalePrice', 'newSalePrice', 'previousPurchasePrice', 'newPurchasePrice', 'actorUid', 'actorName', 'reason', 'createdAt']) &&
+        isValidId(data.productId) &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 48 &&
+        data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 160 &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.previousSalePrice is number && data.previousSalePrice >= 0 &&
+        data.newSalePrice is number && data.newSalePrice >= 0 &&
+        data.previousPurchasePrice is number && data.previousPurchasePrice >= 0 &&
+        data.newPurchasePrice is number && data.newPurchasePrice >= 0 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.reason is string && data.reason.size() <= 200 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidInventoryBalance(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'warehouseName', 'productId', 'productCode', 'productName', 'barcode', 'quantity', 'minStock', 'averageCost', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'warehouseName', 'productId', 'productCode', 'productName', 'barcode', 'quantity', 'minStock', 'averageCost', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        data.warehouseName is string && data.warehouseName.size() >= 2 && data.warehouseName.size() <= 100 &&
+        isValidId(data.productId) &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 48 &&
+        data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 160 &&
+        data.barcode is string && data.barcode.size() <= 64 &&
+        data.quantity is number && data.quantity >= 0 &&
+        data.minStock is int && data.minStock >= 0 &&
+        data.averageCost is number && data.averageCost >= 0 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidInventoryMovement(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        isValidId(data.productId) &&
+        data.productCode is string && data.productCode.size() >= 2 && data.productCode.size() <= 48 &&
+        data.productName is string && data.productName.size() >= 2 && data.productName.size() <= 160 &&
+        data.movementType in ['entrada', 'salida', 'ajuste_positivo', 'ajuste_negativo', 'conteo_fisico', 'transferencia_salida', 'transferencia_entrada'] &&
+        data.quantityDelta is number &&
+        data.previousQuantity is number && data.previousQuantity >= 0 &&
+        data.newQuantity is number && data.newQuantity >= 0 &&
+        data.unitCost is number && data.unitCost >= 0 &&
+        data.referenceType is string && data.referenceType.size() >= 1 && data.referenceType.size() <= 64 &&
+        data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 128 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidStockTransfer(data) {
+      return data.keys().hasAll(['code', 'fromBranchId', 'fromBranchCode', 'fromWarehouseId', 'fromWarehouseCode', 'fromWarehouseName', 'toBranchId', 'toBranchCode', 'toWarehouseId', 'toWarehouseCode', 'toWarehouseName', 'status', 'items', 'notes', 'requestedByUid', 'requestedByName', 'authorizedByName', 'preparedByName', 'dispatchedByName', 'receivedByName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'fromBranchId', 'fromBranchCode', 'fromWarehouseId', 'fromWarehouseCode', 'fromWarehouseName', 'toBranchId', 'toBranchCode', 'toWarehouseId', 'toWarehouseCode', 'toWarehouseName', 'status', 'items', 'notes', 'requestedByUid', 'requestedByName', 'authorizedByName', 'preparedByName', 'dispatchedByName', 'receivedByName', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        isValidId(data.fromBranchId) &&
+        data.fromBranchCode is string && data.fromBranchCode.size() >= 2 && data.fromBranchCode.size() <= 32 &&
+        isValidId(data.fromWarehouseId) &&
+        data.fromWarehouseCode is string && data.fromWarehouseCode.size() >= 2 && data.fromWarehouseCode.size() <= 32 &&
+        data.fromWarehouseName is string && data.fromWarehouseName.size() >= 2 && data.fromWarehouseName.size() <= 100 &&
+        isValidId(data.toBranchId) &&
+        data.toBranchCode is string && data.toBranchCode.size() >= 2 && data.toBranchCode.size() <= 32 &&
+        isValidId(data.toWarehouseId) &&
+        data.toWarehouseCode is string && data.toWarehouseCode.size() >= 2 && data.toWarehouseCode.size() <= 32 &&
+        data.toWarehouseName is string && data.toWarehouseName.size() >= 2 && data.toWarehouseName.size() <= 100 &&
+        data.status in ['solicitada', 'autorizada', 'en_preparacion', 'despachada', 'recibida', 'rechazada'] &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.requestedByUid is string && data.requestedByUid.size() >= 1 && data.requestedByUid.size() <= 128 &&
+        data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 120 &&
+        data.authorizedByName is string && data.authorizedByName.size() <= 120 &&
+        data.preparedByName is string && data.preparedByName.size() <= 120 &&
+        data.dispatchedByName is string && data.dispatchedByName.size() <= 120 &&
+        data.receivedByName is string && data.receivedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['documentType', 'documentNumber', 'fullName', 'address', 'phone', 'email', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['documentType', 'documentNumber', 'fullName', 'customerType', 'address', 'phone', 'email', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.documentType in ['dni', 'ruc', 'ce', 'varios'] &&
+        data.documentNumber is string && data.documentNumber.size() >= 1 && data.documentNumber.size() <= 20 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 160 &&
+        (!('customerType' in data) || data.customerType in ['minorista', 'mayorista', 'corporativo']) &&
+        data.address is string && data.address.size() <= 240 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCashSession(data) {
+      return data.keys().hasAll(['branchId', 'branchCode', 'registerId', 'registerCode', 'registerName', 'openedByUid', 'openedByName', 'openingAmount', 'expectedCash', 'declaredCash', 'differenceAmount', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'closingNotes', 'status', 'openedAt', 'updatedAt']) &&
+        data.keys().hasOnly(['branchId', 'branchCode', 'registerId', 'registerCode', 'registerName', 'openedByUid', 'openedByName', 'openingAmount', 'expectedCash', 'declaredCash', 'differenceAmount', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'closingNotes', 'status', 'closedByUid', 'closedByName', 'openedAt', 'closedAt', 'updatedAt']) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.registerId) &&
+        data.registerCode is string && data.registerCode.size() >= 2 && data.registerCode.size() <= 32 &&
+        data.registerName is string && data.registerName.size() >= 2 && data.registerName.size() <= 100 &&
+        data.openedByUid is string && data.openedByUid.size() >= 1 && data.openedByUid.size() <= 128 &&
+        data.openedByName is string && data.openedByName.size() >= 1 && data.openedByName.size() <= 120 &&
+        data.openingAmount is number && data.openingAmount >= 0 &&
+        data.expectedCash is number &&
+        data.declaredCash is number && data.declaredCash >= 0 &&
+        data.differenceAmount is number &&
+        data.salesTotal is number && data.salesTotal >= 0 &&
+        data.salesCount is int && data.salesCount >= 0 &&
+        data.cashSalesTotal is number && data.cashSalesTotal >= 0 &&
+        data.digitalSalesTotal is number && data.digitalSalesTotal >= 0 &&
+        data.cardSalesTotal is number && data.cardSalesTotal >= 0 &&
+        data.cashInTotal is number && data.cashInTotal >= 0 &&
+        data.cashOutTotal is number && data.cashOutTotal >= 0 &&
+        data.closingNotes is string && data.closingNotes.size() <= 300 &&
+        data.status in ['open', 'closed'] &&
+        (!('closedByUid' in data) || (data.closedByUid is string && data.closedByUid.size() <= 128)) &&
+        (!('closedByName' in data) || (data.closedByName is string && data.closedByName.size() <= 120)) &&
+        data.openedAt is timestamp &&
+        (!('closedAt' in data) || data.closedAt is timestamp) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCashMovement(data) {
+      return data.keys().hasAll(['sessionId', 'branchId', 'branchCode', 'registerId', 'registerCode', 'type', 'amount', 'reason', 'actorUid', 'actorName', 'authorizedByName', 'createdAt']) &&
+        data.keys().hasOnly(['sessionId', 'branchId', 'branchCode', 'registerId', 'registerCode', 'type', 'amount', 'reason', 'actorUid', 'actorName', 'authorizedByName', 'createdAt']) &&
+        isValidId(data.sessionId) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.registerId) &&
+        data.registerCode is string && data.registerCode.size() >= 2 && data.registerCode.size() <= 32 &&
+        data.type in ['income', 'withdrawal'] &&
+        data.amount is number && data.amount > 0 &&
+        data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 240 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.authorizedByName is string && data.authorizedByName.size() <= 120 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSale(data) {
+      return data.keys().hasAll(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 64 &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        isValidId(data.registerId) &&
+        data.registerCode is string && data.registerCode.size() >= 2 && data.registerCode.size() <= 32 &&
+        isValidId(data.sessionId) &&
+        data.documentType in ['boleta', 'factura', 'ticket'] &&
+        isValidId(data.seriesId) &&
+        data.series is string && data.series.size() >= 2 && data.series.size() <= 10 &&
+        data.correlative is int && data.correlative >= 1 &&
+        data.fullNumber is string && data.fullNumber.size() >= 4 && data.fullNumber.size() <= 24 &&
+        data.customerId is string && data.customerId.size() <= 128 &&
+        data.customerDocType is string && data.customerDocType.size() <= 16 &&
+        data.customerDocNumber is string && data.customerDocNumber.size() >= 1 && data.customerDocNumber.size() <= 20 &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160 &&
+        data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120 &&
+        data.cashierUid is string && data.cashierUid.size() >= 1 && data.cashierUid.size() <= 128 &&
+        data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 && data.items[0] is map &&
+        data.payments is list && data.payments.size() >= 1 && data.payments.size() <= 6 && data.payments[0] is map &&
+        data.subtotal is number && data.subtotal >= 0 &&
+        data.discountTotal is number && data.discountTotal >= 0 &&
+        data.taxTotal is number && data.taxTotal >= 0 &&
+        data.total is number && data.total > 0 &&
+        data.cashReceived is number && data.cashReceived >= 0 &&
+        data.changeAmount is number && data.changeAmount >= 0 &&
+        data.discountAuthorizedBy is string && data.discountAuthorizedBy.size() <= 120 &&
+        (!('discountAuthorizedByUid' in data) || (data.discountAuthorizedByUid is string && data.discountAuthorizedByUid.size() <= 128)) &&
+        data.status in ['completed', 'voided'] &&
+        data.voidReason is string && data.voidReason.size() <= 240 &&
+        data.voidedByUid is string && data.voidedByUid.size() <= 128 &&
+        data.voidedByName is string && data.voidedByName.size() <= 120 &&
+        data.notes is string && data.notes.size() <= 240 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHeldOrder(data) {
+      return data.keys().hasAll(['code', 'branchId', 'branchCode', 'sellerUid', 'sellerName', 'customerDocNumber', 'customerName', 'items', 'total', 'notes', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'orderName', 'branchId', 'branchCode', 'sellerUid', 'sellerName', 'customerDocNumber', 'customerName', 'items', 'total', 'notes', 'status', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        (!('orderName' in data) || (data.orderName is string && data.orderName.size() <= 80)) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 120 &&
+        data.customerDocNumber is string && data.customerDocNumber.size() <= 20 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 160 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 && data.items[0] is map &&
+        data.total is number && data.total >= 0 &&
+        data.notes is string && data.notes.size() <= 240 &&
+        data.status in ['pending', 'claimed', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProductPack(data) {
+      return data.keys().hasAll(['code', 'name', 'description', 'items', 'packPrice', 'wholesalePackPrice', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'description', 'items', 'packPrice', 'wholesalePackPrice', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 48 && data.code.matches('^[A-Z0-9._-]+$') &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 160 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 20 && data.items[0] is map &&
+        data.packPrice is number && data.packPrice >= 0 &&
+        data.wholesalePackPrice is number && data.wholesalePackPrice >= 0 &&
+        data.isGlobal is bool &&
+        data.exclusiveBranchCode is string && data.exclusiveBranchCode.size() <= 32 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['documentType', 'documentNumber', 'businessName', 'contactName', 'phone', 'email', 'address', 'paymentTerms', 'notes', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['documentType', 'documentNumber', 'businessName', 'contactName', 'phone', 'email', 'address', 'paymentTerms', 'notes', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.documentType in ['ruc', 'dni', 'extranjero'] &&
+        data.documentNumber is string && data.documentNumber.size() >= 3 && data.documentNumber.size() <= 30 &&
+        data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 160 &&
+        data.contactName is string && data.contactName.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.paymentTerms is string && data.paymentTerms.size() <= 100 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.isActive is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll(['code', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'status', 'items', 'totalEstimatedPen', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'status', 'items', 'totalEstimatedPen', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        isValidId(data.supplierId) &&
+        data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 160 &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        data.status in ['pendiente', 'aprobada', 'recibida', 'anulada'] &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 && data.items[0] is map &&
+        data.totalEstimatedPen is number && data.totalEstimatedPen >= 0 &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPurchaseRecord(data) {
+      return data.keys().hasAll(['code', 'supplierId', 'supplierDocNumber', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'purchaseType', 'documentType', 'documentNumber', 'currency', 'exchangeRate', 'prorationMethod', 'extraCosts', 'items', 'subtotalGoodsPen', 'extraCostsTotalPen', 'totalLandedPen', 'orderId', 'status', 'notes', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'supplierId', 'supplierDocNumber', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'purchaseType', 'documentType', 'documentNumber', 'currency', 'exchangeRate', 'prorationMethod', 'extraCosts', 'items', 'subtotalGoodsPen', 'extraCostsTotalPen', 'totalLandedPen', 'orderId', 'status', 'notes', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        isValidId(data.supplierId) &&
+        data.supplierDocNumber is string && data.supplierDocNumber.size() >= 1 && data.supplierDocNumber.size() <= 30 &&
+        data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 160 &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        data.purchaseType in ['nacional', 'importacion'] &&
+        data.documentType in ['factura', 'invoice', 'boleta', 'dua'] &&
+        data.documentNumber is string && data.documentNumber.size() >= 2 && data.documentNumber.size() <= 40 &&
+        data.currency in ['PEN', 'USD'] &&
+        data.exchangeRate is number && data.exchangeRate > 0 &&
+        data.prorationMethod in ['valor', 'cantidad'] &&
+        data.extraCosts is list && data.extraCosts.size() <= 15 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 60 && data.items[0] is map &&
+        data.subtotalGoodsPen is number && data.subtotalGoodsPen >= 0 &&
+        data.extraCostsTotalPen is number && data.extraCostsTotalPen >= 0 &&
+        data.totalLandedPen is number && data.totalLandedPen >= 0 &&
+        data.orderId is string && data.orderId.size() <= 128 &&
+        data.status in ['confirmada', 'anulada'] &&
+        data.notes is string && data.notes.size() <= 300 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSupplierReturn(data) {
+      return data.keys().hasAll(['code', 'purchaseId', 'purchaseCode', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'items', 'totalPen', 'reason', 'actorUid', 'actorName', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'purchaseId', 'purchaseCode', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'items', 'totalPen', 'reason', 'actorUid', 'actorName', 'createdAt']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 32 &&
+        isValidId(data.purchaseId) &&
+        data.purchaseCode is string && data.purchaseCode.size() >= 3 && data.purchaseCode.size() <= 32 &&
+        isValidId(data.supplierId) &&
+        data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 160 &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        isValidId(data.warehouseId) &&
+        data.warehouseCode is string && data.warehouseCode.size() >= 2 && data.warehouseCode.size() <= 32 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 40 && data.items[0] is map &&
+        data.totalPen is number && data.totalPen >= 0 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
+        data.actorUid is string && data.actorUid == request.auth.uid && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidSunatDocument(data) {
+      return data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.saleId) &&
+        isValidId(data.branchId) &&
+        data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
+        data.documentType in ['boleta', 'factura', 'nota_credito'] &&
+        data.series is string && data.series.size() >= 2 && data.series.size() <= 10 &&
+        data.correlative is int && data.correlative >= 1 &&
+        data.fullNumber is string && data.fullNumber.size() >= 4 && data.fullNumber.size() <= 24 &&
+        data.customerDocType is string && data.customerDocType.size() <= 16 &&
+        data.customerDocNumber is string && data.customerDocNumber.size() >= 1 && data.customerDocNumber.size() <= 20 &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160 &&
+        data.total is number && data.total > 0 &&
+        data.taxTotal is number && data.taxTotal >= 0 &&
+        data.pseProvider in ['nubefact_sandbox', 'nubefact_prod', 'interno'] &&
+        data.pseStatus in ['pending_send', 'sent_accepted', 'observed', 'rejected', 'voided_communicated'] &&
+        data.pseMessage is string && data.pseMessage.size() <= 300 &&
+        data.pseHash is string && data.pseHash.size() <= 128 &&
+        data.psePayloadJson is string && data.psePayloadJson.size() <= 20000 &&
+        data.relatedFullNumber is string && data.relatedFullNumber.size() <= 24 &&
+        data.creditNoteReason is string && data.creditNoteReason.size() <= 240 &&
+        data.restocked is bool &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanySettings(data) {
+      return data.keys().hasAll(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+        data.ruc is string && data.ruc.size() == 11 && data.ruc.matches('^[0-9]+$') &&
+        data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 160 &&
+        data.tradeName is string && data.tradeName.size() >= 2 && data.tradeName.size() <= 160 &&
+        data.fiscalAddress is string && data.fiscalAddress.size() <= 240 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.ticketFooter is string && data.ticketFooter.size() <= 300 &&
+        data.logoUrl is string && data.logoUrl.size() <= 400 && (data.logoUrl == '' || data.logoUrl.matches('^https?://.*')) &&
+        data.pseProvider in ['nubefact_sandbox', 'nubefact_prod', 'interno'] &&
+        data.pseMode in ['sandbox', 'produccion'] &&
+        data.pseEndpointUrl is string && data.pseEndpointUrl.size() <= 300 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUiPreferences(data) {
+      return data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'updatedByUid', 'updatedAt']) &&
+        data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber'] &&
+        data.sidebarTheme in ['white', 'soft_gray', 'dark_slate'] &&
+        data.density in ['compact', 'standard', 'comfortable'] &&
+        data.fontScale in ['normal', 'large'] &&
+        data.borderRadius in ['sharp', 'standard', 'rounded'] &&
+        data.brandSubtitle is string && data.brandSubtitle.size() <= 80 &&
+        data.showClockLima is bool &&
+        (!('posGridColumns' in data) || data.posGridColumns in ['auto', '3', '4', '5', '6']) &&
+        (!('posCardSize' in data) || data.posCardSize in ['compact', 'standard', 'large']) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
+        data.updatedAt == request.time;
+    }
+
+    // 4. Reglas por colección
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /system/{docId} {
+      allow get: if docId == 'bootstrap' && isSignedIn();
+      allow list: if false;
+      allow create: if docId == 'bootstrap' &&
+        isBootstrappedAdminClaim() &&
+        incoming().keys().hasAll(['adminUid', 'claimedAt']) &&
+        incoming().keys().hasOnly(['adminUid', 'claimedAt']) &&
+        incoming().adminUid == request.auth.uid &&
+        incoming().claimedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isValidAdminMarker(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        (
+          (isBootstrappedAdminClaim() && uid == request.auth.uid && incoming().grantedBy == request.auth.uid) ||
+          (isAdmin() && incoming().grantedBy == request.auth.uid)
+        );
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    match /supervisor_pins/{uid} {
+      allow get: if isValidId(uid) &&
+        isActiveUser() &&
+        (isOwner(uid) || isAdmin() || hasModulePermission('pos_ventas', 'crear'));
+      allow list: if isAdmin() || (isActiveUser() && hasModulePermission('pos_ventas', 'crear'));
+      allow create, update: if isValidId(uid) &&
+        isActiveUser() &&
+        (isAdmin() || (isOwner(uid) && hasModulePermission('pos_ventas', 'autorizar'))) &&
+        isValidSupervisorPin(incoming(), uid);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(roleId) &&
+        isAdmin() &&
+        isValidRole(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roleId) &&
+        isAdmin() &&
+        isValidRole(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'permissions', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(roleId) && isAdmin() && existing().isSystem == false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+
+      allow create: if isValidId(userId) &&
+        isSignedIn() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isBootstrappedAdminClaim() && userId == request.auth.uid && incoming().roleId == 'admin_general' && incoming().status == 'active')
+        );
+
+      allow update: if isValidId(userId) &&
+        isSignedIn() &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'fullName', 'roleId', 'roleName', 'branchScope', 'registerScope', 'status', 'isSuperAdmin', 'mustChangePassword', 'lastLoginAt', 'updatedAt'])
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePassword', 'lastLoginAt', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      match /private/pii {
+        allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) &&
+          isSignedIn() &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivatePII(incoming()) &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) &&
+          isSignedIn() &&
+          (isOwner(userId) || isAdmin()) &&
+          isValidUserPrivatePII(incoming()) &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'dni', 'phone', 'notes', 'updatedAt']);
+        allow delete: if false;
+      }
+    }
+
+    match /staff_invites/{inviteId} {
+      allow read, write: if false;
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
+      allow create: if isValidId(sessionId) &&
+        isActiveUser() &&
+        isValidSession(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'active' &&
+        incoming().startedAt == request.time &&
+        incoming().lastActivityAt == request.time;
+      allow update: if isValidId(sessionId) &&
+        isSignedIn() &&
+        isValidSession(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().startedAt == existing().startedAt &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedByUid', 'lastActivityAt'])
+          ) ||
+          (
+            existing().uid == request.auth.uid &&
+            existing().status == 'active' &&
+            incoming().status in ['active', 'ended'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastActivityAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || (isActiveUser() && existing().actorUid == request.auth.uid));
+      allow list: if isAdmin() || (isActiveUser() && existing().actorUid == request.auth.uid);
+      allow create: if isValidId(logId) &&
+        isSignedIn() &&
+        isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && (isAdmin() || (isActiveUser() && existing().isActive == true));
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(branchId) &&
+        isAdmin() &&
+        isValidBranch(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(branchId) &&
+        isAdmin() &&
+        isValidBranch(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId) && (isAdmin() || (isActiveUser() && existing().isActive == true));
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(warehouseId) &&
+        isAdmin() &&
+        isValidWarehouse(incoming()) &&
+        exists(/databases/$(database)/documents/branches/$(incoming().branchId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(warehouseId) &&
+        isAdmin() &&
+        isValidWarehouse(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'locationNote', 'isPrimary', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /cash_registers/{registerId} {
+      allow get: if isValidId(registerId) && (isAdmin() || (isActiveUser() && existing().isActive == true));
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(registerId) &&
+        isAdmin() &&
+        isValidCashRegister(incoming()) &&
+        exists(/databases/$(database)/documents/branches/$(incoming().branchId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(registerId) &&
+        isValidCashRegister(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'status', 'assignedUserUid', 'assignedUserName', 'isActive', 'lastHeartbeatAt', 'updatedAt'])
+          ) ||
+          (
+            (hasModulePermission('sedes_cajas', 'editar') || hasModulePermission('pos_ventas', 'autorizar')) &&
+            hasBranchAccess(existing().branchCode) &&
+            existing().isActive == true &&
+            incoming().status == 'disconnected' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            hasModulePermission('pos_ventas', 'crear') &&
+            hasBranchAccess(existing().branchCode) &&
+            hasRegisterAccess(existing().code) &&
+            existing().isActive == true &&
+            incoming().status in ['open', 'closed', 'disconnected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedUserUid', 'assignedUserName', 'lastHeartbeatAt', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /document_series/{seriesId} {
+      allow get: if isValidId(seriesId) && (isAdmin() || (isActiveUser() && existing().isActive == true));
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(seriesId) &&
+        isAdmin() &&
+        isValidDocumentSeries(incoming()) &&
+        exists(/databases/$(database)/documents/branches/$(incoming().branchId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(seriesId) &&
+        isValidDocumentSeries(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().documentType == existing().documentType &&
+        incoming().series == existing().series &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentCorrelative', 'isActive', 'updatedAt'])
+          ) ||
+          (
+            (hasModulePermission('pos_ventas', 'crear') || hasModulePermission('facturacion_sunat', 'crear') || hasModulePermission('facturacion_sunat', 'anular')) &&
+            hasBranchAccess(existing().branchCode) &&
+            existing().isActive == true &&
+            incoming().currentCorrelative == existing().currentCorrelative + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentCorrelative', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(categoryId) &&
+        hasModulePermission('productos', 'crear') &&
+        isValidCategory(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId) &&
+        hasModulePermission('productos', 'editar') &&
+        isValidCategory(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentId', 'parentName', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /brands/{brandId} {
+      allow get: if isValidId(brandId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(brandId) &&
+        hasModulePermission('productos', 'crear') &&
+        isValidBrand(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(brandId) &&
+        hasModulePermission('productos', 'editar') &&
+        isValidBrand(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && (existing().isGlobal == true || hasBranchAccess(existing().exclusiveBranchCode)));
+      allow create: if isValidId(productId) &&
+        (hasModulePermission('productos', 'crear') || hasModulePermission('compras', 'crear')) &&
+        isValidProduct(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) &&
+        isValidProduct(incoming()) &&
+        incoming().internalCode == existing().internalCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            hasModulePermission('productos', 'editar') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'updatedAt'])
+          ) ||
+          (
+            hasModulePermission('compras', 'crear') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['purchasePrice', 'averageCost', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /branch_product_configs/{configId} {
+      allow get: if isValidId(configId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(configId) &&
+        (hasModulePermission('productos', 'crear') || hasModulePermission('productos', 'editar')) &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidBranchProductConfig(incoming()) &&
+        exists(/databases/$(database)/documents/branches/$(incoming().branchId)) &&
+        exists(/databases/$(database)/documents/products/$(incoming().productId));
+      allow update: if isValidId(configId) &&
+        hasModulePermission('productos', 'editar') &&
+        hasBranchAccess(existing().branchCode) &&
+        isValidBranchProductConfig(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().productId == existing().productId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['productCode', 'productName', 'isEnabled', 'salePrice', 'wholesalePrice', 'minStock', 'updatedByUid', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /price_history/{historyId} {
+      allow get: if isValidId(historyId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && (existing().branchCode == 'GLOBAL' || hasBranchAccess(existing().branchCode)));
+      allow create: if isValidId(historyId) &&
+        (hasModulePermission('productos', 'crear') || hasModulePermission('productos', 'editar') || hasModulePermission('compras', 'crear')) &&
+        isValidPriceHistory(incoming());
+      allow update, delete: if false;
+    }
+
+    match /inventory_balances/{balanceId} {
+      allow get: if isValidId(balanceId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(balanceId) &&
+        (hasModulePermission('inventario', 'crear') || hasModulePermission('compras', 'crear') || hasModulePermission('productos', 'crear')) &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidInventoryBalance(incoming()) &&
+        exists(/databases/$(database)/documents/warehouses/$(incoming().warehouseId)) &&
+        exists(/databases/$(database)/documents/products/$(incoming().productId));
+      allow update: if isValidId(balanceId) &&
+        (hasModulePermission('inventario', 'crear') || hasModulePermission('inventario', 'editar') || hasModulePermission('compras', 'crear') || hasModulePermission('pos_ventas', 'crear') || hasModulePermission('pos_ventas', 'anular') || hasModulePermission('facturacion_sunat', 'anular')) &&
+        hasBranchAccess(existing().branchCode) &&
+        isValidInventoryBalance(incoming()) &&
+        incoming().branchId == existing().branchId &&
+        incoming().warehouseId == existing().warehouseId &&
+        incoming().productId == existing().productId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['productCode', 'productName', 'barcode', 'quantity', 'minStock', 'averageCost', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /inventory_movements/{movementId} {
+      allow get: if isValidId(movementId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(movementId) &&
+        (hasModulePermission('inventario', 'crear') || hasModulePermission('inventario', 'editar') || hasModulePermission('compras', 'crear') || hasModulePermission('productos', 'crear') || hasModulePermission('pos_ventas', 'crear') || hasModulePermission('pos_ventas', 'anular') || hasModulePermission('facturacion_sunat', 'anular')) &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidInventoryMovement(incoming());
+      allow update, delete: if false;
+    }
+
+    match /stock_transfers/{transferId} {
+      allow get: if isValidId(transferId) && isActiveUser() && (hasBranchAccess(existing().fromBranchCode) || hasBranchAccess(existing().toBranchCode));
+      allow list: if isAdmin() || (isActiveUser() && (hasBranchAccess(existing().fromBranchCode) || hasBranchAccess(existing().toBranchCode)));
+      allow create: if isValidId(transferId) &&
+        hasModulePermission('inventario', 'crear') &&
+        hasBranchAccess(incoming().fromBranchCode) &&
+        isValidStockTransfer(incoming()) &&
+        incoming().status == 'solicitada' &&
+        incoming().requestedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(transferId) &&
+        isActiveUser() &&
+        isValidStockTransfer(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().fromBranchId == existing().fromBranchId &&
+        incoming().toBranchId == existing().toBranchId &&
+        incoming().fromWarehouseId == existing().fromWarehouseId &&
+        incoming().toWarehouseId == existing().toWarehouseId &&
+        incoming().requestedByUid == existing().requestedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status in ['solicitada', 'autorizada', 'en_preparacion', 'despachada'] &&
+        (
+          isAdmin() ||
+          (
+            existing().status == 'solicitada' &&
+            incoming().status in ['autorizada', 'rechazada'] &&
+            hasModulePermission('inventario', 'autorizar') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'authorizedByName', 'notes', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'autorizada' &&
+            incoming().status == 'en_preparacion' &&
+            hasModulePermission('inventario', 'crear') &&
+            hasBranchAccess(existing().fromBranchCode) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preparedByName', 'updatedAt'])
+          ) ||
+          (
+            existing().status in ['autorizada', 'en_preparacion'] &&
+            incoming().status == 'despachada' &&
+            hasModulePermission('inventario', 'crear') &&
+            hasBranchAccess(existing().fromBranchCode) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dispatchedByName', 'updatedAt'])
+          ) ||
+          (
+            existing().status == 'despachada' &&
+            incoming().status == 'recibida' &&
+            hasModulePermission('inventario', 'crear') &&
+            hasBranchAccess(existing().toBranchCode) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'receivedByName', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && existing().isActive == true);
+      allow create: if isValidId(customerId) &&
+        (hasModulePermission('pos_ventas', 'crear') || hasModulePermission('facturacion_sunat', 'crear')) &&
+        isValidCustomer(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(customerId) &&
+        (hasModulePermission('pos_ventas', 'crear') || hasModulePermission('pos_ventas', 'editar')) &&
+        isValidCustomer(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['documentType', 'documentNumber', 'fullName', 'customerType', 'address', 'phone', 'email', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /cash_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(sessionId) &&
+        hasModulePermission('pos_ventas', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        hasRegisterAccess(incoming().registerCode) &&
+        isValidCashSession(incoming()) &&
+        incoming().status == 'open' &&
+        incoming().openedByUid == request.auth.uid &&
+        incoming().openedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/cash_registers/$(incoming().registerId)) &&
+        get(/databases/$(database)/documents/cash_registers/$(incoming().registerId)).data.status == 'closed' &&
+        get(/databases/$(database)/documents/cash_registers/$(incoming().registerId)).data.isActive == true;
+      allow update: if isValidId(sessionId) &&
+        isActiveUser() &&
+        hasBranchAccess(existing().branchCode) &&
+        hasRegisterAccess(existing().registerCode) &&
+        isValidCashSession(incoming()) &&
+        existing().status == 'open' &&
+        incoming().branchId == existing().branchId &&
+        incoming().registerId == existing().registerId &&
+        incoming().openedByUid == existing().openedByUid &&
+        incoming().openedAt == existing().openedAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().status == 'open' &&
+            hasModulePermission('pos_ventas', 'crear') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['expectedCash', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'updatedAt'])
+          ) ||
+          (
+            incoming().status == 'closed' &&
+            (isAdmin() || hasModulePermission('pos_ventas', 'crear') || hasModulePermission('pos_ventas', 'autorizar')) &&
+            incoming().closedByUid == request.auth.uid &&
+            incoming().closedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expectedCash', 'declaredCash', 'differenceAmount', 'closingNotes', 'closedByUid', 'closedByName', 'closedAt', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /cash_movements/{movementId} {
+      allow get: if isValidId(movementId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(movementId) &&
+        hasModulePermission('pos_ventas', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        hasRegisterAccess(incoming().registerCode) &&
+        isValidCashMovement(incoming()) &&
+        exists(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)) &&
+        get(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)).data.status == 'open';
+      allow update, delete: if false;
+    }
+
+    match /sales/{saleId} {
+      allow get: if isValidId(saleId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(saleId) &&
+        hasModulePermission('pos_ventas', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        hasRegisterAccess(incoming().registerCode) &&
+        isValidSale(incoming()) &&
+        incoming().status == 'completed' &&
+        incoming().cashierUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)) &&
+        get(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)).data.status == 'open';
+      allow update: if isValidId(saleId) &&
+        (isAdmin() || (hasModulePermission('pos_ventas', 'anular') && hasBranchAccess(existing().branchCode))) &&
+        isValidSale(incoming()) &&
+        existing().status == 'completed' &&
+        incoming().status == 'voided' &&
+        incoming().voidedByUid == request.auth.uid &&
+        incoming().idempotencyKey == existing().idempotencyKey &&
+        incoming().branchId == existing().branchId &&
+        incoming().registerId == existing().registerId &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'voidReason', 'voidedByUid', 'voidedByName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /held_orders/{orderId} {
+      allow get: if isValidId(orderId) && isActiveUser() && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(orderId) &&
+        hasModulePermission('pos_ventas', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidHeldOrder(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().sellerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) &&
+        hasModulePermission('pos_ventas', 'crear') &&
+        hasBranchAccess(existing().branchCode) &&
+        isValidHeldOrder(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().status in ['claimed', 'cancelled'] &&
+        incoming().branchId == existing().branchId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /product_packs/{packId} {
+      allow get: if isValidId(packId) && isActiveUser();
+      allow list: if isAdmin() || (isActiveUser() && (existing().isGlobal == true || hasBranchAccess(existing().exclusiveBranchCode)));
+      allow create: if isValidId(packId) &&
+        hasModulePermission('productos', 'crear') &&
+        isValidProductPack(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(packId) &&
+        hasModulePermission('productos', 'editar') &&
+        isValidProductPack(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'items', 'packPrice', 'wholesalePackPrice', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isActiveUser() && (hasModulePermission('compras', 'ver') || hasModulePermission('inventario', 'ver'));
+      allow list: if isAdmin() || (isActiveUser() && (hasModulePermission('compras', 'ver') || hasModulePermission('inventario', 'ver')));
+      allow create: if isValidId(supplierId) &&
+        hasModulePermission('compras', 'crear') &&
+        isValidSupplier(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId) &&
+        hasModulePermission('compras', 'editar') &&
+        isValidSupplier(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['documentType', 'documentNumber', 'businessName', 'contactName', 'phone', 'email', 'address', 'paymentTerms', 'notes', 'isActive', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /purchase_orders/{orderId} {
+      allow get: if isValidId(orderId) && isActiveUser() && hasModulePermission('compras', 'ver') && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasModulePermission('compras', 'ver') && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(orderId) &&
+        hasModulePermission('compras', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidPurchaseOrder(incoming()) &&
+        incoming().status == 'pendiente' &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) &&
+        (hasModulePermission('compras', 'editar') || hasModulePermission('compras', 'autorizar') || hasModulePermission('compras', 'crear')) &&
+        hasBranchAccess(existing().branchCode) &&
+        isValidPurchaseOrder(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().branchId == existing().branchId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && isActiveUser() && hasModulePermission('compras', 'ver') && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && hasModulePermission('compras', 'ver') && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(purchaseId) &&
+        hasModulePermission('compras', 'crear') &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidPurchaseRecord(incoming()) &&
+        incoming().status == 'confirmada';
+      allow update, delete: if false;
+    }
+
+    match /supplier_returns/{returnId} {
+      allow get: if isValidId(returnId) && isActiveUser() && (hasModulePermission('compras', 'ver') || hasModulePermission('inventario', 'ver')) && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && (hasModulePermission('compras', 'ver') || hasModulePermission('inventario', 'ver')) && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(returnId) &&
+        (hasModulePermission('compras', 'crear') || hasModulePermission('inventario', 'crear')) &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidSupplierReturn(incoming());
+      allow update, delete: if false;
+    }
+
+    match /sunat_documents/{docId} {
+      allow get: if isValidId(docId) && isActiveUser() && (hasModulePermission('facturacion_sunat', 'ver') || hasModulePermission('pos_ventas', 'ver')) && hasBranchAccess(existing().branchCode);
+      allow list: if isAdmin() || (isActiveUser() && (hasModulePermission('facturacion_sunat', 'ver') || hasModulePermission('pos_ventas', 'ver')) && hasBranchAccess(existing().branchCode));
+      allow create: if isValidId(docId) &&
+        (hasModulePermission('facturacion_sunat', 'crear') || hasModulePermission('facturacion_sunat', 'anular') || hasModulePermission('pos_ventas', 'crear')) &&
+        hasBranchAccess(incoming().branchCode) &&
+        isValidSunatDocument(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) &&
+        (hasModulePermission('facturacion_sunat', 'crear') || hasModulePermission('facturacion_sunat', 'editar') || hasModulePermission('facturacion_sunat', 'anular')) &&
+        hasBranchAccess(existing().branchCode) &&
+        isValidSunatDocument(incoming()) &&
+        incoming().saleId == existing().saleId &&
+        incoming().branchId == existing().branchId &&
+        incoming().fullNumber == existing().fullNumber &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /company_settings/{docId} {
+      allow get: if docId in ['main', 'ui_preferences'] && isActiveUser();
+      allow list: if false;
+      allow create, update: if isActiveUser() &&
+        (isAdmin() || hasModulePermission('panel_admin', 'editar')) &&
+        (
+          (docId == 'main' && isValidCompanySettings(incoming())) ||
+          (docId == 'ui_preferences' && isValidUiPreferences(incoming()))
+        );
+      allow delete: if false;
+    }
+  }
+}

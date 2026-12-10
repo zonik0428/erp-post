@@ -1,0 +1,6 @@
+{
+  "name": "ERP Importaciones Verónica Valladares",
+  "description": "Sistema ERP empresarial multi-sede para gestión comercial, usuarios, roles, auditoría, inventario y facturación electrónica.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

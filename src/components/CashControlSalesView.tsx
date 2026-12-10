@@ -1,0 +1,2669 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Ban,
+  ChevronDown,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Lock,
+  Monitor,
+  Pencil,
+  Printer,
+  ReceiptText,
+  Search,
+  ShieldCheck,
+  Unlock,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useUiSettings } from '../context/UiSettingsContext.tsx';
+import {
+  buildCashSessionReportData,
+  exportCashSessionExcel,
+  type CashReportFormat,
+} from '../lib/cashSessionReports.ts';
+import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { CashSessionReportModal } from './CashSessionReportModal.tsx';
+import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
+import {
+  closeCashSession,
+  fetchCustomersPage,
+  fetchSalesPage,
+  getCollectionCountScoped,
+  openCashSession,
+  recordCashDrawerMovement,
+  saveCustomer,
+  voidPosSale,
+} from '../services/erpStage4Service.ts';
+import {
+  emitSunatDocumentForSale,
+  issueSunatCreditNote,
+  resendSunatDocument,
+} from '../services/erpStage5Service.ts';
+import {
+  PAYMENT_METHOD_OPTIONS,
+  type Branch,
+  type CashMovement,
+  type CashMovementType,
+  type CashRegister,
+  type CashSession,
+  type Customer,
+  type CustomerDocType,
+  type CustomerType,
+  type DocumentSeries,
+  type SaleRecord,
+  type SunatDocumentRecord,
+} from '../types/erp.ts';
+
+interface CashControlSalesViewProps {
+  branches: Branch[];
+  registers: CashRegister[];
+  seriesList?: DocumentSeries[];
+  cashSessions: CashSession[];
+  cashMovements: CashMovement[];
+  sales: SaleRecord[];
+  sunatDocuments?: SunatDocumentRecord[];
+  customers: Customer[];
+  onOpenPos: () => void;
+}
+
+type SubTab = 'turnos' | 'ventas' | 'sunat' | 'movimientos' | 'clientes';
+
+export function CashControlSalesView({
+  branches,
+  registers,
+  seriesList = [],
+  cashSessions,
+  cashMovements,
+  sales,
+  sunatDocuments = [],
+  customers,
+  onOpenPos,
+}: CashControlSalesViewProps) {
+  const { profile, can } = useAuth();
+  const { companySettings } = useUiSettings();
+  const isAdmin = Boolean(profile?.isSuperAdmin);
+  const canCreatePos = isAdmin || can('pos_ventas', 'crear');
+  const canEditPos = isAdmin || can('pos_ventas', 'editar');
+  const canVoidSale = isAdmin || can('pos_ventas', 'anular');
+  const canSunatCreate = isAdmin || can('facturacion_sunat', 'crear');
+  const canSunatVoid = isAdmin || can('facturacion_sunat', 'anular');
+  const canExport = isAdmin || can('pos_ventas', 'exportar') || can('reportes', 'exportar');
+  const canViewAllCash =
+    isAdmin ||
+    can('pos_ventas', 'autorizar') ||
+    can('pos_ventas', 'reportes') ||
+    can('reportes', 'ver');
+
+  const [subTab, setSubTab] = useState<SubTab>('turnos');
+  const [ephemeralPseToken, setEphemeralPseToken] = useState('');
+  const [inspectJsonDoc, setInspectJsonDoc] = useState<SunatDocumentRecord | null>(null);
+  const [ncSaleTarget, setNcSaleTarget] = useState<SaleRecord | null>(null);
+  const [ncSeriesId, setNcSeriesId] = useState('');
+  const [ncReason, setNcReason] = useState('');
+  const [ncRestock, setNcRestock] = useState(true);
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // Filtros de turnos
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionBranchFilter, setSessionBranchFilter] = useState<string>('ALL');
+  const [sessionCashierFilter, setSessionCashierFilter] = useState<string>('ALL');
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
+
+  // Reportes por turno (Ticket 80mm / 58mm, A4, Efectivo, Productos, Excel)
+  const [reportMenuAnchor, setReportMenuAnchor] = useState<{
+    session: CashSession;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+  const [reportModal, setReportModal] = useState<{
+    session: CashSession;
+    format: CashReportFormat;
+  } | null>(null);
+
+  // Filtros de ventas
+  const [saleSearch, setSaleSearch] = useState('');
+  const [saleBranchFilter, setSaleBranchFilter] = useState<string>('ALL');
+  const [saleRegisterFilter, setSaleRegisterFilter] = useState<string>('ALL');
+  const [saleStatusFilter, setSaleStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
+
+  // Filtros de movimientos
+  const [movSearch, setMovSearch] = useState('');
+  const [movBranchFilter, setMovBranchFilter] = useState<string>('ALL');
+
+  // Filtros de clientes
+  const [customerSearch, setCustomerSearch] = useState('');
+
+  // Modal: Abrir turno de caja
+  const [openModal, setOpenModal] = useState(false);
+  const [openBranchId, setOpenBranchId] = useState('');
+  const [openRegisterId, setOpenRegisterId] = useState('');
+  const [openingAmountStr, setOpeningAmountStr] = useState('200.00');
+
+  // Modal: Movimiento de efectivo
+  const [movModalSession, setMovModalSession] = useState<CashSession | null>(null);
+  const [movType, setMovType] = useState<CashMovementType>('withdrawal');
+  const [movAmountStr, setMovAmountStr] = useState('');
+  const [movReason, setMovReason] = useState('');
+
+  // Modal: Cerrar turno / Arqueo
+  const [closeModalSession, setCloseModalSession] = useState<CashSession | null>(null);
+  const [declaredCashStr, setDeclaredCashStr] = useState('');
+  const [closingNotes, setClosingNotes] = useState('');
+
+  // Modal: Detalle de turno
+  const [inspectSession, setInspectSession] = useState<CashSession | null>(null);
+
+  // Modal: Ver comprobante / Anular venta
+  const [previewSale, setPreviewSale] = useState<SaleRecord | null>(null);
+  const [voidModalSale, setVoidModalSale] = useState<SaleRecord | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+
+  // Modal: Cliente
+  const [customerModalOpen, setCustomerModalOpen] = useState(false);
+  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
+  const [custDocType, setCustDocType] = useState<CustomerDocType>('dni');
+  const [custDocNumber, setCustDocNumber] = useState('');
+  const [custName, setCustName] = useState('');
+  const [custType, setCustType] = useState<CustomerType>('minorista');
+  const [custAddress, setCustAddress] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [custEmail, setCustEmail] = useState('');
+  const [lookingUpCust, setLookingUpCust] = useState(false);
+  const [custLookupMsg, setCustLookupMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Paginación por cursor y conteo servidor (Paso 3)
+  const [serverSalesCount, setServerSalesCount] = useState<number | null>(null);
+  const [serverCustomersCount, setServerCustomersCount] = useState<number | null>(null);
+  const [extraSales, setExtraSales] = useState<SaleRecord[]>([]);
+  const [salesCursor, setSalesCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreSales, setHasMoreSales] = useState(true);
+  const [loadingMoreSales, setLoadingMoreSales] = useState(false);
+
+  const [extraCustomers, setExtraCustomers] = useState<Customer[]>([]);
+  const [custCursor, setCustCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreCust, setHasMoreCust] = useState(true);
+  const [loadingMoreCust, setLoadingMoreCust] = useState(false);
+
+  useEffect(() => {
+    if (!profile) return;
+    let active = true;
+    void Promise.all([
+      getCollectionCountScoped({
+        collectionName: 'sales',
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+      }),
+      getCollectionCountScoped({
+        collectionName: 'customers',
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+      }),
+    ])
+      .then(([sCount, cCount]) => {
+        if (active) {
+          setServerSalesCount(sCount);
+          setServerCustomersCount(cCount);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [profile?.uid, isAdmin, profile?.branchScope, sales.length, customers.length]);
+
+  const handleLoadMoreSales = async () => {
+    if (!profile || loadingMoreSales) return;
+    setLoadingMoreSales(true);
+    try {
+      const page = await fetchSalesPage({
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+        pageSize: 100,
+        cursor: salesCursor,
+      });
+      setExtraSales((prev) => {
+        const map = new Map(prev.map((s) => [s.id, s]));
+        page.items.forEach((s) => map.set(s.id, s));
+        return Array.from(map.values());
+      });
+      setSalesCursor(page.nextCursor);
+      setHasMoreSales(page.hasMore);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setLoadingMoreSales(false);
+    }
+  };
+
+  const handleLoadMoreCustomers = async () => {
+    if (!profile || loadingMoreCust) return;
+    setLoadingMoreCust(true);
+    try {
+      const page = await fetchCustomersPage({
+        isAdminUser: isAdmin,
+        pageSize: 100,
+        cursor: custCursor,
+      });
+      setExtraCustomers((prev) => {
+        const map = new Map(prev.map((c) => [c.id, c]));
+        page.items.forEach((c) => map.set(c.id, c));
+        return Array.from(map.values());
+      });
+      setCustCursor(page.nextCursor);
+      setHasMoreCust(page.hasMore);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setLoadingMoreCust(false);
+    }
+  };
+
+  const allSales = useMemo(() => {
+    const map = new Map<string, SaleRecord>();
+    sales.forEach((s) => map.set(s.id, s));
+    extraSales.forEach((s) => {
+      if (!map.has(s.id)) map.set(s.id, s);
+    });
+    return Array.from(map.values());
+  }, [sales, extraSales]);
+
+  const allCustomers = useMemo(() => {
+    const map = new Map<string, Customer>();
+    customers.forEach((c) => map.set(c.id, c));
+    extraCustomers.forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, c);
+    });
+    return Array.from(map.values());
+  }, [customers, extraCustomers]);
+
+  const authorizedBranches = useMemo(() => {
+    const scope = profile?.branchScope ?? [];
+    const hasAll = isAdmin || scope.includes('ALL');
+    return branches.filter((b) => b.isActive && (hasAll || scope.includes(b.code)));
+  }, [branches, isAdmin, profile?.branchScope]);
+
+  const authorizedRegisters = useMemo(() => {
+    const regScope = profile?.registerScope ?? [];
+    const hasAllReg = isAdmin || regScope.includes('ALL');
+    const branchCodes = new Set(authorizedBranches.map((b) => b.code));
+    return registers.filter(
+      (r) =>
+        r.isActive &&
+        branchCodes.has(r.branchCode) &&
+        (hasAllReg || regScope.includes(r.code))
+    );
+  }, [registers, authorizedBranches, isAdmin, profile?.registerScope]);
+
+  const closedRegistersForOpen = useMemo(() => {
+    return authorizedRegisters.filter(
+      (r) => r.status === 'closed' && (!openBranchId || r.branchId === openBranchId)
+    );
+  }, [authorizedRegisters, openBranchId]);
+
+  // Visibilidad por rol: Admin/Supervisor ve todas las cajas; Cajero solo ve las suyas
+  const scopedCashSessions = useMemo(() => {
+    if (canViewAllCash) return cashSessions;
+    const uid = profile?.uid;
+    if (!uid) return [];
+    return cashSessions.filter((s) => s.openedByUid === uid || s.closedByUid === uid);
+  }, [cashSessions, canViewAllCash, profile?.uid]);
+
+  const mySessionIds = useMemo(
+    () => new Set(scopedCashSessions.map((s) => s.id)),
+    [scopedCashSessions]
+  );
+
+  const distinctSessionCashiers = useMemo(() => {
+    const map = new Map<string, string>();
+    scopedCashSessions.forEach((s) => {
+      if (s.openedByUid && !map.has(s.openedByUid)) {
+        map.set(s.openedByUid, s.openedByName);
+      }
+    });
+    return Array.from(map.entries())
+      .map(([uid, name]) => ({ uid, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }, [scopedCashSessions]);
+
+  // Turnos filtrados
+  const filteredSessions = useMemo(() => {
+    const q = sessionSearch.trim().toLowerCase();
+    return scopedCashSessions.filter((s) => {
+      if (sessionBranchFilter !== 'ALL' && s.branchCode !== sessionBranchFilter) return false;
+      if (canViewAllCash && sessionCashierFilter !== 'ALL' && s.openedByUid !== sessionCashierFilter) {
+        return false;
+      }
+      if (sessionStatusFilter !== 'all' && s.status !== sessionStatusFilter) return false;
+      if (!q) return true;
+      return (
+        s.openedByName.toLowerCase().includes(q) ||
+        s.registerCode.toLowerCase().includes(q) ||
+        s.registerName.toLowerCase().includes(q) ||
+        s.branchCode.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    scopedCashSessions,
+    sessionBranchFilter,
+    canViewAllCash,
+    sessionCashierFilter,
+    sessionStatusFilter,
+    sessionSearch,
+  ]);
+
+  const sessionStats = useMemo(() => {
+    let openCount = 0;
+    let totalSales = 0;
+    let netDiff = 0;
+    for (const s of filteredSessions) {
+      if (s.status === 'open') openCount += 1;
+      totalSales += s.salesTotal;
+      if (s.status === 'closed') netDiff += s.differenceAmount;
+    }
+    return { openCount, totalSales, netDiff };
+  }, [filteredSessions]);
+
+  const scopedSales = useMemo(() => {
+    if (canViewAllCash) return allSales;
+    const uid = profile?.uid;
+    if (!uid) return [];
+    return allSales.filter((s) => mySessionIds.has(s.sessionId) || s.cashierUid === uid);
+  }, [allSales, canViewAllCash, mySessionIds, profile?.uid]);
+
+  // Ventas filtradas
+  const filteredSales = useMemo(() => {
+    const q = saleSearch.trim().toLowerCase();
+    return scopedSales.filter((s) => {
+      if (saleBranchFilter !== 'ALL' && s.branchCode !== saleBranchFilter) return false;
+      if (saleRegisterFilter !== 'ALL' && s.registerCode !== saleRegisterFilter) return false;
+      if (saleStatusFilter !== 'all' && s.status !== saleStatusFilter) return false;
+      if (!q) return true;
+      return (
+        s.fullNumber.toLowerCase().includes(q) ||
+        s.customerName.toLowerCase().includes(q) ||
+        s.customerDocNumber.toLowerCase().includes(q) ||
+        s.cashierName.toLowerCase().includes(q) ||
+        s.sellerName.toLowerCase().includes(q)
+      );
+    });
+  }, [scopedSales, saleSearch, saleBranchFilter, saleRegisterFilter, saleStatusFilter]);
+
+  const salesMetrics = useMemo(() => {
+    let completedTotal = 0;
+    let completedCount = 0;
+    let grossMargin = 0;
+    let voidedCount = 0;
+    for (const s of filteredSales) {
+      if (s.status === 'completed') {
+        completedTotal += s.total;
+        completedCount += 1;
+        const cost = s.items.reduce((acc, item) => acc + item.quantity * item.unitCostSnapshot, 0);
+        grossMargin += s.total - cost;
+      } else {
+        voidedCount += 1;
+      }
+    }
+    return { completedTotal, completedCount, grossMargin, voidedCount };
+  }, [filteredSales]);
+
+  const scopedMovements = useMemo(() => {
+    if (canViewAllCash) return cashMovements;
+    const uid = profile?.uid;
+    if (!uid) return [];
+    return cashMovements.filter((m) => mySessionIds.has(m.sessionId) || m.actorUid === uid);
+  }, [cashMovements, canViewAllCash, mySessionIds, profile?.uid]);
+
+  // Movimientos de efectivo filtrados
+  const filteredMovements = useMemo(() => {
+    const q = movSearch.trim().toLowerCase();
+    return scopedMovements.filter((m) => {
+      if (movBranchFilter !== 'ALL' && m.branchCode !== movBranchFilter) return false;
+      if (!q) return true;
+      return (
+        m.registerCode.toLowerCase().includes(q) ||
+        m.reason.toLowerCase().includes(q) ||
+        m.actorName.toLowerCase().includes(q)
+      );
+    });
+  }, [scopedMovements, movSearch, movBranchFilter]);
+
+  // Clientes filtrados
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    return allCustomers.filter((c) => {
+      if (!q) return true;
+      return (
+        c.documentNumber.toLowerCase().includes(q) ||
+        c.fullName.toLowerCase().includes(q) ||
+        c.phone.toLowerCase().includes(q)
+      );
+    });
+  }, [allCustomers, customerSearch]);
+
+  const openNewShiftModal = () => {
+    const firstBranch = authorizedBranches[0];
+    const firstClosedReg = authorizedRegisters.find(
+      (r) => r.status === 'closed' && (!firstBranch || r.branchId === firstBranch.id)
+    );
+    setOpenBranchId(firstBranch?.id ?? '');
+    setOpenRegisterId(firstClosedReg?.id ?? '');
+    setOpeningAmountStr('200.00');
+    setFeedback(null);
+    setOpenModal(true);
+  };
+
+  const handleOpenShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const branch = authorizedBranches.find((b) => b.id === openBranchId);
+    const register = authorizedRegisters.find((r) => r.id === openRegisterId);
+    if (!branch || !register) {
+      setFeedback({ type: 'err', text: 'Selecciona una sede y una caja cerrada disponible.' });
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await openCashSession({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        branch,
+        register,
+        openingAmount: Number(openingAmountStr) || 0,
+      });
+      setOpenModal(false);
+      setFeedback({ type: 'ok', text: `Turno abierto correctamente en ${register.code} (${branch.code}).` });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCashMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !movModalSession) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await recordCashDrawerMovement({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        session: movModalSession,
+        type: movType,
+        amount: Number(movAmountStr),
+        reason: movReason,
+      });
+      setMovModalSession(null);
+      setMovAmountStr('');
+      setMovReason('');
+      setFeedback({ type: 'ok', text: 'Movimiento de efectivo registrado en la sesión de caja.' });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloseShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !closeModalSession) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await closeCashSession({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        session: closeModalSession,
+        declaredCash: Number(declaredCashStr) || 0,
+        closingNotes,
+      });
+      setCloseModalSession(null);
+      setDeclaredCashStr('');
+      setClosingNotes('');
+      setFeedback({
+        type: 'ok',
+        text: `Caja ${closeModalSession.registerCode} cerrada. Diferencia: S/ ${res.differenceAmount.toFixed(2)}.`,
+      });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVoidSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !voidModalSale) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await voidPosSale({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        sale: voidModalSale,
+        voidReason,
+      });
+      setVoidModalSale(null);
+      setVoidReason('');
+      setFeedback({
+        type: 'ok',
+        text: `Venta ${voidModalSale.fullNumber} anulada y stock repuesto en almacén ${voidModalSale.warehouseCode}.`,
+      });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openCustomerModal = (existing: Customer | null) => {
+    setEditingCustomer(existing);
+    setCustDocType(existing?.documentType ?? 'dni');
+    setCustDocNumber(existing?.documentNumber ?? '');
+    setCustName(existing?.fullName ?? '');
+    setCustType(existing?.customerType ?? 'minorista');
+    setCustAddress(existing?.address ?? '');
+    setCustPhone(existing?.phone ?? '');
+    setCustEmail(existing?.email ?? '');
+    setLookingUpCust(false);
+    setCustLookupMsg(null);
+    setCustomerModalOpen(true);
+  };
+
+  const handleLookupCustomer = async () => {
+    setCustLookupMsg(null);
+    setLookingUpCust(true);
+    try {
+      const res = await lookupPeruvianDocument({
+        docType: custDocType,
+        docNumber: custDocNumber,
+        existingCustomers: allCustomers,
+      });
+      setCustName(res.fullName);
+      if (res.address) setCustAddress(res.address);
+      if (res.phone) setCustPhone(res.phone);
+      if (res.email) setCustEmail(res.email);
+      const statusExtra = [res.status, res.condition].filter(Boolean).join(' · ');
+      setCustLookupMsg({
+        type: 'ok',
+        text: `Datos obtenidos desde ${res.source}${statusExtra ? ` (${statusExtra})` : ''}.`,
+      });
+    } catch (error) {
+      setCustLookupMsg({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setLookingUpCust(false);
+    }
+  };
+
+  const handleSaveCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await saveCustomer({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        existing: editingCustomer,
+        documentType: custDocType,
+        documentNumber: custDocNumber,
+        fullName: custName,
+        customerType: custType,
+        address: custAddress,
+        phone: custPhone,
+        email: custEmail,
+      });
+      setCustomerModalOpen(false);
+      setFeedback({ type: 'ok', text: 'Cliente guardado correctamente.' });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportSalesExcel = async () => {
+    if (filteredSales.length === 0) return;
+    const header: SheetData[number] = [
+      { value: 'Comprobante', fontWeight: 'bold' },
+      { value: 'Tipo', fontWeight: 'bold' },
+      { value: 'Fecha/Hora', fontWeight: 'bold' },
+      { value: 'Sede', fontWeight: 'bold' },
+      { value: 'Caja', fontWeight: 'bold' },
+      { value: 'Cliente Doc', fontWeight: 'bold' },
+      { value: 'Cliente Nombre', fontWeight: 'bold' },
+      { value: 'Cajero', fontWeight: 'bold' },
+      { value: 'Medios de Pago', fontWeight: 'bold' },
+      { value: 'Subtotal (S/)', fontWeight: 'bold' },
+      { value: 'Descuento (S/)', fontWeight: 'bold' },
+      { value: 'IGV (S/)', fontWeight: 'bold' },
+      { value: 'Total (S/)', fontWeight: 'bold' },
+      { value: 'Estado', fontWeight: 'bold' },
+    ];
+
+    const rows: SheetData = [
+      header,
+      ...filteredSales.map((s) => [
+        s.fullNumber,
+        s.documentType.toUpperCase(),
+        formatLimaDateTime(s.createdAt),
+        s.branchCode,
+        s.registerCode,
+        s.customerDocNumber,
+        s.customerName,
+        s.cashierName,
+        s.payments
+          .map((p) => `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}: ${p.amount.toFixed(2)}`)
+          .join(' | '),
+        s.subtotal,
+        s.discountTotal,
+        s.taxTotal,
+        s.total,
+        s.status === 'completed' ? 'Completada' : 'Anulada',
+      ]),
+    ];
+
+    await writeXlsxFile(rows, { sheet: 'Ventas_POS' }).toFile(
+      `ventas_pos_${new Date().toISOString().slice(0, 10)}.xlsx`
+    );
+  };
+
+  const activeReportData = useMemo(() => {
+    if (!reportModal) return null;
+    const branchObj = branches.find((b) => b.id === reportModal.session.branchId) ?? null;
+    return buildCashSessionReportData({
+      session: reportModal.session,
+      sales: allSales,
+      movements: cashMovements,
+      sunatDocuments,
+      branch: branchObj,
+      company: companySettings,
+    });
+  }, [reportModal, branches, allSales, cashMovements, sunatDocuments, companySettings]);
+
+  const handleOpenSessionReport = (session: CashSession, format: CashReportFormat) => {
+    setReportMenuAnchor(null);
+    setReportModal({ session, format });
+  };
+
+  const handleExportSessionExcel = async (session: CashSession) => {
+    setReportMenuAnchor(null);
+    const branchObj = branches.find((b) => b.id === session.branchId) ?? null;
+    const reportData = buildCashSessionReportData({
+      session,
+      sales: allSales,
+      movements: cashMovements,
+      sunatDocuments,
+      branch: branchObj,
+      company: companySettings,
+    });
+    try {
+      await exportCashSessionExcel(reportData);
+      setFeedback({
+        type: 'ok',
+        text: `Excel de caja ${session.registerCode} descargado (Resumen, Ventas, Productos y Movimientos).`,
+      });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    }
+  };
+
+  const liveCloseDiff = closeModalSession
+    ? (Number(declaredCashStr) || 0) - closeModalSession.expectedCash
+    : 0;
+
+  return (
+    <div className="space-y-6">
+      <div className={reportModal || previewSale ? 'space-y-6 print:hidden' : 'space-y-6'}>
+      {/* Encabezado */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
+        <div>
+          <p className="text-xs font-medium text-slate-500">Operaciones de Caja, Arqueos y Ventas</p>
+          <h1 className="mt-1 text-2xl font-semibold text-slate-900">
+            Control de Cajas, Ventas POS y Clientes
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canCreatePos && (
+            <button
+              type="button"
+              onClick={openNewShiftModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Unlock className="w-4 h-4" />
+              Abrir turno
+            </button>
+          )}
+          {canCreatePos && (
+            <button
+              type="button"
+              onClick={onOpenPos}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Monitor className="w-4 h-4" />
+              Ir al Terminal POS
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`p-3.5 rounded-lg border text-sm flex items-center justify-between gap-3 ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs font-medium underline cursor-pointer shrink-0"
+          >
+            Ocultar
+          </button>
+        </div>
+      )}
+
+      {/* Sub-navegación */}
+      <div className="flex flex-wrap gap-1 border-b border-slate-200">
+        {(
+          [
+            { id: 'turnos', label: `Turnos y Arqueos (${scopedCashSessions.length})` },
+            {
+              id: 'ventas',
+              label: `Historial de Ventas (${canViewAllCash ? (serverSalesCount ?? allSales.length) : scopedSales.length})`,
+            },
+            { id: 'sunat', label: `Facturación SUNAT (${sunatDocuments.length})` },
+            { id: 'movimientos', label: `Movimientos de Efectivo (${scopedMovements.length})` },
+            { id: 'clientes', label: `Clientes (${serverCustomersCount ?? allCustomers.length})` },
+          ] as { id: SubTab; label: string }[]
+        ).map((tab) => {
+          const active = subTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'border-slate-900 text-slate-900'
+                  : 'border-transparent text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* TAB 1: TURNOS Y ARQUEOS DE CAJA */}
+      {subTab === 'turnos' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Turnos abiertos ahora</p>
+              <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
+                {sessionStats.openCount}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Ventas en turnos listados</p>
+              <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
+                {formatPEN(sessionStats.totalSales)}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Diferencia acumulada (cierres)</p>
+              <p
+                className={`mt-1.5 text-2xl font-semibold tabular-nums font-mono ${
+                  sessionStats.netDiff < -0.009
+                    ? 'text-red-700'
+                    : sessionStats.netDiff > 0.009
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                }`}
+              >
+                {sessionStats.netDiff > 0 ? `+${formatPEN(sessionStats.netDiff)}` : formatPEN(sessionStats.netDiff)}
+              </p>
+            </div>
+          </div>
+
+          {!canViewAllCash ? (
+            <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                <strong>Vista personal de cajero:</strong> por privacidad y control, solo ves tus propias cajas y turnos abiertos o cerrados.
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-700">
+              <ShieldCheck className="w-4 h-4 text-slate-700 shrink-0" />
+              <span>
+                <strong>Supervisión global:</strong> estás viendo todas las cajas de tus sedes autorizadas con acceso a reportes en Ticket, PDF A4 y Excel.
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[210px] max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={sessionSearch}
+                onChange={(e) => setSessionSearch(e.target.value)}
+                placeholder={
+                  canViewAllCash
+                    ? 'Buscar cajero, caja o sede...'
+                    : 'Buscar por caja o sede...'
+                }
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+              />
+            </div>
+
+            <select
+              value={sessionBranchFilter}
+              onChange={(e) => setSessionBranchFilter(e.target.value)}
+              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+            >
+              <option value="ALL">Todas las sedes autorizadas</option>
+              {authorizedBranches.map((b) => (
+                <option key={b.id} value={b.code}>
+                  {b.code} — {b.name}
+                </option>
+              ))}
+            </select>
+
+            {canViewAllCash && (
+              <select
+                value={sessionCashierFilter}
+                onChange={(e) => setSessionCashierFilter(e.target.value)}
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="ALL">Todos los cajeros</option>
+                {distinctSessionCashiers.map((c) => (
+                  <option key={c.uid} value={c.uid}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              value={sessionStatusFilter}
+              onChange={(e) => setSessionStatusFilter(e.target.value as 'all' | 'open' | 'closed')}
+              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+            >
+              <option value="all">Todos los estados</option>
+              <option value="open">Turnos abiertos</option>
+              <option value="closed">Turnos cerrados</option>
+            </select>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Sede / Caja</th>
+                    <th className="px-4 py-3">Cajero / Apertura y Cierre</th>
+                    <th className="px-4 py-3 text-right">Saldo Inicial</th>
+                    <th className="px-4 py-3 text-right">Efectivo / Digital / Tarj.</th>
+                    <th className="px-4 py-3 text-right">Ingr. / Ret.</th>
+                    <th className="px-4 py-3 text-right">Esperado vs Declarado</th>
+                    <th className="px-4 py-3 text-right">Diferencia</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredSessions.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">
+                        No hay turnos de caja registrados para los filtros seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSessions.map((s) => {
+                      const diffLabel =
+                        s.status === 'open'
+                          ? 'En curso'
+                          : Math.abs(s.differenceAmount) < 0.01
+                            ? 'Cuadrado'
+                            : s.differenceAmount < 0
+                              ? 'Faltante'
+                              : 'Sobrante';
+                      const diffClass =
+                        s.status === 'open'
+                          ? 'text-slate-400'
+                          : Math.abs(s.differenceAmount) < 0.01
+                            ? 'text-emerald-700'
+                            : s.differenceAmount < 0
+                              ? 'text-red-700 font-semibold'
+                              : 'text-amber-700 font-semibold';
+
+                      const canOperateThisShift =
+                        s.status === 'open' &&
+                        (canCreatePos || canEditPos) &&
+                        (canViewAllCash || s.openedByUid === profile?.uid);
+
+                      return (
+                        <tr key={s.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <p className="font-mono font-medium text-slate-900">
+                              {s.registerCode} · {s.branchCode}
+                            </p>
+                            <p className="text-xs text-slate-500">{s.registerName}</p>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <p className="font-medium text-slate-900">{s.openedByName}</p>
+                            <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                              Ap: {formatLimaDateTime(s.openedAt)}
+                            </p>
+                            {s.status === 'closed' && (
+                              <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                                Ci: {formatLimaDateTime(s.closedAt)}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                            {formatPEN(s.openingAmount)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                            <p>Ef: {formatPEN(s.cashSalesTotal)}</p>
+                            <p className="text-slate-500">
+                              Dig: {formatPEN(s.digitalSalesTotal)} · T: {formatPEN(s.cardSalesTotal)}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                            <p className="text-emerald-700">+{formatPEN(s.cashInTotal)}</p>
+                            <p className="text-red-700">-{formatPEN(s.cashOutTotal)}</p>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                            <p className="text-slate-900 font-medium">Esp: {formatPEN(s.expectedCash)}</p>
+                            <p className="text-slate-500">
+                              {s.status === 'closed' ? `Dec: ${formatPEN(s.declaredCash)}` : 'Pendiente cierre'}
+                            </p>
+                          </td>
+                          <td className={`px-4 py-3 text-right font-mono tabular-nums whitespace-nowrap ${diffClass}`}>
+                            {s.status === 'open' ? (
+                              '—'
+                            ) : (
+                              <div>
+                                <p>
+                                  {s.differenceAmount > 0
+                                    ? `+${formatPEN(s.differenceAmount)}`
+                                    : formatPEN(s.differenceAmount)}
+                                </p>
+                                <p className="text-[11px] font-sans">{diffLabel}</p>
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`text-xs font-medium ${
+                                s.status === 'open' ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {s.status === 'open' ? 'Aperturada' : 'Cerrada'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  if (reportMenuAnchor?.session.id === s.id) {
+                                    setReportMenuAnchor(null);
+                                    return;
+                                  }
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const openUp = window.innerHeight - rect.bottom < 250;
+                                  setReportMenuAnchor({
+                                    session: s,
+                                    top: openUp ? rect.top - 6 : rect.bottom + 6,
+                                    right: Math.max(12, window.innerWidth - rect.right),
+                                    openUp,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-sky-800 bg-sky-50 border border-sky-200 rounded-md hover:bg-sky-100 cursor-pointer"
+                                title="Reportes PDF, Ticket y Excel de esta caja"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                Reportes
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInspectSession(s)}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                                title="Ver detalle rápido del turno"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              {canOperateThisShift && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setMovModalSession(s);
+                                      setMovType('withdrawal');
+                                      setMovAmountStr('');
+                                      setMovReason('');
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    Mov. efectivo
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCloseModalSession(s);
+                                      setDeclaredCashStr(s.expectedCash.toFixed(2));
+                                      setClosingNotes('');
+                                    }}
+                                    className="px-2.5 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 cursor-pointer"
+                                  >
+                                    Cerrar caja
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: HISTORIAL DE VENTAS Y ANULACIONES */}
+      {subTab === 'ventas' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Ventas completadas (filtro)</p>
+              <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
+                {formatPEN(salesMetrics.completedTotal)}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                {salesMetrics.completedCount} operaciones · {salesMetrics.voidedCount} anuladas
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Margen bruto estimado</p>
+              <p className="mt-1.5 text-2xl font-semibold text-emerald-700 tabular-nums font-mono">
+                {formatPEN(salesMetrics.grossMargin)}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Calculado vs costo snapshot al vender</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs font-medium text-slate-500">Ticket promedio</p>
+              <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
+                {salesMetrics.completedCount > 0
+                  ? formatPEN(salesMetrics.completedTotal / salesMetrics.completedCount)
+                  : 'S/ 0.00'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Según comprobantes vigentes</p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1">
+              <div className="relative flex-1 min-w-[220px] max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={saleSearch}
+                  onChange={(e) => setSaleSearch(e.target.value)}
+                  placeholder="Buscar comprobante, cliente, RUC/DNI o cajero..."
+                  className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+              <select
+                value={saleBranchFilter}
+                onChange={(e) => setSaleBranchFilter(e.target.value)}
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="ALL">Todas las sedes</option>
+                {authorizedBranches.map((b) => (
+                  <option key={b.id} value={b.code}>
+                    {b.code}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={saleRegisterFilter}
+                onChange={(e) => setSaleRegisterFilter(e.target.value)}
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="ALL">Todas las cajas</option>
+                {authorizedRegisters.map((r) => (
+                  <option key={r.id} value={r.code}>
+                    {r.code}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={saleStatusFilter}
+                onChange={(e) => setSaleStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
+                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Todos</option>
+                <option value="completed">Completadas</option>
+                <option value="voided">Anuladas</option>
+              </select>
+            </div>
+
+            {canExport && (
+              <button
+                type="button"
+                onClick={() => void handleExportSalesExcel()}
+                disabled={filteredSales.length === 0}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                Exportar Excel
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Comprobante</th>
+                    <th className="px-4 py-3">Fecha / Hora</th>
+                    <th className="px-4 py-3">Sede / Caja</th>
+                    <th className="px-4 py-3">Cliente</th>
+                    <th className="px-4 py-3">Medios de Pago</th>
+                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-right">Margen</th>
+                    <th className="px-4 py-3">Estado</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredSales.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">
+                        No se encontraron ventas registradas para los filtros actuales.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSales.map((s) => {
+                      const cost = s.items.reduce(
+                        (acc, item) => acc + item.quantity * item.unitCostSnapshot,
+                        0
+                      );
+                      const margin = s.total - cost;
+                      const paymentsSummary = s.payments
+                        .map(
+                          (p) =>
+                            `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method} (${formatPEN(p.amount)})`
+                        )
+                        .join(' · ');
+
+                      return (
+                        <tr key={s.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <p className="font-mono font-semibold text-slate-900">{s.fullNumber}</p>
+                            <p className="text-xs text-slate-500 uppercase">
+                              {s.documentType} · {s.items.length} ítem(s)
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-600 tabular-nums">
+                            {formatLimaDateTime(s.createdAt)}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <p className="font-mono text-xs font-medium text-slate-900">
+                              {s.branchCode} · {s.registerCode}
+                            </p>
+                            <p className="text-xs text-slate-500">{s.cashierName}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900 max-w-[190px] truncate">{s.customerName}</p>
+                            <p className="text-xs font-mono text-slate-500">{s.customerDocNumber}</p>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-700 max-w-[220px]">
+                            <span className="line-clamp-2">{paymentsSummary}</span>
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatPEN(s.total)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono text-xs text-emerald-700 tabular-nums whitespace-nowrap">
+                            {s.status === 'completed' ? formatPEN(margin) : '—'}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`text-xs font-medium ${
+                                s.status === 'completed' ? 'text-emerald-700' : 'text-red-700'
+                              }`}
+                            >
+                              {s.status === 'completed' ? 'Completada' : 'Anulada'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setPreviewSale(s)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                                title="Ver comprobante"
+                              >
+                                <ReceiptText className="w-3.5 h-3.5" />
+                                Ticket
+                              </button>
+                              {s.status === 'completed' && canVoidSale && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setVoidModalSale(s);
+                                    setVoidReason('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                                  title="Anular venta"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  Anular
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {hasMoreSales && (serverSalesCount === null || allSales.length < serverSalesCount) && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 tabular-nums">
+                  Mostrando {allSales.length.toLocaleString('es-PE')}
+                  {serverSalesCount !== null ? ` de ${serverSalesCount.toLocaleString('es-PE')} ventas` : ''}
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingMoreSales}
+                  onClick={() => void handleLoadMoreSales()}
+                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingMoreSales ? 'Cargando...' : 'Cargar más ventas (+100)'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MOVIMIENTOS DE EFECTIVO */}
+      {subTab === 'movimientos' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={movSearch}
+                onChange={(e) => setMovSearch(e.target.value)}
+                placeholder="Buscar motivo, caja o responsable..."
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+              />
+            </div>
+            <select
+              value={movBranchFilter}
+              onChange={(e) => setMovBranchFilter(e.target.value)}
+              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+            >
+              <option value="ALL">Todas las sedes</option>
+              {authorizedBranches.map((b) => (
+                <option key={b.id} value={b.code}>
+                  {b.code}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Fecha / Hora</th>
+                    <th className="px-4 py-3">Sede / Caja</th>
+                    <th className="px-4 py-3">Tipo</th>
+                    <th className="px-4 py-3 text-right">Monto</th>
+                    <th className="px-4 py-3">Motivo</th>
+                    <th className="px-4 py-3">Registrado por</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredMovements.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
+                        No hay ingresos o retiros de efectivo registrados aún.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredMovements.map((m) => (
+                      <tr key={m.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {formatLimaDateTime(m.createdAt)}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900 whitespace-nowrap">
+                          {m.branchCode} · {m.registerCode}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                              m.type === 'income' ? 'text-emerald-700' : 'text-red-700'
+                            }`}
+                          >
+                            {m.type === 'income' ? (
+                              <ArrowDownCircle className="w-3.5 h-3.5" />
+                            ) : (
+                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                            )}
+                            {m.type === 'income' ? 'Ingreso' : 'Retiro'}
+                          </span>
+                        </td>
+                        <td
+                          className={`px-4 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            m.type === 'income' ? 'text-emerald-700' : 'text-red-700'
+                          }`}
+                        >
+                          {m.type === 'income' ? '+' : '-'}
+                          {formatPEN(m.amount)}
+                        </td>
+                        <td className="px-4 py-3 text-slate-800">{m.reason}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          {m.actorName}
+                          {m.authorizedByName && m.authorizedByName !== m.actorName
+                            ? ` (Aut: ${m.authorizedByName})`
+                            : ''}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: FACTURACIÓN ELECTRÓNICA SUNAT (PSE) */}
+      {subTab === 'sunat' && (
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs text-slate-500">Proveedor PSE configurado</p>
+              <p className="mt-1 text-sm font-semibold text-slate-900 font-mono">
+                {companySettings.pseProvider} ({companySettings.pseMode})
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">RUC Emisor: {companySettings.ruc}</p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs text-slate-500">Aceptados / CDR OK</p>
+              <p className="mt-1 text-2xl font-semibold text-emerald-700 font-mono tabular-nums">
+                {sunatDocuments.filter((d) => d.pseStatus === 'sent_accepted').length}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs text-slate-500">Pendientes u observados</p>
+              <p className="mt-1 text-2xl font-semibold text-amber-700 font-mono tabular-nums">
+                {sunatDocuments.filter((d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed').length}
+              </p>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-lg p-4">
+              <p className="text-xs text-slate-500">Notas de Crédito emitidas</p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                {sunatDocuments.filter((d) => d.documentType === 'nota_credito').length}
+              </p>
+            </div>
+          </div>
+
+          {companySettings.pseMode === 'produccion' && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <span className="text-amber-900">
+                Modo Producción PSE activo. El token se mantiene solo en memoria de esta sesión (nunca se guarda en Firestore).
+              </span>
+              <input
+                type="password"
+                value={ephemeralPseToken}
+                onChange={(e) => setEphemeralPseToken(e.target.value)}
+                placeholder="Token Bearer PSE temporal..."
+                className="px-3 py-1.5 bg-white border border-amber-300 rounded-md font-mono text-xs sm:w-64"
+              />
+            </div>
+          )}
+
+          {/* Ventas Boleta/Factura pendientes de generar registro SUNAT */}
+          {(() => {
+            const linkedSaleIds = new Set(sunatDocuments.map((d) => d.saleId));
+            const unlinkedFiscalSales = allSales.filter(
+              (s) =>
+                s.status === 'completed' &&
+                (s.documentType === 'boleta' || s.documentType === 'factura') &&
+                !linkedSaleIds.has(s.id)
+            );
+            if (unlinkedFiscalSales.length === 0) return null;
+            return (
+              <div className="bg-white border border-amber-200 rounded-lg p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-amber-800">
+                  Comprobantes fiscales pendientes de envío al PSE ({unlinkedFiscalSales.length})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {unlinkedFiscalSales.slice(0, 8).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={busy || !canSunatCreate}
+                      onClick={async () => {
+                        if (!profile) return;
+                        setBusy(true);
+                        try {
+                          await emitSunatDocumentForSale({
+                            sale: s,
+                            company: { ...companySettings, updatedByUid: profile.uid },
+                            actorUid: profile.uid,
+                            actorName: profile.fullName,
+                            ephemeralBearerToken: ephemeralPseToken,
+                          });
+                          setFeedback({ type: 'ok', text: `${s.fullNumber} enviado al adaptador PSE.` });
+                        } catch (err) {
+                          setFeedback({ type: 'err', text: extractReadableError(err) });
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 text-xs font-mono bg-amber-50 border border-amber-300 rounded-md text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      Emitir PSE · {s.fullNumber} ({formatPEN(s.total)})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-xs">
+                <thead className="bg-slate-50 text-left font-medium text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Comprobante SUNAT</th>
+                    <th className="px-4 py-3">Cliente</th>
+                    <th className="px-4 py-3">Sede</th>
+                    <th className="px-4 py-3 text-right">IGV · Total</th>
+                    <th className="px-4 py-3">Estado PSE / Hash</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sunatDocuments.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                        Las boletas, facturas y notas de crédito emitidas desde POS aparecerán aquí automáticamente.
+                      </td>
+                    </tr>
+                  ) : (
+                    sunatDocuments.map((d) => {
+                      const relatedSale = allSales.find((s) => s.id === d.saleId) || null;
+                      return (
+                        <tr key={d.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <p className="font-mono font-semibold text-slate-900">{d.fullNumber}</p>
+                            <p className="text-[11px] uppercase text-slate-500">
+                              {d.documentType.replace('_', ' ')}
+                              {d.relatedFullNumber ? ` → Ref. ${d.relatedFullNumber}` : ''}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-slate-900">{d.customerName}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{d.customerDocNumber}</p>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-slate-700">{d.branchCode}</td>
+                          <td className="px-4 py-3 text-right font-mono tabular-nums">
+                            <p className="font-semibold text-slate-900">{formatPEN(d.total)}</p>
+                            <p className="text-[11px] text-slate-500">IGV {formatPEN(d.taxTotal)}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p
+                              className={`font-medium ${
+                                d.pseStatus === 'sent_accepted'
+                                  ? 'text-emerald-700'
+                                  : d.pseStatus === 'voided_communicated'
+                                    ? 'text-slate-500'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {d.pseStatus === 'sent_accepted'
+                                ? 'Aceptado PSE'
+                                : d.pseStatus === 'voided_communicated'
+                                  ? 'Anulado con NC'
+                                  : d.pseStatus === 'pending_send'
+                                    ? 'Pendiente envío'
+                                    : d.pseStatus}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate max-w-[240px]" title={d.pseMessage}>
+                              {d.pseMessage}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setInspectJsonDoc(d)}
+                              className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                            >
+                              JSON PSE
+                            </button>
+                            {canSunatCreate && d.pseStatus !== 'voided_communicated' && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  if (!profile) return;
+                                  setBusy(true);
+                                  try {
+                                    const res = await resendSunatDocument({
+                                      docRecord: d,
+                                      company: { ...companySettings, updatedByUid: profile.uid },
+                                      actorUid: profile.uid,
+                                      actorName: profile.fullName,
+                                      ephemeralBearerToken: ephemeralPseToken,
+                                    });
+                                    setFeedback({ type: 'ok', text: `${d.fullNumber}: ${res.pseMessage}` });
+                                  } catch (err) {
+                                    setFeedback({ type: 'err', text: extractReadableError(err) });
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                                className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              >
+                                Reenviar
+                              </button>
+                            )}
+                            {canSunatVoid &&
+                              d.documentType !== 'nota_credito' &&
+                              d.pseStatus !== 'voided_communicated' &&
+                              relatedSale && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const ncSer = seriesList.find(
+                                      (sr) =>
+                                        sr.isActive &&
+                                        sr.branchId === relatedSale.branchId &&
+                                        sr.documentType === 'nota_credito'
+                                    );
+                                    setNcSaleTarget(relatedSale);
+                                    setNcSeriesId(ncSer?.id || '');
+                                    setNcReason('');
+                                    setNcRestock(true);
+                                  }}
+                                  className="px-2.5 py-1 border border-rose-200 bg-rose-50 rounded text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                >
+                                  Nota Crédito
+                                </button>
+                              )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DIRECTORIO DE CLIENTES */}
+      {subTab === 'clientes' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={customerSearch}
+                onChange={(e) => setCustomerSearch(e.target.value)}
+                placeholder="Buscar cliente por DNI, RUC, nombre o teléfono..."
+                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+              />
+            </div>
+            {canCreatePos && (
+              <button
+                type="button"
+                onClick={() => openCustomerModal(null)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" />
+                Nuevo cliente
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Documento</th>
+                    <th className="px-4 py-3">Nombre / Razón Social</th>
+                    <th className="px-4 py-3">Segmento / Tarifa</th>
+                    <th className="px-4 py-3">Teléfono</th>
+                    <th className="px-4 py-3">Correo / Dirección</th>
+                    <th className="px-4 py-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredCustomers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
+                        No hay clientes registrados aún en el directorio.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredCustomers.map((c) => (
+                      <tr key={c.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-900">
+                          <span className="uppercase text-slate-500 mr-1.5">{c.documentType}</span>
+                          {c.documentNumber}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-900">{c.fullName}</td>
+                        <td className="px-4 py-3 text-xs">
+                          <span className="capitalize font-medium text-slate-700">
+                            {c.customerType || 'minorista'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600">{c.phone || '—'}</td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          <p>{c.email || '—'}</p>
+                          {c.address && <p className="text-slate-400 truncate max-w-xs">{c.address}</p>}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {(canCreatePos || canEditPos) && (
+                            <button
+                              type="button"
+                              onClick={() => openCustomerModal(c)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Editar
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {hasMoreCust && (serverCustomersCount === null || allCustomers.length < serverCustomersCount) && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-slate-500 tabular-nums">
+                  Mostrando {allCustomers.length.toLocaleString('es-PE')}
+                  {serverCustomersCount !== null ? ` de ${serverCustomersCount.toLocaleString('es-PE')} clientes` : ''}
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingMoreCust}
+                  onClick={() => void handleLoadMoreCustomers()}
+                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingMoreCust ? 'Cargando...' : 'Cargar más clientes (+100)'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ABRIR TURNO DE CAJA */}
+      {openModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">Abrir Turno de Caja</h2>
+              <button type="button" onClick={() => setOpenModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleOpenShift} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Sede</label>
+                <select
+                  value={openBranchId}
+                  onChange={(e) => {
+                    const nextB = e.target.value;
+                    setOpenBranchId(nextB);
+                    const nextReg = authorizedRegisters.find(
+                      (r) => r.status === 'closed' && r.branchId === nextB
+                    );
+                    setOpenRegisterId(nextReg?.id ?? '');
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  required
+                >
+                  {authorizedBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Caja disponible (cerrada)</label>
+                <select
+                  value={openRegisterId}
+                  onChange={(e) => setOpenRegisterId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  required
+                >
+                  {closedRegistersForOpen.length === 0 ? (
+                    <option value="">No hay cajas cerradas en esta sede</option>
+                  ) : (
+                    closedRegistersForOpen.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.code} — {r.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Fondo inicial en efectivo (S/)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={openingAmountStr}
+                  onChange={(e) => setOpeningAmountStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setOpenModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || !openRegisterId}
+                  className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Abriendo...' : 'Confirmar apertura'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: MOVIMIENTO DE EFECTIVO */}
+      {movModalSession && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">
+                Movimiento de Efectivo · {movModalSession.registerCode}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMovModalSession(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Efectivo esperado actual en gaveta:{' '}
+              <span className="font-mono font-semibold text-slate-900">
+                {formatPEN(movModalSession.expectedCash)}
+              </span>
+            </p>
+            <form onSubmit={handleCashMovement} className="space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMovType('income')}
+                  className={`py-2 px-3 text-sm font-medium rounded-lg border cursor-pointer ${
+                    movType === 'income'
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-800'
+                      : 'bg-white border-slate-300 text-slate-700'
+                  }`}
+                >
+                  Ingreso (+)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMovType('withdrawal')}
+                  className={`py-2 px-3 text-sm font-medium rounded-lg border cursor-pointer ${
+                    movType === 'withdrawal'
+                      ? 'bg-red-50 border-red-600 text-red-800'
+                      : 'bg-white border-slate-300 text-slate-700'
+                  }`}
+                >
+                  Retiro (-)
+                </button>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Monto (S/)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={movAmountStr}
+                  onChange={(e) => setMovAmountStr(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Motivo / Sustento</label>
+                <input
+                  type="text"
+                  value={movReason}
+                  onChange={(e) => setMovReason(e.target.value)}
+                  placeholder="Ej. Sencillo adicional, pago movilidad, entrega a bóveda..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMovModalSession(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Guardando...' : 'Registrar movimiento'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CERRAR TURNO Y ARQUEO */}
+      {closeModalSession && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">
+                Arqueo y Cierre · {closeModalSession.registerCode}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCloseModalSession(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Fondo inicial:</span>
+                <span className="font-mono text-slate-900">{formatPEN(closeModalSession.openingAmount)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Ventas en efectivo:</span>
+                <span className="font-mono text-slate-900">{formatPEN(closeModalSession.cashSalesTotal)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Ingresos / Retiros manuales:</span>
+                <span className="font-mono text-slate-900">
+                  +{formatPEN(closeModalSession.cashInTotal)} / -{formatPEN(closeModalSession.cashOutTotal)}
+                </span>
+              </div>
+              <div className="flex justify-between pt-1.5 border-t border-slate-200 font-semibold text-sm">
+                <span className="text-slate-800">Efectivo esperado en caja:</span>
+                <span className="font-mono text-slate-900">{formatPEN(closeModalSession.expectedCash)}</span>
+              </div>
+            </div>
+
+            <form onSubmit={handleCloseShift} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Efectivo físico contado / declarado (S/)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={declaredCashStr}
+                  onChange={(e) => setDeclaredCashStr(e.target.value)}
+                  className="w-full px-3 py-2 text-base font-mono font-semibold border border-slate-300 rounded-lg"
+                  required
+                />
+                <p
+                  className={`mt-1.5 text-xs font-medium font-mono ${
+                    Math.abs(liveCloseDiff) < 0.01
+                      ? 'text-emerald-700'
+                      : liveCloseDiff < 0
+                        ? 'text-red-700'
+                        : 'text-amber-700'
+                  }`}
+                >
+                  Diferencia:{' '}
+                  {liveCloseDiff > 0 ? `+${formatPEN(liveCloseDiff)}` : formatPEN(liveCloseDiff)} (
+                  {Math.abs(liveCloseDiff) < 0.01
+                    ? 'Cuadrado'
+                    : liveCloseDiff < 0
+                      ? 'Faltante'
+                      : 'Sobrante'}
+                  )
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Observaciones de cierre</label>
+                <textarea
+                  rows={2}
+                  value={closingNotes}
+                  onChange={(e) => setClosingNotes(e.target.value)}
+                  placeholder="Opcional: detalle de billetes, sustento de diferencia..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCloseModalSession(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4" />
+                  {busy ? 'Cerrando...' : 'Cerrar turno'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DETALLE DE TURNO */}
+      {inspectSession && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-900">
+                  Resumen de Turno · {inspectSession.registerCode}
+                </h2>
+                <p className="text-xs text-slate-500 font-mono">
+                  {inspectSession.branchCode} · {inspectSession.salesCount} ventas registradas
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectSession(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <dl className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <dt className="text-slate-500">Apertura</dt>
+                <dd className="font-medium text-slate-900 mt-0.5">
+                  {inspectSession.openedByName} · {formatLimaDateTime(inspectSession.openedAt)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Cierre</dt>
+                <dd className="font-medium text-slate-900 mt-0.5">
+                  {inspectSession.status === 'closed'
+                    ? `${inspectSession.closedByName ?? '—'} · ${formatLimaDateTime(inspectSession.closedAt)}`
+                    : 'Turno aún abierto'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Total ventas efectivo</dt>
+                <dd className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {formatPEN(inspectSession.cashSalesTotal)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Total Yape / Plin / Transf.</dt>
+                <dd className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {formatPEN(inspectSession.digitalSalesTotal)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Total tarjetas</dt>
+                <dd className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {formatPEN(inspectSession.cardSalesTotal)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">Total vendido turno</dt>
+                <dd className="font-mono font-semibold text-emerald-700 mt-0.5">
+                  {formatPEN(inspectSession.salesTotal)}
+                </dd>
+              </div>
+            </dl>
+            {inspectSession.closingNotes && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-700">
+                <span className="font-medium text-slate-900">Notas de cierre: </span>
+                {inspectSession.closingNotes}
+              </div>
+            )}
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  const s = inspectSession;
+                  setInspectSession(null);
+                  handleOpenSessionReport(s, 'ticket80');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Reporte Ticket 80mm
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const s = inspectSession;
+                  setInspectSession(null);
+                  handleOpenSessionReport(s, 'a4');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Reporte Completo PDF / Excel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ANULAR VENTA */}
+      {voidModalSale && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-red-700">
+                Anular Comprobante {voidModalSale.fullNumber}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setVoidModalSale(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Esta operación marcará la venta por <strong className="font-mono">{formatPEN(voidModalSale.total)}</strong> como{' '}
+              <strong>Anulada</strong>, repondrá automáticamente el stock en el almacén{' '}
+              <strong className="font-mono">{voidModalSale.warehouseCode}</strong> y registrará el evento en auditoría.
+            </p>
+            <form onSubmit={handleVoidSale} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Motivo obligatorio de anulación</label>
+                <textarea
+                  rows={3}
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder="Ej. Error en selección de cliente, devolución inmediata en tienda..."
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVoidModalSale(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-sm font-medium text-white bg-red-700 rounded-lg hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Anulando...' : 'Confirmar anulación'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      </div>
+
+      {/* MENÚ FLOTANTE DE REPORTES POR CAJA */}
+      {reportMenuAnchor && (
+        <>
+          <div
+            className="fixed inset-0 z-40 print:hidden"
+            onClick={() => setReportMenuAnchor(null)}
+          />
+          <div
+            style={{
+              position: 'fixed',
+              right: `${reportMenuAnchor.right}px`,
+              ...(reportMenuAnchor.openUp
+                ? { bottom: `${window.innerHeight - reportMenuAnchor.top}px` }
+                : { top: `${reportMenuAnchor.top}px` }),
+            }}
+            className="z-50 w-56 rounded-lg border border-slate-200 bg-white py-1.5 shadow-xl text-xs print:hidden"
+          >
+            <div className="px-3 py-1.5 border-b border-slate-100 text-[11px] font-semibold text-slate-500">
+              {reportMenuAnchor.session.registerCode} · {reportMenuAnchor.session.openedByName}
+            </div>
+            <button
+              type="button"
+              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'ticket80')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-500" />
+              Ticket 80 mm (PDF / Imp.)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'ticket58')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-500" />
+              Ticket 58 mm (PDF / Imp.)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'a4')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-500" />
+              Reporte General (PDF A4)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'efectivo')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+            >
+              <ReceiptText className="w-3.5 h-3.5 text-slate-500" />
+              Reporte solo Efectivo (PDF)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'productos')}
+              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-slate-500" />
+              Reporte de Productos (PDF)
+            </button>
+            <div className="my-1 border-t border-slate-100" />
+            <button
+              type="button"
+              onClick={() => void handleExportSessionExcel(reportMenuAnchor.session)}
+              className="w-full px-3 py-2 text-left font-medium text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Exportar Excel (.xlsx)
+            </button>
+          </div>
+        </>
+      )}
+
+      {/* MODAL DE REPORTES MULTI-FORMATO POR TURNO */}
+      {reportModal && activeReportData && (
+        <CashSessionReportModal
+          report={activeReportData}
+          format={reportModal.format}
+          onChangeFormat={(fmt) => setReportModal((prev) => (prev ? { ...prev, format: fmt } : prev))}
+          onExportExcel={() => void handleExportSessionExcel(reportModal.session)}
+          onClose={() => setReportModal(null)}
+        />
+      )}
+
+      {/* MODAL: VISTA E IMPRESIÓN DE TICKET */}
+      {previewSale && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-sm w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto print:border-0 print:shadow-none print:max-h-none print:p-0">
+            <div className="flex items-center justify-between print:hidden">
+              <h3 className="text-sm font-semibold text-slate-900">Vista de Comprobante</h3>
+              <button
+                type="button"
+                onClick={() => setPreviewSale(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
+              <div className="text-center border-b border-dashed border-slate-300 pb-2.5">
+                <p className="font-bold text-sm">IMPORTACIONES VERÓNICA VALLADARES</p>
+                <p className="text-slate-600 mt-0.5">
+                  {previewSale.branchCode} · Caja {previewSale.registerCode}
+                </p>
+                <p className="font-bold text-sm mt-1 uppercase">
+                  {previewSale.documentType} DE VENTA {previewSale.fullNumber}
+                </p>
+                {previewSale.status === 'voided' && (
+                  <p className="text-red-700 font-bold mt-1">*** COMPROBANTE ANULADO ***</p>
+                )}
+              </div>
+
+              <div className="space-y-0.5 text-[11px]">
+                <p>Fecha: {formatLimaDateTime(previewSale.createdAt)}</p>
+                <p>Cliente: {previewSale.customerName}</p>
+                <p>Doc: {previewSale.customerDocNumber}</p>
+                <p>Cajero: {previewSale.cashierName}</p>
+              </div>
+
+              <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5">
+                {previewSale.items.map((item, idx) => (
+                  <div key={`${item.productId}_${idx}`} className="flex justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{item.productName}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.quantity} x {formatPEN(item.unitPrice)}
+                        {item.discountAmount > 0 ? ` (-${formatPEN(item.discountAmount)})` : ''}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-semibold">{formatPEN(item.lineTotal)}</span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1 text-[11px]">
+                <div className="flex justify-between">
+                  <span>Op. Gravada:</span>
+                  <span>{formatPEN(previewSale.total - previewSale.taxTotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>IGV (18%):</span>
+                  <span>{formatPEN(previewSale.taxTotal)}</span>
+                </div>
+                {previewSale.discountTotal > 0 && (
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Descuento aplicado:</span>
+                    <span>-{formatPEN(previewSale.discountTotal)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
+                  <span>TOTAL:</span>
+                  <span>{formatPEN(previewSale.total)}</span>
+                </div>
+              </div>
+
+              <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-[11px]">
+                {previewSale.payments.map((p, idx) => (
+                  <div key={idx} className="flex justify-between">
+                    <span>
+                      {PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}
+                      {p.referenceCode ? ` (${p.referenceCode})` : ''}
+                    </span>
+                    <span>{formatPEN(p.amount)}</span>
+                  </div>
+                ))}
+                {previewSale.changeAmount > 0 && (
+                  <div className="flex justify-between font-semibold">
+                    <span>Vuelto entregado:</span>
+                    <span>{formatPEN(previewSale.changeAmount)}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir ticket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CLIENTE */}
+      {customerModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">
+                {editingCustomer ? 'Editar Cliente' : 'Registrar Nuevo Cliente'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setCustomerModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCustomer} className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Tipo Doc.</label>
+                  <select
+                    value={custDocType}
+                    onChange={(e) => {
+                      setCustDocType(e.target.value as CustomerDocType);
+                      setCustLookupMsg(null);
+                    }}
+                    className="w-full px-2.5 py-2 text-sm border border-slate-300 rounded-lg"
+                  >
+                    <option value="dni">DNI</option>
+                    <option value="ruc">RUC</option>
+                    <option value="ce">C.E.</option>
+                    <option value="varios">Varios</option>
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Número de documento</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={custDocNumber}
+                      onChange={(e) => {
+                        setCustDocNumber(e.target.value);
+                        if (custLookupMsg) setCustLookupMsg(null);
+                      }}
+                      placeholder={custDocType === 'ruc' ? '11 dígitos' : custDocType === 'dni' ? '8 dígitos' : 'Número'}
+                      className="flex-1 min-w-0 px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleLookupCustomer()}
+                      disabled={lookingUpCust || busy || (custDocType !== 'dni' && custDocType !== 'ruc')}
+                      title={
+                        custDocType === 'dni'
+                          ? 'Buscar datos en RENIEC'
+                          : custDocType === 'ruc'
+                          ? 'Buscar razón social y dirección en SUNAT'
+                          : 'Búsqueda automática disponible solo para DNI o RUC'
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-45 cursor-pointer shrink-0"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      {lookingUpCust ? '...' : 'Buscar'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {custLookupMsg && (
+                <div
+                  className={`px-3 py-2 rounded-lg border text-xs leading-relaxed ${
+                    custLookupMsg.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {custLookupMsg.text}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre completo o Razón Social</label>
+                <input
+                  type="text"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Teléfono</label>
+                  <input
+                    type="text"
+                    value={custPhone}
+                    onChange={(e) => setCustPhone(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Correo electrónico</label>
+                  <input
+                    type="email"
+                    value={custEmail}
+                    onChange={(e) => setCustEmail(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Tipo de cliente (tarifa automática POS)</label>
+                <select
+                  value={custType}
+                  onChange={(e) => setCustType(e.target.value as CustomerType)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="minorista">Minorista (Precio público estándar)</option>
+                  <option value="mayorista">Mayorista (Aplica tarifa por mayor en POS)</option>
+                  <option value="corporativo">Corporativo (Aplica tarifa por mayor / RUC)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Dirección fiscal / entrega</label>
+                <input
+                  type="text"
+                  value={custAddress}
+                  onChange={(e) => setCustAddress(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomerModalOpen(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Guardando...' : 'Guardar cliente'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: JSON PAYLOAD PSE */}
+      {inspectJsonDoc && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Payload Electrónico SUNAT · {inspectJsonDoc.fullNumber}
+                </h3>
+                <p className="font-mono text-[11px] text-slate-500">
+                  Hash CDR: {inspectJsonDoc.pseHash}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectJsonDoc(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <pre className="max-h-80 overflow-auto rounded-lg bg-slate-50 border border-slate-200 p-3 font-mono text-[11px] text-slate-800">
+              {inspectJsonDoc.psePayloadJson}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const blob = new Blob([inspectJsonDoc.psePayloadJson], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${inspectJsonDoc.fullNumber}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                Descargar JSON
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EMITIR NOTA DE CRÉDITO */}
+      {ncSaleTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900">
+                Emitir Nota de Crédito · Ref. {ncSaleTarget.fullNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setNcSaleTarget(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!profile) return;
+                const seriesObj = seriesList.find((s) => s.id === ncSeriesId);
+                if (!seriesObj) {
+                  setFeedback({ type: 'err', text: 'Configura una serie de Nota de Crédito activa en Sedes y Cajas.' });
+                  return;
+                }
+                const origSunat = sunatDocuments.find(
+                  (d) => d.saleId === ncSaleTarget.id && d.documentType !== 'nota_credito'
+                );
+                setBusy(true);
+                try {
+                  const ncNum = await issueSunatCreditNote({
+                    actorUid: profile.uid,
+                    actorName: profile.fullName,
+                    sale: ncSaleTarget,
+                    creditSeries: seriesObj,
+                    company: { ...companySettings, updatedByUid: profile.uid },
+                    reason: ncReason,
+                    restockItems: ncRestock,
+                    originalSunatDoc: origSunat,
+                  });
+                  setNcSaleTarget(null);
+                  setFeedback({
+                    type: 'ok',
+                    text: `Nota de Crédito ${ncNum} emitida contra ${ncSaleTarget.fullNumber}.`,
+                  });
+                } catch (err) {
+                  setFeedback({ type: 'err', text: extractReadableError(err) });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="space-y-3.5 text-xs"
+            >
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Serie Nota de Crédito ({ncSaleTarget.branchCode})</label>
+                <select
+                  required
+                  value={ncSeriesId}
+                  onChange={(e) => setNcSeriesId(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {seriesList
+                    .filter((s) => s.isActive && s.branchId === ncSaleTarget.branchId && s.documentType === 'nota_credito')
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.series} (sig. #{s.currentCorrelative + 1})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Motivo tributario SUNAT *</label>
+                <input
+                  required
+                  value={ncReason}
+                  onChange={(e) => setNcReason(e.target.value)}
+                  placeholder="Ej. Anulación de la operación / Devolución total"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={ncRestock}
+                  onChange={(e) => setNcRestock(e.target.checked)}
+                />
+                Reingresar mercadería vendida al almacén {ncSaleTarget.warehouseCode}
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setNcSaleTarget(null)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || !ncSeriesId}
+                  className="px-4 py-2 font-semibold text-white bg-rose-700 rounded-lg hover:bg-rose-600 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy ? 'Emitiendo NC...' : 'Confirmar Nota de Crédito'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

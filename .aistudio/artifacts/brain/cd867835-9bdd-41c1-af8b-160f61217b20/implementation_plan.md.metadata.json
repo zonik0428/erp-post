@@ -1,0 +1,6 @@
+{
+  "summary": "Propuesta técnica y arquitectura integral del ERP empresarial para Importaciones Verónica Valladares: arquitectura cloud centralizada con PostgreSQL y WebSockets, modelo relacional multi-sede, control de caja e inventario transaccional, RBAC granular, conector PSE-SUNAT, diseño UX dual (backoffice claro / POS oscuro) y plan de desarrollo por etapas iniciando con la Etapa 1.",
+  "updatedAt": "2026-12-05T02:05:06.247546928Z",
+  "requestFeedback": true,
+  "userFacing": true
+}

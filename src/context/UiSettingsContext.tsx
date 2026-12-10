@@ -1,0 +1,162 @@
+import React, { createContext, useContext, useMemo } from 'react';
+import {
+  DEFAULT_COMPANY_SETTINGS,
+  DEFAULT_UI_PREFERENCES,
+  type CompanySettings,
+  type UiAccentColor,
+  type UiBorderRadius,
+  type UiDensity,
+  type UiPreferences,
+  type UiSidebarTheme,
+} from '../types/erp.ts';
+
+interface AccentThemeTokens {
+  primaryBtn: string;
+  primaryText: string;
+  navActive: string;
+  badgeSoft: string;
+  ringFocus: string;
+}
+
+const ACCENT_TOKENS: Record<UiAccentColor, AccentThemeTokens> = {
+  slate: {
+    primaryBtn: 'bg-slate-900 text-white hover:bg-slate-800',
+    primaryText: 'text-slate-900',
+    navActive: 'bg-slate-900 text-white',
+    badgeSoft: 'bg-slate-100 text-slate-800 border-slate-300',
+    ringFocus: 'focus:border-slate-900',
+  },
+  emerald: {
+    primaryBtn: 'bg-emerald-700 text-white hover:bg-emerald-600',
+    primaryText: 'text-emerald-700',
+    navActive: 'bg-emerald-700 text-white',
+    badgeSoft: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    ringFocus: 'focus:border-emerald-600',
+  },
+  blue: {
+    primaryBtn: 'bg-blue-700 text-white hover:bg-blue-600',
+    primaryText: 'text-blue-700',
+    navActive: 'bg-blue-700 text-white',
+    badgeSoft: 'bg-blue-50 text-blue-800 border-blue-200',
+    ringFocus: 'focus:border-blue-600',
+  },
+  indigo: {
+    primaryBtn: 'bg-indigo-700 text-white hover:bg-indigo-600',
+    primaryText: 'text-indigo-700',
+    navActive: 'bg-indigo-700 text-white',
+    badgeSoft: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    ringFocus: 'focus:border-indigo-600',
+  },
+  rose: {
+    primaryBtn: 'bg-rose-700 text-white hover:bg-rose-600',
+    primaryText: 'text-rose-700',
+    navActive: 'bg-rose-700 text-white',
+    badgeSoft: 'bg-rose-50 text-rose-800 border-rose-200',
+    ringFocus: 'focus:border-rose-600',
+  },
+  amber: {
+    primaryBtn: 'bg-amber-600 text-white hover:bg-amber-500',
+    primaryText: 'text-amber-700',
+    navActive: 'bg-amber-600 text-white',
+    badgeSoft: 'bg-amber-50 text-amber-800 border-amber-200',
+    ringFocus: 'focus:border-amber-600',
+  },
+};
+
+const SIDEBAR_CLASSES: Record<
+  UiSidebarTheme,
+  { aside: string; border: string; itemIdle: string; subtext: string; footerBg: string; titleText: string }
+> = {
+  white: {
+    aside: 'bg-white text-slate-900',
+    border: 'border-slate-200',
+    itemIdle: 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
+    subtext: 'text-slate-500',
+    footerBg: 'bg-slate-50 border-slate-200',
+    titleText: 'text-slate-900',
+  },
+  soft_gray: {
+    aside: 'bg-slate-100 text-slate-900',
+    border: 'border-slate-200',
+    itemIdle: 'text-slate-700 hover:bg-white hover:text-slate-900',
+    subtext: 'text-slate-500',
+    footerBg: 'bg-white border-slate-200',
+    titleText: 'text-slate-900',
+  },
+  dark_slate: {
+    aside: 'bg-slate-900 text-slate-100',
+    border: 'border-slate-800',
+    itemIdle: 'text-slate-300 hover:bg-slate-800 hover:text-white',
+    subtext: 'text-slate-400',
+    footerBg: 'bg-slate-950/60 border-slate-800',
+    titleText: 'text-white',
+  },
+};
+
+const RADIUS_CLASS: Record<UiBorderRadius, string> = {
+  sharp: 'rounded-md',
+  standard: 'rounded-xl',
+  rounded: 'rounded-2xl',
+};
+
+const DENSITY_CLASSES: Record<UiDensity, { mainPad: string; navPy: string; cardPad: string }> = {
+  compact: { mainPad: 'p-4 lg:p-6', navPy: 'py-2', cardPad: 'p-4' },
+  standard: { mainPad: 'p-5 lg:p-8', navPy: 'py-2.5', cardPad: 'p-5' },
+  comfortable: { mainPad: 'p-6 lg:p-10', navPy: 'py-3', cardPad: 'p-6' },
+};
+
+interface UiSettingsContextValue {
+  companySettings: CompanySettings;
+  uiPreferences: UiPreferences;
+  accent: AccentThemeTokens;
+  sidebarTokens: (typeof SIDEBAR_CLASSES)[UiSidebarTheme];
+  radiusClass: string;
+  densityTokens: (typeof DENSITY_CLASSES)[UiDensity];
+  fontScaleClass: string;
+}
+
+const UiSettingsContext = createContext<UiSettingsContextValue>({
+  companySettings: { ...DEFAULT_COMPANY_SETTINGS, updatedByUid: '' },
+  uiPreferences: { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' },
+  accent: ACCENT_TOKENS.slate,
+  sidebarTokens: SIDEBAR_CLASSES.white,
+  radiusClass: RADIUS_CLASS.standard,
+  densityTokens: DENSITY_CLASSES.standard,
+  fontScaleClass: 'text-sm',
+});
+
+export const UiSettingsProvider: React.FC<{
+  companySettings: CompanySettings;
+  uiPreferences: UiPreferences;
+  children: React.ReactNode;
+}> = ({ companySettings, uiPreferences, children }) => {
+  const value = useMemo<UiSettingsContextValue>(() => {
+    const mergedPrefs: UiPreferences = {
+      ...DEFAULT_UI_PREFERENCES,
+      ...uiPreferences,
+      posGridColumns: uiPreferences.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
+      posCardSize: uiPreferences.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
+    };
+    const accent = ACCENT_TOKENS[mergedPrefs.accentColor] || ACCENT_TOKENS.slate;
+    const sidebarTokens = SIDEBAR_CLASSES[mergedPrefs.sidebarTheme] || SIDEBAR_CLASSES.white;
+    const radiusClass = RADIUS_CLASS[mergedPrefs.borderRadius] || RADIUS_CLASS.standard;
+    const densityTokens = DENSITY_CLASSES[mergedPrefs.density] || DENSITY_CLASSES.standard;
+    const fontScaleClass = mergedPrefs.fontScale === 'large' ? 'text-[15px]' : 'text-sm';
+
+    return {
+      companySettings,
+      uiPreferences: mergedPrefs,
+      accent,
+      sidebarTokens,
+      radiusClass,
+      densityTokens,
+      fontScaleClass,
+    };
+  }, [companySettings, uiPreferences]);
+
+  return <UiSettingsContext.Provider value={value}>{children}</UiSettingsContext.Provider>;
+};
+
+export function useUiSettings(): UiSettingsContextValue {
+  return useContext(UiSettingsContext);
+}

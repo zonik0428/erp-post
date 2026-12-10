@@ -1,0 +1,2007 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Building2,
+  Calculator,
+  ClipboardList,
+  ImagePlus,
+  Package,
+  PackageCheck,
+  Plus,
+  RotateCcw,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext.tsx';
+import { useUiSettings } from '../context/UiSettingsContext.tsx';
+import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
+import {
+  computeNextCorrelativeSkuFromList,
+  saveProduct,
+} from '../services/erpStage3Service.ts';
+import {
+  computePurchaseProration,
+  confirmPurchaseWithProration,
+  createPurchaseOrder,
+  createSupplierReturn,
+  saveSupplier,
+  updatePurchaseOrderStatus,
+  type ProrationLineInput,
+} from '../services/erpStage5Service.ts';
+import {
+  UNIT_OF_MEASURE_OPTIONS,
+  type Branch,
+  type Brand,
+  type Category,
+  type Product,
+  type PurchaseExtraCost,
+  type PurchaseOrder,
+  type PurchaseRecord,
+  type Supplier,
+  type SupplierDocType,
+  type SupplierReturn,
+  type Warehouse,
+} from '../types/erp.ts';
+
+interface ComprasViewProps {
+  branches: Branch[];
+  warehouses: Warehouse[];
+  categories?: Category[];
+  brands?: Brand[];
+  products: Product[];
+  suppliers: Supplier[];
+  purchaseOrders: PurchaseOrder[];
+  purchases: PurchaseRecord[];
+  supplierReturns: SupplierReturn[];
+}
+
+type ComprasTab = 'purchases' | 'orders' | 'suppliers' | 'returns';
+
+function formatTs(ts?: { toDate?: () => Date } | null): string {
+  if (!ts || !ts.toDate) return '—';
+  return ts.toDate().toLocaleString('es-PE', {
+    timeZone: 'America/Lima',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  });
+}
+
+export const ComprasView: React.FC<ComprasViewProps> = ({
+  branches,
+  warehouses,
+  categories = [],
+  brands = [],
+  products,
+  suppliers,
+  purchaseOrders,
+  purchases,
+  supplierReturns,
+}) => {
+  const { firebaseUser: user, profile, can } = useAuth();
+  const { accent, radiusClass } = useUiSettings();
+
+  const canCreate = Boolean(profile?.isSuperAdmin) || can('compras', 'crear');
+  const canEdit = Boolean(profile?.isSuperAdmin) || can('compras', 'editar');
+  const canAuthorize = Boolean(profile?.isSuperAdmin) || can('compras', 'autorizar');
+  const canCreateProduct =
+    Boolean(profile?.isSuperAdmin) || can('productos', 'crear') || can('compras', 'crear');
+
+  const allowedBranches = useMemo(
+    () =>
+      branches.filter(
+        (b) =>
+          b.isActive &&
+          (Boolean(profile?.isSuperAdmin) ||
+            profile?.branchScope.includes('ALL') ||
+            profile?.branchScope.includes(b.code))
+      ),
+    [branches, profile]
+  );
+
+  const [tab, setTab] = useState<ComprasTab>('purchases');
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // ============================================================
+  // COMPRA NACIONAL CON PRORRATEO EN SOLES (PEN)
+  // ============================================================
+  const [selectedOrderId, setSelectedOrderId] = useState('');
+  const purchaseType = 'nacional' as const;
+  const currency = 'PEN' as const;
+  const exchangeRate = 1;
+  const [documentType, setDocumentType] = useState<'factura' | 'boleta'>('factura');
+  const [documentNumber, setDocumentNumber] = useState('');
+  const [supplierId, setSupplierId] = useState('');
+  const [branchId, setBranchId] = useState(allowedBranches[0]?.id || '');
+  const [warehouseId, setWarehouseId] = useState('');
+  const [prorationMethod, setProrationMethod] = useState<'valor' | 'cantidad'>('valor');
+  const [notes, setNotes] = useState('');
+
+  const [extraCosts, setExtraCosts] = useState<PurchaseExtraCost[]>([
+    { label: 'Flete / Transporte', amountPen: 0 },
+  ]);
+  const [productSearch, setProductSearch] = useState('');
+  const [lines, setLines] = useState<ProrationLineInput[]>([]);
+  const [detailPurchase, setDetailPurchase] = useState<PurchaseRecord | null>(null);
+
+  // Modal de creación rápida de producto desde Compras
+  const [quickProdModalOpen, setQuickProdModalOpen] = useState(false);
+  const [quickProdTarget, setQuickProdTarget] = useState<'purchase' | 'order'>('purchase');
+  const [qpName, setQpName] = useState('');
+  const [qpSku, setQpSku] = useState('');
+  const [qpBarcode, setQpBarcode] = useState('');
+  const [qpCatId, setQpCatId] = useState('');
+  const [qpBrandId, setQpBrandId] = useState('');
+  const [qpUnit, setQpUnit] = useState('UND');
+  const [qpImageUrl, setQpImageUrl] = useState('');
+  const [qpImageBusy, setQpImageBusy] = useState(false);
+  const [qpPurchasePrice, setQpPurchasePrice] = useState('');
+  const [qpSalePrice, setQpSalePrice] = useState('');
+  const [qpWholesalePrice, setQpWholesalePrice] = useState('');
+  const [qpMinStock, setQpMinStock] = useState('5');
+  const [qpQty, setQpQty] = useState('1');
+  const [qpError, setQpError] = useState<string | null>(null);
+  const [qpBusy, setQpBusy] = useState(false);
+
+  const branchWarehouses = useMemo(
+    () => warehouses.filter((w) => w.isActive && w.branchId === (branchId || allowedBranches[0]?.id)),
+    [warehouses, branchId, allowedBranches]
+  );
+
+  const effectiveBranch =
+    allowedBranches.find((b) => b.id === branchId) || allowedBranches[0] || null;
+  const effectiveWarehouse =
+    branchWarehouses.find((w) => w.id === warehouseId) || branchWarehouses[0] || null;
+
+  const prorationPreview = useMemo(
+    () =>
+      computePurchaseProration({
+        lines,
+        currency,
+        exchangeRate,
+        prorationMethod,
+        extraCosts,
+      }),
+    [lines, prorationMethod, extraCosts]
+  );
+
+  const filteredProducts = useMemo(() => {
+    const t = productSearch.trim().toLowerCase();
+    if (!t) return products.filter((p) => p.isActive).slice(0, 12);
+    return products
+      .filter(
+        (p) =>
+          p.isActive &&
+          (p.name.toLowerCase().includes(t) ||
+            p.internalCode.toLowerCase().includes(t) ||
+            p.barcode.toLowerCase().includes(t))
+      )
+      .slice(0, 18);
+  }, [products, productSearch]);
+
+  const addProductLine = (prod: Product) => {
+    setLines((prev) => {
+      const idx = prev.findIndex((l) => l.product.id === prod.id);
+      if (idx >= 0) {
+        return prev.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
+      }
+      return [...prev, { product: prod, quantity: 1, unitInvoiceCostOriginal: prod.purchasePrice }];
+    });
+  };
+
+  const openQuickProductModal = (target: 'purchase' | 'order') => {
+    const activeCats = categories.filter((c) => c.isActive);
+    const activeBrands = brands.filter((b) => b.isActive);
+    setQuickProdTarget(target);
+    setQpName('');
+    setQpSku('');
+    setQpBarcode('');
+    setQpCatId(activeCats[0]?.id || '');
+    setQpBrandId(activeBrands[0]?.id || '');
+    setQpUnit('UND');
+    setQpImageUrl('');
+    setQpPurchasePrice('');
+    setQpSalePrice('');
+    setQpWholesalePrice('');
+    setQpMinStock('5');
+    setQpQty(target === 'order' ? '10' : '1');
+    setQpError(null);
+    setQuickProdModalOpen(true);
+  };
+
+  const handleQuickProductImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setQpImageBusy(true);
+    setQpError(null);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      setQpImageUrl(dataUrl);
+    } catch (err) {
+      setQpError(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
+    } finally {
+      setQpImageBusy(false);
+    }
+  };
+
+  const handleSaveQuickProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile) return;
+    const purchaseNum = Number(qpPurchasePrice);
+    const saleNum = Number(qpSalePrice);
+    const wholesaleNum = qpWholesalePrice.trim() ? Number(qpWholesalePrice) : saleNum;
+    const qtyNum = Number(qpQty);
+
+    if (!Number.isFinite(purchaseNum) || purchaseNum < 0) {
+      setQpError('Ingresa un costo de compra válido.');
+      return;
+    }
+    if (!Number.isFinite(saleNum) || saleNum < 0) {
+      setQpError('Ingresa un precio de venta válido.');
+      return;
+    }
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setQpError('La cantidad inicial para esta compra debe ser mayor a 0.');
+      return;
+    }
+
+    setQpBusy(true);
+    setQpError(null);
+    try {
+      const cat = categories.find((c) => c.id === qpCatId);
+      const brand = brands.find((b) => b.id === qpBrandId);
+      const created = await saveProduct({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        existing: null,
+        internalCode: qpSku,
+        barcode: qpBarcode,
+        name: qpName,
+        description: '',
+        categoryId: qpCatId,
+        categoryName: cat?.name || '',
+        subCategoryName: '',
+        brandId: qpBrandId,
+        brandName: brand?.name || '',
+        unitOfMeasure: qpUnit,
+        imageUrl: qpImageUrl,
+        purchasePrice: purchaseNum,
+        salePrice: saleNum,
+        wholesalePrice: Number.isFinite(wholesaleNum) && wholesaleNum >= 0 ? wholesaleNum : saleNum,
+        extraPrices: {},
+        variantsSummary: [],
+        minStockDefault: Math.max(0, Math.trunc(Number(qpMinStock) || 0)),
+        isGlobal: true,
+        exclusiveBranchCode: '',
+        isActive: true,
+        knownProducts: products,
+      });
+
+      if (quickProdTarget === 'purchase') {
+        setLines((prev) => [
+          ...prev,
+          { product: created, quantity: qtyNum, unitInvoiceCostOriginal: purchaseNum },
+        ]);
+        setFeedback({
+          type: 'ok',
+          text: `Producto "${created.name}" (${created.internalCode}) creado y agregado. Al confirmar la compra, las ${qtyNum} und. ingresarán al almacén ${effectiveWarehouse?.code || 'seleccionado'}.`,
+        });
+      } else {
+        setPoItems((prev) => [
+          ...prev,
+          { product: created, quantity: qtyNum, estimatedUnitCostPen: purchaseNum },
+        ]);
+        setFeedback({
+          type: 'ok',
+          text: `Producto "${created.name}" (${created.internalCode}) creado y agregado a la orden de compra.`,
+        });
+      }
+      setQuickProdModalOpen(false);
+    } catch (err) {
+      setQpError(err instanceof Error ? err.message : 'Error al crear el producto.');
+    } finally {
+      setQpBusy(false);
+    }
+  };
+
+  const applyOrderToPurchaseForm = (order: PurchaseOrder) => {
+    setSelectedOrderId(order.id);
+    setSupplierId(order.supplierId);
+    setBranchId(order.branchId);
+    setWarehouseId(order.warehouseId);
+    const mapped: ProrationLineInput[] = [];
+    for (const it of order.items) {
+      const prod = products.find((p) => p.id === it.productId);
+      if (prod) {
+        mapped.push({
+          product: prod,
+          quantity: it.quantity,
+          unitInvoiceCostOriginal: it.estimatedUnitCostPen,
+        });
+      }
+    }
+    setLines(mapped);
+    setNotes(`Recepción desde Orden ${order.code}`);
+    setTab('purchases');
+    setFeedback({ type: 'ok', text: `Orden ${order.code} cargada en el formulario de ingreso.` });
+  };
+
+  const handleConfirmPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile) return;
+    const sup = suppliers.find((s) => s.id === supplierId);
+    if (!sup) {
+      setFeedback({ type: 'err', text: 'Selecciona un proveedor válido.' });
+      return;
+    }
+    if (!effectiveBranch || !effectiveWarehouse) {
+      setFeedback({ type: 'err', text: 'Selecciona sede y almacén de destino.' });
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const created = await confirmPurchaseWithProration({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        supplier: sup,
+        branch: effectiveBranch,
+        warehouse: effectiveWarehouse,
+        purchaseType,
+        documentType,
+        documentNumber,
+        currency,
+        exchangeRate,
+        prorationMethod,
+        extraCosts,
+        lines,
+        orderId: selectedOrderId || undefined,
+        notes,
+      });
+      setDocumentNumber('');
+      setLines([]);
+      setSelectedOrderId('');
+      setExtraCosts([{ label: 'Flete / Transporte', amountPen: 0 }]);
+      setNotes('');
+      setFeedback({
+        type: 'ok',
+        text: `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Costo total aterrizado: S/ ${created.totalLandedPen.toFixed(2)}.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al registrar compra.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ============================================================
+  // ÓRDENES DE COMPRA
+  // ============================================================
+  const [poSupplierId, setPoSupplierId] = useState('');
+  const [poBranchId, setPoBranchId] = useState(allowedBranches[0]?.id || '');
+  const [poWarehouseId, setPoWarehouseId] = useState('');
+  const [poNotes, setPoNotes] = useState('');
+  const [poSearch, setPoSearch] = useState('');
+  const [poItems, setPoItems] = useState<
+    { product: Product; quantity: number; estimatedUnitCostPen: number }[]
+  >([]);
+
+  const poWarehouses = useMemo(
+    () => warehouses.filter((w) => w.isActive && w.branchId === (poBranchId || allowedBranches[0]?.id)),
+    [warehouses, poBranchId, allowedBranches]
+  );
+
+  const poFilteredProducts = useMemo(() => {
+    const t = poSearch.trim().toLowerCase();
+    if (!t) return products.filter((p) => p.isActive).slice(0, 10);
+    return products
+      .filter(
+        (p) =>
+          p.isActive &&
+          (p.name.toLowerCase().includes(t) ||
+            p.internalCode.toLowerCase().includes(t) ||
+            p.barcode.toLowerCase().includes(t))
+      )
+      .slice(0, 15);
+  }, [products, poSearch]);
+
+  const handleCreateOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile) return;
+    const sup = suppliers.find((s) => s.id === poSupplierId);
+    const br = allowedBranches.find((b) => b.id === poBranchId) || allowedBranches[0];
+    const wh = poWarehouses.find((w) => w.id === poWarehouseId) || poWarehouses[0];
+    if (!sup || !br || !wh) {
+      setFeedback({ type: 'err', text: 'Completa proveedor, sede y almacén para la orden.' });
+      return;
+    }
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const code = await createPurchaseOrder({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        supplier: sup,
+        branch: br,
+        warehouse: wh,
+        items: poItems.map((i) => ({
+          productId: i.product.id,
+          productCode: i.product.internalCode,
+          productName: i.product.name,
+          quantity: i.quantity,
+          estimatedUnitCostPen: i.estimatedUnitCostPen,
+        })),
+        notes: poNotes,
+      });
+      setPoItems([]);
+      setPoNotes('');
+      setFeedback({ type: 'ok', text: `Orden de Compra ${code} generada correctamente.` });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al crear orden.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ============================================================
+  // PROVEEDORES
+  // ============================================================
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [supDocType, setSupDocType] = useState<SupplierDocType>('ruc');
+  const [supDocNum, setSupDocNum] = useState('');
+  const [supName, setSupName] = useState('');
+  const [supContact, setSupContact] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+  const [supEmail, setSupEmail] = useState('');
+  const [supAddress, setSupAddress] = useState('');
+  const [supTerms, setSupTerms] = useState('Contado / 30 días');
+  const [supNotes, setSupNotes] = useState('');
+  const [supActive, setSupActive] = useState(true);
+
+  const loadSupplierForm = (s: Supplier | null) => {
+    setEditingSupplier(s);
+    setSupDocType(s?.documentType || 'ruc');
+    setSupDocNum(s?.documentNumber || '');
+    setSupName(s?.businessName || '');
+    setSupContact(s?.contactName || '');
+    setSupPhone(s?.phone || '');
+    setSupEmail(s?.email || '');
+    setSupAddress(s?.address || '');
+    setSupTerms(s?.paymentTerms || 'Contado');
+    setSupNotes(s?.notes || '');
+    setSupActive(s ? s.isActive : true);
+  };
+
+  const handleSaveSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await saveSupplier({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        existing: editingSupplier,
+        documentType: supDocType,
+        documentNumber: supDocNum,
+        businessName: supName,
+        contactName: supContact,
+        phone: supPhone,
+        email: supEmail,
+        address: supAddress,
+        paymentTerms: supTerms,
+        notes: supNotes,
+        isActive: supActive,
+      });
+      loadSupplierForm(null);
+      setFeedback({ type: 'ok', text: 'Proveedor guardado en el directorio.' });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al guardar proveedor.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ============================================================
+  // DEVOLUCIONES A PROVEEDOR
+  // ============================================================
+  const [retPurchaseId, setRetPurchaseId] = useState('');
+  const [retQuantities, setRetQuantities] = useState<Record<string, number>>({});
+  const [retReason, setRetReason] = useState('');
+
+  const selectedReturnPurchase = useMemo(
+    () => purchases.find((p) => p.id === retPurchaseId) || null,
+    [purchases, retPurchaseId]
+  );
+
+  const handleCreateReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile || !selectedReturnPurchase) return;
+    const items = selectedReturnPurchase.items
+      .map((it) => ({
+        productId: it.productId,
+        productCode: it.productCode,
+        productName: it.productName,
+        quantity: Number(retQuantities[it.productId] || 0),
+        unitCostPen: it.landedUnitCostPen,
+      }))
+      .filter((i) => i.quantity > 0);
+
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const code = await createSupplierReturn({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        purchase: selectedReturnPurchase,
+        items,
+        reason: retReason,
+      });
+      setRetPurchaseId('');
+      setRetQuantities({});
+      setRetReason('');
+      setFeedback({
+        type: 'ok',
+        text: `Devolución ${code} registrada. Stock descontado del almacén ${selectedReturnPurchase.warehouseCode}.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al procesar devolución.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-4 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="font-mono text-xs uppercase tracking-[0.18em] text-slate-500">
+            Abastecimiento Nacional · Costo en Soles (PEN)
+          </p>
+          <h2 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+            Compras, Proveedores y Prorrateo
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            { id: 'purchases' as const, label: 'Registro de Compras', icon: ShoppingBag },
+            { id: 'orders' as const, label: `Órdenes (${purchaseOrders.length})`, icon: ClipboardList },
+            { id: 'suppliers' as const, label: `Proveedores (${suppliers.length})`, icon: Building2 },
+            { id: 'returns' as const, label: `Devoluciones (${supplierReturns.length})`, icon: RotateCcw },
+          ].map((t) => {
+            const Icon = t.icon;
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-2 ${radiusClass} border px-3 py-2 text-xs font-medium transition ${
+                  active
+                    ? `${accent.navActive} border-transparent`
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`${radiusClass} border px-4 py-3 text-xs ${
+            feedback.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* TAB 1: COMPRA NACIONAL / IMPORTACIÓN CON PRORRATEO */}
+      {tab === 'purchases' && (
+        <div className="space-y-6">
+          {canCreate && (
+            <form
+              onSubmit={handleConfirmPurchase}
+              className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm space-y-5`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Nueva Compra Nacional (S/)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Registra compras en soles, prorratea flete u otros gastos e ingresa stock al almacén seleccionado.
+                  </p>
+                </div>
+                {purchaseOrders.some((o) => o.status === 'aprobada' || o.status === 'pendiente') && (
+                  <select
+                    value={selectedOrderId}
+                    onChange={(e) => {
+                      const ord = purchaseOrders.find((o) => o.id === e.target.value);
+                      if (ord) applyOrderToPurchaseForm(ord);
+                      else setSelectedOrderId('');
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700"
+                  >
+                    <option value="">Cargar desde Orden de Compra (opcional)...</option>
+                    {purchaseOrders
+                      .filter((o) => o.status === 'aprobada' || o.status === 'pendiente')
+                      .map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.code} — {o.supplierName} (S/ {o.totalEstimatedPen.toFixed(2)})
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Proveedor</label>
+                  <select
+                    value={supplierId}
+                    onChange={(e) => setSupplierId(e.target.value)}
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <option value="">Seleccionar proveedor...</option>
+                    {suppliers
+                      .filter((s) => s.isActive)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.businessName} ({s.documentNumber})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Sede destino</label>
+                  <select
+                    value={effectiveBranch?.id || ''}
+                    onChange={(e) => {
+                      setBranchId(e.target.value);
+                      setWarehouseId('');
+                    }}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    {allowedBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Almacén de ingreso</label>
+                  <select
+                    value={effectiveWarehouse?.id || ''}
+                    onChange={(e) => setWarehouseId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    {branchWarehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.code} — {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-4">
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Tipo de operación</label>
+                  <div className="mt-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700">
+                    Compra Nacional (S/ PEN)
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Comprobante</label>
+                  <select
+                    value={documentType}
+                    onChange={(e) => setDocumentType(e.target.value as 'factura' | 'boleta')}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <option value="factura">Factura</option>
+                    <option value="boleta">Boleta / Recibo</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">N° Documento</label>
+                  <input
+                    value={documentNumber}
+                    onChange={(e) => setDocumentNumber(e.target.value)}
+                    placeholder="Ej. F001-000482 / B001-00120"
+                    required
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600">Criterio prorrateo</label>
+                  <select
+                    value={prorationMethod}
+                    onChange={(e) => setProrationMethod(e.target.value as 'valor' | 'cantidad')}
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <option value="valor">Proporcional al Valor</option>
+                    <option value="cantidad">Proporcional a Cantidad</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Gastos adicionales de transporte */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+                    <Truck className="h-4 w-4 text-slate-500" />
+                    Costos adicionales a prorratear (en Soles S/)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExtraCosts((prev) => [...prev, { label: 'Flete / Estiba / Otros', amountPen: 0 }])
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Agregar gasto
+                  </button>
+                </div>
+
+                <div className="grid gap-2 md:grid-cols-3">
+                  {extraCosts.map((c, idx) => (
+                    <div key={idx} className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-2">
+                      <input
+                        value={c.label}
+                        onChange={(e) =>
+                          setExtraCosts((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))
+                          )
+                        }
+                        placeholder="Concepto (Flete, Transporte, Estiba)"
+                        className="w-full text-xs outline-none"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={c.amountPen || ''}
+                        onChange={(e) =>
+                          setExtraCosts((prev) =>
+                            prev.map((x, i) =>
+                              i === idx ? { ...x, amountPen: Number(e.target.value) || 0 } : x
+                            )
+                          )
+                        }
+                        placeholder="S/ 0.00"
+                        className="w-24 rounded border border-slate-200 px-2 py-1 text-right font-mono text-xs"
+                      />
+                      {extraCosts.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setExtraCosts((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-slate-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Buscador rápido de productos y creación directa */}
+              <div className="grid gap-4 lg:grid-cols-12">
+                <div className="lg:col-span-4 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Buscar productos para agregar
+                    </label>
+                    {canCreateProduct && (
+                      <button
+                        type="button"
+                        onClick={() => openQuickProductModal('purchase')}
+                        className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <Plus className="h-3 w-3" />
+                        Nuevo producto
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      value={productSearch}
+                      onChange={(e) => setProductSearch(e.target.value)}
+                      placeholder="Código o nombre de producto..."
+                      className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-3 text-xs"
+                    />
+                  </div>
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {filteredProducts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => addProductLine(p)}
+                        className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-slate-50"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 pr-2">
+                          {isDisplayableProductImage(p.imageUrl) ? (
+                            <img
+                              src={p.imageUrl}
+                              alt={p.name}
+                              className="h-7 w-7 rounded border border-slate-200 object-cover shrink-0"
+                            />
+                          ) : (
+                            <div className="h-7 w-7 rounded border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0">
+                              <Package className="h-3.5 w-3.5 text-slate-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="truncate font-medium text-slate-800">{p.name}</p>
+                            <p className="font-mono text-[10px] text-slate-500">
+                              {p.internalCode} · Últ. costo S/ {p.purchasePrice.toFixed(2)}
+                            </p>
+                          </div>
+                        </div>
+                        <Plus className="h-4 w-4 shrink-0 text-slate-500" />
+                      </button>
+                    ))}
+                    {filteredProducts.length === 0 && (
+                      <div className="p-3 text-center space-y-2">
+                        <p className="text-xs text-slate-400">Sin coincidencias en catálogo.</p>
+                        {canCreateProduct && (
+                          <button
+                            type="button"
+                            onClick={() => openQuickProductModal('purchase')}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Plus className="h-3 w-3" />
+                            Registrar producto nuevo ahora
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Tabla de prorrateo en vivo */}
+                <div className="lg:col-span-8 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <Calculator className="h-4 w-4 text-slate-500" />
+                      Cálculo en vivo de Costo en Almacén ({lines.length} ítems)
+                    </span>
+                    <span className="font-mono text-xs text-slate-600">
+                      Mercadería: S/ {prorationPreview.subtotalGoodsPen.toFixed(2)} · Gastos: S/{' '}
+                      {prorationPreview.extraCostsTotalPen.toFixed(2)} ·{' '}
+                      <strong className="text-slate-900">
+                        Total: S/ {prorationPreview.totalLandedPen.toFixed(2)}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">Producto</th>
+                          <th className="px-2 py-2 text-right">Cant.</th>
+                          <th className="px-2 py-2 text-right">Costo (S/)</th>
+                          <th className="px-2 py-2 text-right">Prorrateo/u</th>
+                          <th className="px-2 py-2 text-right">Costo Final S/</th>
+                          <th className="px-2 py-2 text-right">Subtotal S/</th>
+                          <th className="px-2 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {lines.map((line, idx) => {
+                          const calc = prorationPreview.items[idx];
+                          return (
+                            <tr key={line.product.id}>
+                              <td className="px-3 py-2">
+                                <p className="font-medium text-slate-900">{line.product.name}</p>
+                                <p className="font-mono text-[10px] text-slate-500">
+                                  {line.product.internalCode}
+                                </p>
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  value={line.quantity}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((l, i) =>
+                                        i === idx ? { ...l, quantity: Number(e.target.value) || 0 } : l
+                                      )
+                                    )
+                                  }
+                                  className="w-16 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={line.unitInvoiceCostOriginal}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((l, i) =>
+                                        i === idx
+                                          ? { ...l, unitInvoiceCostOriginal: Number(e.target.value) || 0 }
+                                          : l
+                                      )
+                                    )
+                                  }
+                                  className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono text-slate-600 tabular-nums">
+                                +S/ {(calc?.proratedExtraPerUnitPen || 0).toFixed(2)}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono font-semibold text-emerald-700 tabular-nums">
+                                S/ {(calc?.landedUnitCostPen || 0).toFixed(2)}
+                              </td>
+                              <td className="px-2 py-2 text-right font-mono font-medium text-slate-900 tabular-nums">
+                                S/ {(calc?.lineTotalPen || 0).toFixed(2)}
+                              </td>
+                              <td className="px-2 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLines((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="text-slate-400 hover:text-rose-600"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {lines.length === 0 && (
+                          <tr>
+                            <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
+                              Selecciona productos a la izquierda para calcular el prorrateo e ingresar mercadería.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-3 border-t border-slate-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Observaciones de compra o guía de remisión (opcional)..."
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs sm:max-w-md"
+                />
+                <button
+                  type="submit"
+                  disabled={busy || lines.length === 0}
+                  className={`inline-flex items-center justify-center gap-2 ${radiusClass} ${accent.primaryBtn} px-5 py-2.5 text-xs font-semibold transition disabled:opacity-50`}
+                >
+                  <PackageCheck className="h-4 w-4" />
+                  {busy ? 'Procesando ingreso...' : 'Confirmar Compra e Ingresar Stock'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Historial de compras */}
+          <div className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm`}>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Historial de Compras ({purchases.length})
+              </h3>
+              <span className="font-mono text-xs text-slate-500">Costo promedio ponderado actualizado</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Código / Fecha</th>
+                    <th className="px-3 py-2">Tipo · Documento</th>
+                    <th className="px-3 py-2">Proveedor</th>
+                    <th className="px-3 py-2">Sede · Almacén</th>
+                    <th className="px-3 py-2 text-right">Mercadería</th>
+                    <th className="px-3 py-2 text-right">Gastos Prorrat.</th>
+                    <th className="px-3 py-2 text-right">Total S/</th>
+                    <th className="px-3 py-2 text-right">Detalle</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {purchases.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50/60">
+                      <td className="px-3 py-2.5">
+                        <p className="font-mono font-semibold text-slate-900">{p.code}</p>
+                        <p className="text-[11px] text-slate-500">{formatTs(p.createdAt)}</p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-medium capitalize text-slate-800">
+                          {p.purchaseType === 'nacional' ? 'Compra Nacional' : p.purchaseType} ·{' '}
+                          {p.documentType.toUpperCase()}
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-500">
+                          {p.documentNumber} (S/ PEN)
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-medium text-slate-800">{p.supplierName}</p>
+                        <p className="font-mono text-[11px] text-slate-500">{p.supplierDocNumber}</p>
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-slate-700">
+                        {p.branchCode} · {p.warehouseCode}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        S/ {p.subtotalGoodsPen.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-amber-700 tabular-nums">
+                        +S/ {p.extraCostsTotalPen.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        S/ {p.totalLandedPen.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDetailPurchase(p)}
+                          className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                        >
+                          Ver ítems
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {purchases.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
+                        Aún no hay compras registradas.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: ÓRDENES DE COMPRA */}
+      {tab === 'orders' && (
+        <div className="space-y-6">
+          {canCreate && (
+            <form
+              onSubmit={handleCreateOrder}
+              className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm space-y-4`}
+            >
+              <h3 className="text-sm font-semibold text-slate-900">Nueva Orden de Compra</h3>
+              <div className="grid gap-3 md:grid-cols-3">
+                <select
+                  value={poSupplierId}
+                  onChange={(e) => setPoSupplierId(e.target.value)}
+                  required
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="">Proveedor...</option>
+                  {suppliers
+                    .filter((s) => s.isActive)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.businessName}
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  value={poBranchId}
+                  onChange={(e) => {
+                    setPoBranchId(e.target.value);
+                    setPoWarehouseId('');
+                  }}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                >
+                  {allowedBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={poWarehouseId || poWarehouses[0]?.id || ''}
+                  onChange={(e) => setPoWarehouseId(e.target.value)}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                >
+                  {poWarehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.code} — {w.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-12">
+                <div className="lg:col-span-5 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={poSearch}
+                      onChange={(e) => setPoSearch(e.target.value)}
+                      placeholder="Buscar producto para la orden..."
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    {canCreateProduct && (
+                      <button
+                        type="button"
+                        onClick={() => openQuickProductModal('order')}
+                        className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Nuevo
+                      </button>
+                    )}
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
+                    {poFilteredProducts.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          setPoItems((prev) => {
+                            const ex = prev.find((i) => i.product.id === p.id);
+                            if (ex) {
+                              return prev.map((i) =>
+                                i.product.id === p.id ? { ...i, quantity: i.quantity + 1 } : i
+                              );
+                            }
+                            return [
+                              ...prev,
+                              { product: p, quantity: 10, estimatedUnitCostPen: p.purchasePrice },
+                            ];
+                          })
+                        }
+                        className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-slate-50"
+                      >
+                        <span className="truncate font-medium text-slate-800">
+                          {p.internalCode} · {p.name}
+                        </span>
+                        <Plus className="h-3.5 w-3.5 text-slate-500" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 space-y-2">
+                  <div className="rounded-lg border border-slate-200 overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">Ítem</th>
+                          <th className="px-2 py-2 text-right">Cantidad</th>
+                          <th className="px-2 py-2 text-right">Costo Est. S/</th>
+                          <th className="px-2 py-2" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {poItems.map((it, idx) => (
+                          <tr key={it.product.id}>
+                            <td className="px-3 py-2 font-medium">{it.product.name}</td>
+                            <td className="px-2 py-2 text-right">
+                              <input
+                                type="number"
+                                min="1"
+                                value={it.quantity}
+                                onChange={(e) =>
+                                  setPoItems((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx ? { ...x, quantity: Number(e.target.value) || 0 } : x
+                                    )
+                                  )
+                                }
+                                className="w-16 rounded border border-slate-200 px-1.5 py-1 text-right font-mono"
+                              />
+                            </td>
+                            <td className="px-2 py-2 text-right">
+                              <input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                value={it.estimatedUnitCostPen}
+                                onChange={(e) =>
+                                  setPoItems((prev) =>
+                                    prev.map((x, i) =>
+                                      i === idx
+                                        ? { ...x, estimatedUnitCostPen: Number(e.target.value) || 0 }
+                                        : x
+                                    )
+                                  )
+                                }
+                                className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right font-mono"
+                              />
+                            </td>
+                            <td className="px-2 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPoItems((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="text-slate-400 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                        {poItems.length === 0 && (
+                          <tr>
+                            <td colSpan={4} className="p-6 text-center text-slate-400">
+                              Agrega productos para emitir la orden de compra.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3">
+                    <input
+                      value={poNotes}
+                      onChange={(e) => setPoNotes(e.target.value)}
+                      placeholder="Notas o plazo de entrega..."
+                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || poItems.length === 0}
+                      className={`shrink-0 ${radiusClass} ${accent.primaryBtn} px-4 py-2 text-xs font-semibold disabled:opacity-50`}
+                    >
+                      Emitir Orden
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </form>
+          )}
+
+          <div className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm`}>
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">Órdenes Emitidas</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Código</th>
+                    <th className="px-3 py-2">Proveedor</th>
+                    <th className="px-3 py-2">Sede · Almacén</th>
+                    <th className="px-3 py-2 text-right">Estimado</th>
+                    <th className="px-3 py-2">Estado</th>
+                    <th className="px-3 py-2 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {purchaseOrders.map((o) => (
+                    <tr key={o.id}>
+                      <td className="px-3 py-2.5 font-mono font-semibold text-slate-900">
+                        {o.code}
+                        <p className="font-sans text-[10px] font-normal text-slate-500">
+                          {formatTs(o.createdAt)}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2.5">{o.supplierName}</td>
+                      <td className="px-3 py-2.5 font-mono">
+                        {o.branchCode} · {o.warehouseCode}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                        S/ {o.totalEstimatedPen.toFixed(2)}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-[11px] uppercase">{o.status}</td>
+                      <td className="px-3 py-2.5 text-right space-x-1.5">
+                        {canAuthorize && o.status === 'pendiente' && user && profile && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updatePurchaseOrderStatus({
+                                actorUid: user.uid,
+                                actorName: profile.fullName,
+                                order: o,
+                                status: 'aprobada',
+                              })
+                            }
+                            className="rounded border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                          >
+                            Aprobar
+                          </button>
+                        )}
+                        {canCreate && (o.status === 'aprobada' || o.status === 'pendiente') && (
+                          <button
+                            type="button"
+                            onClick={() => applyOrderToPurchaseForm(o)}
+                            className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800"
+                          >
+                            Recibir compra <ArrowRight className="h-3 w-3" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PROVEEDORES */}
+      {tab === 'suppliers' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          {(canCreate || canEdit) && (
+            <form
+              onSubmit={handleSaveSupplier}
+              className={`lg:col-span-4 ${radiusClass} border border-slate-200 bg-white p-5 shadow-sm space-y-3 h-fit`}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {editingSupplier ? 'Editar Proveedor' : 'Nuevo Proveedor'}
+                </h3>
+                {editingSupplier && (
+                  <button
+                    type="button"
+                    onClick={() => loadSupplierForm(null)}
+                    className="text-xs text-slate-500 underline"
+                  >
+                    Cancelar
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <select
+                  value={supDocType}
+                  onChange={(e) => setSupDocType(e.target.value as SupplierDocType)}
+                  className="rounded-lg border border-slate-200 px-2 py-2 text-xs"
+                >
+                  <option value="ruc">RUC</option>
+                  <option value="dni">DNI</option>
+                  <option value="extranjero">Tax ID / Ext.</option>
+                </select>
+                <input
+                  value={supDocNum}
+                  onChange={(e) => setSupDocNum(e.target.value)}
+                  placeholder="N° Documento"
+                  required
+                  className="col-span-2 rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs"
+                />
+              </div>
+
+              <input
+                value={supName}
+                onChange={(e) => setSupName(e.target.value)}
+                placeholder="Razón social / Proveedor"
+                required
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              />
+              <input
+                value={supContact}
+                onChange={(e) => setSupContact(e.target.value)}
+                placeholder="Ejecutivo de contacto"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={supPhone}
+                  onChange={(e) => setSupPhone(e.target.value)}
+                  placeholder="Teléfono / WhatsApp"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                />
+                <input
+                  value={supEmail}
+                  onChange={(e) => setSupEmail(e.target.value)}
+                  placeholder="Correo electrónico"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <input
+                value={supAddress}
+                onChange={(e) => setSupAddress(e.target.value)}
+                placeholder="Dirección fiscal o país de origen"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              />
+              <input
+                value={supTerms}
+                onChange={(e) => setSupTerms(e.target.value)}
+                placeholder="Condición de pago (Ej. Contado, Crédito 30d)"
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              />
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={supActive}
+                  onChange={(e) => setSupActive(e.target.checked)}
+                />
+                Proveedor activo
+              </label>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className={`w-full ${radiusClass} ${accent.primaryBtn} py-2.5 text-xs font-semibold`}
+              >
+                {editingSupplier ? 'Actualizar Proveedor' : 'Guardar Proveedor'}
+              </button>
+            </form>
+          )}
+
+          <div
+            className={`${canCreate || canEdit ? 'lg:col-span-8' : 'lg:col-span-12'} ${radiusClass} border border-slate-200 bg-white p-5 shadow-sm`}
+          >
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">Directorio de Proveedores</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Documento</th>
+                    <th className="px-3 py-2">Razón Social</th>
+                    <th className="px-3 py-2">Contacto · Condición</th>
+                    <th className="px-3 py-2">Estado</th>
+                    <th className="px-3 py-2 text-right">Editar</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {suppliers.map((s) => (
+                    <tr key={s.id}>
+                      <td className="px-3 py-2.5 font-mono">
+                        {s.documentType.toUpperCase()} {s.documentNumber}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="font-medium text-slate-900">{s.businessName}</p>
+                        <p className="text-[11px] text-slate-500">{s.address || '—'}</p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <p className="text-slate-700">
+                          {s.contactName || '—'} · {s.phone || '—'}
+                        </p>
+                        <p className="text-[11px] text-slate-500">{s.paymentTerms}</p>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className={s.isActive ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                          {s.isActive ? 'Activo' : 'Inactivo'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => loadSupplierForm(s)}
+                            className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            Editar
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {suppliers.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-8 text-center text-slate-400">
+                        Registra tu primer proveedor para emitir compras.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DEVOLUCIONES A PROVEEDOR */}
+      {tab === 'returns' && (
+        <div className="space-y-6">
+          {canCreate && (
+            <form
+              onSubmit={handleCreateReturn}
+              className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm space-y-4`}
+            >
+              <h3 className="text-sm font-semibold text-slate-900">
+                Registrar Devolución de Mercadería a Proveedor
+              </h3>
+              <select
+                value={retPurchaseId}
+                onChange={(e) => {
+                  setRetPurchaseId(e.target.value);
+                  setRetQuantities({});
+                }}
+                required
+                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+              >
+                <option value="">Selecciona la compra de origen...</option>
+                {purchases.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.code} — {p.supplierName} ({p.warehouseCode} · S/ {p.totalLandedPen.toFixed(2)})
+                  </option>
+                ))}
+              </select>
+
+              {selectedReturnPurchase && (
+                <div className="space-y-3">
+                  <div className="overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">Producto</th>
+                          <th className="px-3 py-2 text-right">Cant. Comprada</th>
+                          <th className="px-3 py-2 text-right">Costo Aterrizado S/</th>
+                          <th className="px-3 py-2 text-right">Cant. a Devolver</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {selectedReturnPurchase.items.map((it) => (
+                          <tr key={it.productId}>
+                            <td className="px-3 py-2">
+                              <span className="font-mono text-slate-500">{it.productCode}</span> ·{' '}
+                              {it.productName}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">{it.quantity}</td>
+                            <td className="px-3 py-2 text-right font-mono">
+                              S/ {it.landedUnitCostPen.toFixed(2)}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <input
+                                type="number"
+                                min="0"
+                                max={it.quantity}
+                                step="0.01"
+                                value={retQuantities[it.productId] || ''}
+                                onChange={(e) =>
+                                  setRetQuantities((prev) => ({
+                                    ...prev,
+                                    [it.productId]: Math.min(
+                                      it.quantity,
+                                      Math.max(0, Number(e.target.value) || 0)
+                                    ),
+                                  }))
+                                }
+                                placeholder="0"
+                                className="w-20 rounded border border-slate-200 px-2 py-1 text-right font-mono"
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="flex flex-col gap-3 sm:flex-row">
+                    <input
+                      value={retReason}
+                      onChange={(e) => setRetReason(e.target.value)}
+                      required
+                      placeholder="Motivo de devolución (ej. falla de fábrica, mercadería trocada)..."
+                      className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className={`${radiusClass} bg-rose-700 px-5 py-2 text-xs font-semibold text-white hover:bg-rose-600`}
+                    >
+                      Confirmar Devolución y Descontar Stock
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          )}
+
+          <div className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm`}>
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">Historial de Devoluciones</h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Código</th>
+                    <th className="px-3 py-2">Compra · Proveedor</th>
+                    <th className="px-3 py-2">Sede · Almacén</th>
+                    <th className="px-3 py-2">Motivo</th>
+                    <th className="px-3 py-2 text-right">Total S/</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {supplierReturns.map((r) => (
+                    <tr key={r.id}>
+                      <td className="px-3 py-2.5 font-mono font-semibold">{r.code}</td>
+                      <td className="px-3 py-2.5">
+                        {r.purchaseCode} · {r.supplierName}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono">
+                        {r.branchCode} · {r.warehouseCode}
+                      </td>
+                      <td className="px-3 py-2.5 text-slate-600">{r.reason}</td>
+                      <td className="px-3 py-2.5 text-right font-mono font-semibold text-rose-700">
+                        S/ {r.totalPen.toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                  {supplierReturns.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-8 text-center text-slate-400">
+                        No se han registrado devoluciones a proveedores.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal detalle de compra prorrateada */}
+      {detailPurchase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+          <div className={`${radiusClass} w-full max-w-3xl bg-white p-6 shadow-xl space-y-4`}>
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <p className="font-mono text-xs text-slate-500">
+                  {detailPurchase.code} · {detailPurchase.documentType.toUpperCase()}{' '}
+                  {detailPurchase.documentNumber}
+                </p>
+                <h4 className="text-lg font-semibold text-slate-900">
+                  {detailPurchase.supplierName}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailPurchase(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 rounded-lg bg-slate-50 p-3 text-xs">
+              <div>
+                <span className="text-slate-500">Mercadería:</span>{' '}
+                <strong className="font-mono">S/ {detailPurchase.subtotalGoodsPen.toFixed(2)}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Gastos Prorrateados:</span>{' '}
+                <strong className="font-mono">S/ {detailPurchase.extraCostsTotalPen.toFixed(2)}</strong>
+              </div>
+              <div>
+                <span className="text-slate-500">Total Ingreso:</span>{' '}
+                <strong className="font-mono text-emerald-700">
+                  S/ {detailPurchase.totalLandedPen.toFixed(2)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2">Producto</th>
+                    <th className="px-2 py-2 text-right">Cant.</th>
+                    <th className="px-2 py-2 text-right">Costo Unit. (S/)</th>
+                    <th className="px-2 py-2 text-right">Prorrateo/u</th>
+                    <th className="px-2 py-2 text-right">Costo Final S/</th>
+                    <th className="px-2 py-2 text-right">Total S/</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {detailPurchase.items.map((it) => (
+                    <tr key={it.productId}>
+                      <td className="px-3 py-2">
+                        {it.productCode} · {it.productName}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono">{it.quantity}</td>
+                      <td className="px-2 py-2 text-right font-mono">
+                        {it.unitInvoiceCostOriginal.toFixed(2)}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono">
+                        +S/ {it.proratedExtraPerUnitPen.toFixed(2)}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono font-semibold text-emerald-700">
+                        S/ {it.landedUnitCostPen.toFixed(2)}
+                      </td>
+                      <td className="px-2 py-2 text-right font-mono">S/ {it.lineTotalPen.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {detailPurchase.extraCosts.length > 0 && (
+              <div className="text-xs text-slate-600">
+                <span className="font-medium text-slate-800">Desglose gastos:</span>{' '}
+                {detailPurchase.extraCosts
+                  .map((c) => `${c.label}: S/ ${c.amountPen.toFixed(2)}`)
+                  .join(' · ')}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal rápido: Registrar producto nuevo directo en la compra */}
+      {quickProdModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 overflow-y-auto">
+          <div className={`${radiusClass} w-full max-w-xl bg-white p-6 shadow-xl my-8 space-y-4`}>
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h4 className="text-base font-semibold text-slate-900">
+                  Registrar Producto Nuevo en Compra
+                </h4>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Se guardará en Productos, Precios y Packs y pasará al almacén{' '}
+                  <strong className="font-mono text-slate-700">
+                    {effectiveWarehouse?.code || 'seleccionado'}
+                  </strong>{' '}
+                  al confirmar la compra.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuickProdModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {qpError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {qpError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveQuickProduct} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Nombre del producto *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={qpName}
+                  onChange={(e) => setQpName(e.target.value)}
+                  placeholder="Ej. Hervidor Eléctrico Acero 1.8L"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-medium text-slate-700">
+                      Código interno / SKU (opcional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setQpSku(computeNextCorrelativeSkuFromList(products))}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 hover:text-emerald-800"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      Autogenerar
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={qpSku}
+                    onChange={(e) => setQpSku(e.target.value.toUpperCase())}
+                    placeholder={`Automático (${computeNextCorrelativeSkuFromList(products)})`}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Código de barras (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={qpBarcode}
+                    onChange={(e) => setQpBarcode(e.target.value)}
+                    placeholder="7751234567890"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Categoría</label>
+                  <select
+                    value={qpCatId}
+                    onChange={(e) => setQpCatId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="">Sin categoría</option>
+                    {categories
+                      .filter((c) => c.isActive)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Marca</label>
+                  <select
+                    value={qpBrandId}
+                    onChange={(e) => setQpBrandId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                  >
+                    <option value="">Sin marca</option>
+                    {brands
+                      .filter((b) => b.isActive)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Unidad</label>
+                  <select
+                    value={qpUnit}
+                    onChange={(e) => setQpUnit(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                  >
+                    {UNIT_OF_MEASURE_OPTIONS.map((u) => (
+                      <option key={u.code} value={u.code}>
+                        {u.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <label className="block font-medium text-slate-700 mb-2">
+                  Imagen del producto desde el equipo (opcional)
+                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  {isDisplayableProductImage(qpImageUrl) ? (
+                    <img
+                      src={qpImageUrl}
+                      alt={qpName || 'Vista previa'}
+                      className="h-12 w-12 rounded-md border border-slate-200 object-cover bg-white shrink-0"
+                    />
+                  ) : (
+                    <div className="h-12 w-12 rounded-md border border-slate-200 bg-white flex items-center justify-center shrink-0">
+                      <Package className="h-5 w-5 text-slate-400" />
+                    </div>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    {qpImageBusy ? 'Procesando...' : 'Elegir imagen...'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleQuickProductImage}
+                      disabled={qpImageBusy}
+                      className="hidden"
+                    />
+                  </label>
+                  {qpImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setQpImageUrl('')}
+                      className="text-xs text-rose-600 hover:underline"
+                    >
+                      Quitar
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Cant. compra *</label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    required
+                    value={qpQty}
+                    onChange={(e) => setQpQty(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Costo S/ *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={qpPurchasePrice}
+                    onChange={(e) => setQpPurchasePrice(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">P. Venta S/ *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={qpSalePrice}
+                    onChange={(e) => setQpSalePrice(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">P. Mayor S/</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={qpWholesalePrice}
+                    onChange={(e) => setQpWholesalePrice(e.target.value)}
+                    placeholder="Igual"
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Stock mín.</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={qpMinStock}
+                    onChange={(e) => setQpMinStock(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setQuickProdModalOpen(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={qpBusy || qpImageBusy}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold ${accent.primaryBtn} disabled:opacity-50`}
+                >
+                  {qpBusy ? 'Guardando...' : 'Guardar Producto y Agregar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
