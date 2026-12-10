@@ -10,7 +10,7 @@ WORKDIR /app
 
 # Node dependencies (devDependencies are needed for vite build and tsx)
 COPY package.json ./
-RUN npm install --no-audit --no-fund
+RUN npm install --legacy-peer-deps --no-audit --no-fund
 
 # PHP dependencies (Greenter)
 COPY sunat/composer.json ./sunat/composer.json
