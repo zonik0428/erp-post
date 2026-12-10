@@ -14,7 +14,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { sha256Hex } from '../lib/authUtils.ts';
-import { db } from '../lib/firebase.ts';
+import { auth, db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
@@ -1078,6 +1078,8 @@ export function buildNubefactPayload(params: {
   customerDocType: string;
   customerDocNumber: string;
   customerName: string;
+  customerAddress?: string;
+  customerEmail?: string;
   items: SaleRecord['items'];
   total: number;
   taxTotal: number;
@@ -1085,21 +1087,51 @@ export function buildNubefactPayload(params: {
 }): Record<string, unknown> {
   const tipoDeComprobante =
     params.documentType === 'factura' ? 1 : params.documentType === 'boleta' ? 2 : 3;
-  const clienteTipoDoc =
+  const clienteTipoDoc: number | string =
     params.customerDocType === 'ruc'
       ? 6
       : params.customerDocType === 'dni'
         ? 1
         : params.customerDocType === 'ce'
           ? 4
-          : 0;
-  const totalGravada = round2(params.total - params.taxTotal);
-  const nowLima = new Date().toLocaleDateString('es-PE', {
+          : '-';
+
+  const limaParts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'America/Lima',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
+  }).formatToParts(new Date());
+  const dayP = limaParts.find((p) => p.type === 'day')?.value ?? '01';
+  const monthP = limaParts.find((p) => p.type === 'month')?.value ?? '01';
+  const yearP = limaParts.find((p) => p.type === 'year')?.value ?? '2026';
+  const fechaEmision = `${dayP}-${monthP}-${yearP}`;
+
+  const builtItems = params.items.map((it) => {
+    const qty = Math.max(0.001, round3(it.quantity));
+    const lineTotal = round2(Math.max(0.01, it.lineTotal));
+    const precioUnitarioNet = round4(lineTotal / qty);
+    const valorUnitario = round4(precioUnitarioNet / 1.18);
+    const subtotalItem = round2(lineTotal / 1.18);
+    const igvItem = round2(lineTotal - subtotalItem);
+    return {
+      unidad_de_medida: it.unitOfMeasure === 'KG' ? 'KGM' : 'NIU',
+      codigo: it.productCode,
+      descripcion: it.productName,
+      cantidad: qty,
+      valor_unitario: valorUnitario,
+      precio_unitario: round2(precioUnitarioNet),
+      descuento: '',
+      subtotal: subtotalItem,
+      tipo_de_igv: 1,
+      igv: igvItem,
+      total: lineTotal,
+    };
   });
+
+  const totalGravada = round2(builtItems.reduce((acc, it) => acc + it.subtotal, 0));
+  const totalIgv = round2(builtItems.reduce((acc, it) => acc + it.igv, 0));
+  const totalConIgv = round2(totalGravada + totalIgv);
 
   const payload: Record<string, unknown> = {
     operacion: 'generar_comprobante',
@@ -1108,48 +1140,133 @@ export function buildNubefactPayload(params: {
     numero: params.correlative,
     sunat_transaction: 1,
     cliente_tipo_de_documento: clienteTipoDoc,
-    cliente_numero_de_documento: params.customerDocNumber,
+    cliente_numero_de_documento: clienteTipoDoc === '-' ? '00000000' : params.customerDocNumber,
     cliente_denominacion: params.customerName,
-    fecha_de_emision: nowLima,
+    cliente_direccion: truncate(params.customerAddress || '-', 200),
+    cliente_email: truncate(params.customerEmail || '', 160),
+    fecha_de_emision: fechaEmision,
     moneda: 1,
     porcentaje_de_igv: 18.0,
     total_gravada: totalGravada,
-    total_igv: params.taxTotal,
-    total: params.total,
+    total_igv: totalIgv,
+    total: totalConIgv,
     enviar_automaticamente_a_la_sunat: true,
     enviar_automaticamente_al_cliente: false,
     formato_de_pdf: 'TICKET',
-    emisor_ruc: params.company.ruc,
-    emisor_razon_social: params.company.businessName,
-    items: params.items.map((it) => {
-      const valorUnitario = round4(it.unitPrice / 1.18);
-      const subtotalItem = round2(it.lineTotal / 1.18);
-      const igvItem = round2(it.lineTotal - subtotalItem);
-      return {
-        unidad_de_medida: it.unitOfMeasure === 'KG' ? 'KGM' : 'NIU',
-        codigo: it.productCode,
-        descripcion: it.productName,
-        cantidad: it.quantity,
-        valor_unitario: valorUnitario,
-        precio_unitario: it.unitPrice,
-        descuento: it.discountAmount > 0 ? it.discountAmount : '',
-        subtotal: subtotalItem,
-        tipo_de_igv: 1,
-        igv: igvItem,
-        total: it.lineTotal,
-      };
-    }),
+    items: builtItems,
   };
 
   if (params.documentType === 'nota_credito' && params.relatedDoc) {
     payload.documento_que_se_modifica_tipo = params.relatedDoc.documentType === 'factura' ? 1 : 2;
     payload.documento_que_se_modifica_serie = params.relatedDoc.series;
     payload.documento_que_se_modifica_numero = params.relatedDoc.correlative;
-    payload.tipo_de_nota_de_credito = 1; // Anulación de la operación
+    payload.tipo_de_nota_de_credito = 1;
     payload.motivo = params.relatedDoc.reason;
   }
 
   return payload;
+}
+
+function shouldTransmitToExternalPse(company: CompanySettings): boolean {
+  if (company.pseProvider === 'interno') return false;
+  const url = (company.pseEndpointUrl || '').trim();
+  if (company.pseMode === 'produccion') return true;
+  return url.startsWith('https://') && !url.includes('demo-homologacion');
+}
+
+interface SunatProxyEmitResult {
+  pseStatus: SunatPseStatus;
+  pseMessage: string;
+  pseHash: string;
+  pdfUrl: string;
+  xmlUrl: string;
+  cdrUrl: string;
+  qrCodeString: string;
+}
+
+async function sendPayloadToSunatProxy(params: {
+  endpointUrl: string;
+  payloadObj: Record<string, unknown>;
+  fallbackHash: string;
+}): Promise<SunatProxyEmitResult> {
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    return {
+      pseStatus: 'pending_send',
+      pseMessage: 'Sesión expirada; vuelve a iniciar sesión y usa Reenviar en Facturación SUNAT.',
+      pseHash: params.fallbackHash,
+      pdfUrl: '',
+      xmlUrl: '',
+      cdrUrl: '',
+      qrCodeString: '',
+    };
+  }
+
+  try {
+    const res = await fetch('/api/sunat/emit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        endpointUrl: params.endpointUrl,
+        payload: params.payloadObj,
+      }),
+    });
+
+    let body: {
+      ok?: boolean;
+      missingToken?: boolean;
+      pseStatus?: SunatPseStatus;
+      pseMessage?: string;
+      error?: string;
+      hash?: string;
+      pdfUrl?: string;
+      xmlUrl?: string;
+      cdrUrl?: string;
+      qrCodeString?: string;
+    } = {};
+
+    try {
+      body = (await res.json()) as typeof body;
+    } catch {
+      body = {};
+    }
+
+    if (body.ok) {
+      return {
+        pseStatus: body.pseStatus || 'sent_accepted',
+        pseMessage: truncate(body.pseMessage || 'Aceptado por SUNAT vía PSE.', 300),
+        pseHash: truncate(body.hash || params.fallbackHash, 128),
+        pdfUrl: truncate(body.pdfUrl || '', 500),
+        xmlUrl: truncate(body.xmlUrl || '', 500),
+        cdrUrl: truncate(body.cdrUrl || '', 500),
+        qrCodeString: truncate(body.qrCodeString || '', 600),
+      };
+    }
+
+    const errMsg = body.pseMessage || body.error || `Error HTTP ${res.status} al transmitir al PSE.`;
+    return {
+      pseStatus: body.missingToken || res.status >= 500 ? 'pending_send' : body.pseStatus || 'observed',
+      pseMessage: truncate(errMsg, 300),
+      pseHash: params.fallbackHash,
+      pdfUrl: '',
+      xmlUrl: '',
+      cdrUrl: '',
+      qrCodeString: '',
+    };
+  } catch {
+    return {
+      pseStatus: 'pending_send',
+      pseMessage: 'No se pudo contactar al servidor PSE. Reintenta con Reenviar en Facturación SUNAT.',
+      pseHash: params.fallbackHash,
+      pdfUrl: '',
+      xmlUrl: '',
+      cdrUrl: '',
+      qrCodeString: '',
+    };
+  }
 }
 
 export async function emitSunatDocumentForSale(params: {
@@ -1157,7 +1274,6 @@ export async function emitSunatDocumentForSale(params: {
   company: CompanySettings;
   actorUid: string;
   actorName: string;
-  ephemeralBearerToken?: string;
 }): Promise<SunatDocumentRecord | null> {
   if (params.sale.documentType === 'ticket') return null;
 
@@ -1176,45 +1292,34 @@ export async function emitSunatDocumentForSale(params: {
   });
 
   const payloadJson = JSON.stringify(payloadObj, null, 2).slice(0, 19800);
+  const fallbackHash = await computeDeterministicHash(
+    `${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
+  );
+
   let pseStatus: SunatPseStatus = 'sent_accepted';
   let pseMessage =
     params.company.pseProvider === 'interno'
       ? 'Comprobante registrado internamente (sin transmisión PSE externa).'
-      : `Aceptado en homologación Sandbox (${params.company.pseProvider}) · CDR simulado OK.`;
-  const pseHash = await computeDeterministicHash(
-    `${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
-  );
+      : `Simulación local (${params.company.pseProvider}). Configura tu Ruta y Token NubeFact para envío real.`;
+  let pseHash = fallbackHash;
+  let pdfUrl = '';
+  let xmlUrl = '';
+  let cdrUrl = '';
+  let qrCodeString = '';
 
-  if (
-    params.company.pseMode === 'produccion' &&
-    params.company.pseProvider === 'nubefact_prod' &&
-    params.company.pseEndpointUrl.startsWith('https://')
-  ) {
-    if (params.ephemeralBearerToken?.trim()) {
-      try {
-        const res = await fetch(params.company.pseEndpointUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Token token="${params.ephemeralBearerToken.trim()}"`,
-          },
-          body: JSON.stringify(payloadObj),
-        });
-        if (res.ok) {
-          pseStatus = 'sent_accepted';
-          pseMessage = `Transmitido y aceptado por PSE (${res.status}).`;
-        } else {
-          pseStatus = 'observed';
-          pseMessage = `PSE devolvió HTTP ${res.status}. Reintenta desde Facturación SUNAT.`;
-        }
-      } catch {
-        pseStatus = 'pending_send';
-        pseMessage = 'Bloqueo CORS o sin respuesta de red hacia PSE desde navegador; requiere proxy backend.';
-      }
-    } else {
-      pseStatus = 'pending_send';
-      pseMessage = 'Modo producción activo sin token en sesión; pendiente de envío al PSE.';
-    }
+  if (shouldTransmitToExternalPse(params.company)) {
+    const proxyRes = await sendPayloadToSunatProxy({
+      endpointUrl: params.company.pseEndpointUrl,
+      payloadObj,
+      fallbackHash,
+    });
+    pseStatus = proxyRes.pseStatus;
+    pseMessage = proxyRes.pseMessage;
+    pseHash = proxyRes.pseHash;
+    pdfUrl = proxyRes.pdfUrl;
+    xmlUrl = proxyRes.xmlUrl;
+    cdrUrl = proxyRes.cdrUrl;
+    qrCodeString = proxyRes.qrCodeString;
   }
 
   const sunatDocId = sanitizeDocId(`sunat_${params.sale.id}`);
@@ -1239,6 +1344,10 @@ export async function emitSunatDocumentForSale(params: {
       pseMessage: truncate(pseMessage, 300),
       pseHash,
       psePayloadJson: payloadJson,
+      pdfUrl,
+      xmlUrl,
+      cdrUrl,
+      qrCodeString,
       relatedFullNumber: '',
       creditNoteReason: '',
       restocked: false,
@@ -1267,6 +1376,10 @@ export async function emitSunatDocumentForSale(params: {
       pseMessage,
       pseHash,
       psePayloadJson: payloadJson,
+      pdfUrl,
+      xmlUrl,
+      cdrUrl,
+      qrCodeString,
       relatedFullNumber: '',
       creditNoteReason: '',
       restocked: false,
@@ -1285,44 +1398,41 @@ export async function resendSunatDocument(params: {
   company: CompanySettings;
   actorUid: string;
   actorName: string;
-  ephemeralBearerToken?: string;
 }): Promise<{ pseStatus: SunatPseStatus; pseMessage: string }> {
-  let pseStatus: SunatPseStatus = 'sent_accepted';
-  let pseMessage = `Reenviado y validado en ${params.company.pseProvider} (${new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima' })}).`;
-  const pseHash =
+  const fallbackHash =
     params.docRecord.pseHash ||
     (await computeDeterministicHash(
       `${params.company.ruc}|${params.docRecord.fullNumber}|${params.docRecord.total}`
     ));
 
-  if (
-    params.company.pseMode === 'produccion' &&
-    params.company.pseProvider === 'nubefact_prod' &&
-    params.company.pseEndpointUrl.startsWith('https://')
-  ) {
-    if (!params.ephemeralBearerToken?.trim()) {
-      throw new Error('Ingresa el token PSE en sesión para enviar en modo producción.');
-    }
+  let pseStatus: SunatPseStatus = 'sent_accepted';
+  let pseMessage = `Validado en simulación local (${params.company.pseProvider}) · ${new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima' })}.`;
+  let pseHash = fallbackHash;
+  let pdfUrl = params.docRecord.pdfUrl || '';
+  let xmlUrl = params.docRecord.xmlUrl || '';
+  let cdrUrl = params.docRecord.cdrUrl || '';
+  let qrCodeString = params.docRecord.qrCodeString || '';
+
+  if (shouldTransmitToExternalPse(params.company)) {
+    let payloadObj: Record<string, unknown>;
     try {
-      const res = await fetch(params.company.pseEndpointUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Token token="${params.ephemeralBearerToken.trim()}"`,
-        },
-        body: params.docRecord.psePayloadJson,
-      });
-      if (res.ok) {
-        pseStatus = 'sent_accepted';
-        pseMessage = `Reenviado y aceptado por PSE (${res.status}).`;
-      } else {
-        pseStatus = 'observed';
-        pseMessage = `PSE respondió HTTP ${res.status}.`;
-      }
+      payloadObj = JSON.parse(params.docRecord.psePayloadJson) as Record<string, unknown>;
     } catch {
-      pseStatus = 'observed';
-      pseMessage = 'Error de red/CORS al conectar directamente desde navegador; usa proxy backend en producción.';
+      throw new Error('El JSON guardado de este comprobante no es válido para reenviar.');
     }
+
+    const proxyRes = await sendPayloadToSunatProxy({
+      endpointUrl: params.company.pseEndpointUrl,
+      payloadObj,
+      fallbackHash,
+    });
+    pseStatus = proxyRes.pseStatus;
+    pseMessage = proxyRes.pseMessage;
+    pseHash = proxyRes.pseHash;
+    if (proxyRes.pdfUrl) pdfUrl = proxyRes.pdfUrl;
+    if (proxyRes.xmlUrl) xmlUrl = proxyRes.xmlUrl;
+    if (proxyRes.cdrUrl) cdrUrl = proxyRes.cdrUrl;
+    if (proxyRes.qrCodeString) qrCodeString = proxyRes.qrCodeString;
   }
 
   try {
@@ -1330,6 +1440,10 @@ export async function resendSunatDocument(params: {
       pseStatus,
       pseMessage: truncate(pseMessage, 300),
       pseHash,
+      pdfUrl,
+      xmlUrl,
+      cdrUrl,
+      qrCodeString,
       updatedAt: serverTimestamp(),
     });
 
@@ -1343,7 +1457,7 @@ export async function resendSunatDocument(params: {
       branchCode: params.docRecord.branchCode,
       previousValues: { pseStatus: params.docRecord.pseStatus },
       newValues: { pseStatus, pseMessage },
-      result: 'success',
+      result: pseStatus === 'sent_accepted' ? 'success' : 'error',
       summary: `Reenvío PSE de ${params.docRecord.fullNumber}: ${pseStatus}.`,
     });
 
@@ -1378,9 +1492,11 @@ export async function issueSunatCreditNote(params: {
     : null;
 
   let ncFullNumber = '';
+  let ncPayloadObj: Record<string, unknown> | null = null;
+  let preHash = '';
 
   try {
-    const preHash = await computeDeterministicHash(
+    preHash = await computeDeterministicHash(
       `NC|${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${Date.now()}`
     );
 
@@ -1413,6 +1529,7 @@ export async function issueSunatCreditNote(params: {
           reason: cleanReason,
         },
       });
+      ncPayloadObj = payloadObj;
 
       const sortedItems = [...params.sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
       const balReads = params.restockItems
@@ -1477,6 +1594,8 @@ export async function issueSunatCreditNote(params: {
         updatedAt: serverTimestamp(),
       });
 
+      const willTransmit = shouldTransmitToExternalPse(params.company);
+
       tx.set(ncRef, {
         saleId: params.sale.id,
         branchId: params.sale.branchId,
@@ -1491,10 +1610,16 @@ export async function issueSunatCreditNote(params: {
         total: params.sale.total,
         taxTotal: params.sale.taxTotal,
         pseProvider: params.company.pseProvider,
-        pseStatus: 'sent_accepted',
-        pseMessage: `Nota de Crédito ${ncFullNumber} generada (${params.company.pseProvider}).`,
+        pseStatus: willTransmit ? 'pending_send' : 'sent_accepted',
+        pseMessage: willTransmit
+          ? 'Transmitiendo Nota de Crédito al PSE...'
+          : `Nota de Crédito ${ncFullNumber} generada (${params.company.pseProvider}).`,
         pseHash: preHash,
         psePayloadJson: JSON.stringify(payloadObj, null, 2).slice(0, 19800),
+        pdfUrl: '',
+        xmlUrl: '',
+        cdrUrl: '',
+        qrCodeString: '',
         relatedFullNumber: params.sale.fullNumber,
         creditNoteReason: cleanReason,
         restocked: params.restockItems,
@@ -1504,6 +1629,24 @@ export async function issueSunatCreditNote(params: {
         updatedAt: serverTimestamp(),
       });
     });
+
+    if (ncPayloadObj && shouldTransmitToExternalPse(params.company)) {
+      const proxyRes = await sendPayloadToSunatProxy({
+        endpointUrl: params.company.pseEndpointUrl,
+        payloadObj: ncPayloadObj,
+        fallbackHash: preHash,
+      });
+      await updateDoc(ncRef, {
+        pseStatus: proxyRes.pseStatus,
+        pseMessage: truncate(proxyRes.pseMessage, 300),
+        pseHash: proxyRes.pseHash,
+        pdfUrl: proxyRes.pdfUrl,
+        xmlUrl: proxyRes.xmlUrl,
+        cdrUrl: proxyRes.cdrUrl,
+        qrCodeString: proxyRes.qrCodeString,
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     await recordAuditLog({
       actorUid: params.actorUid,

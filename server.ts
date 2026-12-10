@@ -324,6 +324,154 @@ async function startServer() {
     }
   });
 
+  const ALLOWED_PSE_HOSTS = new Set(['api.nubefact.com', 'demo.nubefact.com']);
+
+  function resolveSafePseEndpoint(rawUrl: unknown): string {
+    const serverOverride = (process.env.SUNAT_PSE_URL || '').trim();
+    const candidate = serverOverride || (typeof rawUrl === 'string' ? rawUrl.trim() : '');
+    if (!candidate) {
+      throw new Error('Configura la URL Endpoint de NubeFact en Configuración → Facturación SUNAT.');
+    }
+    if (candidate.includes('demo-homologacion')) {
+      throw new Error('Reemplaza la URL de ejemplo por la Ruta real que te entrega NubeFact en tu panel API.');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      throw new Error('La URL del proveedor PSE no tiene un formato válido.');
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_PSE_HOSTS.has(parsed.hostname.toLowerCase())) {
+      throw new Error('Host PSE no permitido. Usa la URL oficial HTTPS de NubeFact (api.nubefact.com).');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('La URL PSE no debe contener credenciales embebidas.');
+    }
+    return parsed.toString();
+  }
+
+  function sanitizeHttpsLink(val: unknown, maxLen = 500): string {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim();
+    if (!trimmed.startsWith('https://')) return '';
+    return trimmed.slice(0, maxLen);
+  }
+
+  app.post('/api/sunat/emit', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+
+    const uid = await verifyFirebaseAuthHeader(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: 'Sesión no válida. Vuelve a iniciar sesión en el ERP.' });
+      return;
+    }
+
+    const pseToken = (process.env.SUNAT_PSE_TOKEN || '').trim();
+    if (!pseToken) {
+      res.status(503).json({
+        ok: false,
+        missingToken: true,
+        error:
+          'Falta configurar la variable SUNAT_PSE_TOKEN en el servidor (Railway / .env). El comprobante quedó guardado como pendiente.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      endpointUrl?: unknown;
+      payload?: unknown;
+    };
+
+    let targetUrl = '';
+    try {
+      targetUrl = resolveSafePseEndpoint(body.endpointUrl);
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'URL PSE inválida.',
+      });
+      return;
+    }
+
+    if (!body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
+      res.status(400).json({ ok: false, error: 'El payload JSON del comprobante es inválido.' });
+      return;
+    }
+
+    const payloadObj = body.payload as Record<string, unknown>;
+    if (typeof payloadObj.operacion !== 'string' || !payloadObj.serie || !payloadObj.numero) {
+      res.status(400).json({ ok: false, error: 'Faltan campos obligatorios del comprobante (operacion, serie, numero).' });
+      return;
+    }
+
+    try {
+      const pseResp = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Token token="${pseToken}"`,
+        },
+        body: JSON.stringify(payloadObj),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      const rawText = await pseResp.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+
+      const apiErrors = normalizeText(data.errors, 280);
+      if (!pseResp.ok || apiErrors) {
+        const msg =
+          apiErrors ||
+          (pseResp.status === 401 || pseResp.status === 403
+            ? 'Token de NubeFact (SUNAT_PSE_TOKEN) inválido o no corresponde a esa Ruta.'
+            : `NubeFact devolvió HTTP ${pseResp.status}.`);
+        res.status(200).json({
+          ok: false,
+          pseStatus: 'observed',
+          pseMessage: msg,
+          hash: '',
+          pdfUrl: '',
+          xmlUrl: '',
+          cdrUrl: '',
+          qrCodeString: '',
+        });
+        return;
+      }
+
+      const acceptedBySunat = Boolean(data.aceptada_por_sunat);
+      const sunatDesc =
+        normalizeText(data.sunat_description, 280) ||
+        normalizeText(data.sunat_note, 280) ||
+        (acceptedBySunat
+          ? 'Comprobante transmitido y aceptado por SUNAT vía NubeFact.'
+          : 'Comprobante recibido por NubeFact; pendiente de confirmación SUNAT.');
+
+      res.json({
+        ok: true,
+        acceptedBySunat,
+        pseStatus: acceptedBySunat ? 'sent_accepted' : 'observed',
+        pseMessage: sunatDesc,
+        hash: normalizeText(data.codigo_hash, 128),
+        pdfUrl: sanitizeHttpsLink(data.enlace_del_pdf || data.enlace, 500),
+        xmlUrl: sanitizeHttpsLink(data.enlace_del_xml, 500),
+        cdrUrl: sanitizeHttpsLink(data.enlace_del_cdr, 500),
+        qrCodeString: normalizeText(data.cadena_para_codigo_qr, 600),
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        pseStatus: 'pending_send',
+        error: 'No se pudo conectar con NubeFact en este momento. Intenta reenviar en unos segundos.',
+      });
+    }
+  });
+
   const distDir = path.resolve(__dirname, 'dist');
   const distIndex = path.join(distDir, 'index.html');
   const isProduction =

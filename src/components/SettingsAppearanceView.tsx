@@ -630,9 +630,9 @@ export function SettingsAppearanceView() {
           <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-start gap-2.5">
             <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0" />
             <div>
-              <p className="font-semibold">Arquitectura segura del Adaptador PSE (Nubefact / SUNAT)</p>
+              <p className="font-semibold">Conexión segura vía servidor con NubeFact (DEMO y Producción)</p>
               <p className="mt-0.5 text-[11px] opacity-90">
-                Por seguridad, las llaves o tokens secretos del PSE nunca se guardan en Firestore. En modo <strong>Sandbox</strong> el ERP genera el JSON oficial Nubefact v1 y hash CDR determinístico automáticamente; en modo <strong>Producción</strong> el token se ingresa solo en memoria de sesión en el módulo Ventas y SUNAT (o mediante proxy backend en despliegue VPS).
+                Tu token secreto (<code>SUNAT_PSE_TOKEN</code>) nunca se guarda en la base de datos ni se expone en el navegador: se configura en las variables secretas del servidor (Railway o archivo <code>.env</code>). Pega abajo la <strong>Ruta</strong> que te entrega NubeFact para activar el envío automático y guardar los enlaces oficiales de PDF, XML y CDR.
               </p>
             </div>
           </div>
@@ -646,9 +646,9 @@ export function SettingsAppearanceView() {
                 onChange={(e) => setCompanyForm((p) => ({ ...p, pseProvider: e.target.value as SunatPseProvider }))}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="nubefact_sandbox">Nubefact Sandbox / Homologación</option>
-                <option value="nubefact_prod">Nubefact API Producción (JSON v1)</option>
-                <option value="interno">Registro Interno (Sin transmisión externa)</option>
+                <option value="nubefact_sandbox">NubeFact DEMO / Pruebas (Beta SUNAT)</option>
+                <option value="nubefact_prod">NubeFact Producción (SUNAT Real)</option>
+                <option value="interno">Solo Registro Interno (Sin envío externo)</option>
               </select>
             </div>
             <div>
@@ -661,8 +661,8 @@ export function SettingsAppearanceView() {
                 }
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="sandbox">Sandbox (Pruebas / Homologación)</option>
-                <option value="produccion">Producción (Envío API HTTPS)</option>
+                <option value="sandbox">Pruebas / DEMO (sin valor tributario)</option>
+                <option value="produccion">Producción (SUNAT Real)</option>
               </select>
             </div>
           </div>

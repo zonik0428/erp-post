@@ -869,6 +869,10 @@ export interface SunatDocumentRecord {
   pseMessage: string;
   pseHash: string;
   psePayloadJson: string;
+  pdfUrl?: string;
+  xmlUrl?: string;
+  cdrUrl?: string;
+  qrCodeString?: string;
   relatedFullNumber: string;
   creditNoteReason: string;
   restocked: boolean;

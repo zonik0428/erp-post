@@ -102,7 +102,6 @@ export function CashControlSalesView({
     can('reportes', 'ver');
 
   const [subTab, setSubTab] = useState<SubTab>('turnos');
-  const [ephemeralPseToken, setEphemeralPseToken] = useState('');
   const [inspectJsonDoc, setInspectJsonDoc] = useState<SunatDocumentRecord | null>(null);
   const [ncSaleTarget, setNcSaleTarget] = useState<SaleRecord | null>(null);
   const [ncSeriesId, setNcSeriesId] = useState('');
@@ -1441,18 +1440,12 @@ export function CashControlSalesView({
             </div>
           </div>
 
-          {companySettings.pseMode === 'produccion' && (
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <span className="text-amber-900">
-                Modo Producción PSE activo. El token se mantiene solo en memoria de esta sesión (nunca se guarda en Firestore).
+          {companySettings.pseProvider !== 'interno' && (
+            <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex items-center justify-between gap-3 text-xs text-blue-900">
+              <span>
+                Envío directo desde tu servidor activo. Para emitir en NubeFact (DEMO o Producción), verifica tu Ruta en{' '}
+                <strong>Configuración → Facturación SUNAT</strong> y la variable <code>SUNAT_PSE_TOKEN</code> en Railway.
               </span>
-              <input
-                type="password"
-                value={ephemeralPseToken}
-                onChange={(e) => setEphemeralPseToken(e.target.value)}
-                placeholder="Token Bearer PSE temporal..."
-                className="px-3 py-1.5 bg-white border border-amber-300 rounded-md font-mono text-xs sm:w-64"
-              />
             </div>
           )}
 
@@ -1481,14 +1474,18 @@ export function CashControlSalesView({
                         if (!profile) return;
                         setBusy(true);
                         try {
-                          await emitSunatDocumentForSale({
+                          const docRes = await emitSunatDocumentForSale({
                             sale: s,
                             company: { ...companySettings, updatedByUid: profile.uid },
                             actorUid: profile.uid,
                             actorName: profile.fullName,
-                            ephemeralBearerToken: ephemeralPseToken,
                           });
-                          setFeedback({ type: 'ok', text: `${s.fullNumber} enviado al adaptador PSE.` });
+                          setFeedback({
+                            type: docRes?.pseStatus === 'sent_accepted' ? 'ok' : 'err',
+                            text: docRes
+                              ? `${s.fullNumber}: ${docRes.pseMessage}`
+                              : `${s.fullNumber} enviado al adaptador PSE.`,
+                          });
                         } catch (err) {
                           setFeedback({ type: 'err', text: extractReadableError(err) });
                         } finally {
@@ -1569,6 +1566,36 @@ export function CashControlSalesView({
                             </p>
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                            {d.pdfUrl && d.pdfUrl.startsWith('https://') && (
+                              <a
+                                href={d.pdfUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block px-2 py-1 border border-emerald-200 bg-emerald-50 rounded text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
+                              >
+                                PDF
+                              </a>
+                            )}
+                            {d.xmlUrl && d.xmlUrl.startsWith('https://') && (
+                              <a
+                                href={d.xmlUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                XML
+                              </a>
+                            )}
+                            {d.cdrUrl && d.cdrUrl.startsWith('https://') && (
+                              <a
+                                href={d.cdrUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                CDR
+                              </a>
+                            )}
                             <button
                               type="button"
                               onClick={() => setInspectJsonDoc(d)}
@@ -1589,9 +1616,11 @@ export function CashControlSalesView({
                                       company: { ...companySettings, updatedByUid: profile.uid },
                                       actorUid: profile.uid,
                                       actorName: profile.fullName,
-                                      ephemeralBearerToken: ephemeralPseToken,
                                     });
-                                    setFeedback({ type: 'ok', text: `${d.fullNumber}: ${res.pseMessage}` });
+                                    setFeedback({
+                                      type: res.pseStatus === 'sent_accepted' ? 'ok' : 'err',
+                                      text: `${d.fullNumber}: ${res.pseMessage}`,
+                                    });
                                   } catch (err) {
                                     setFeedback({ type: 'err', text: extractReadableError(err) });
                                   } finally {

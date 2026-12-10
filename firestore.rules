@@ -633,7 +633,7 @@ service cloud.firestore {
 
     function isValidSunatDocument(data) {
       return data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
         isValidId(data.saleId) &&
         isValidId(data.branchId) &&
         data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
@@ -651,6 +651,10 @@ service cloud.firestore {
         data.pseMessage is string && data.pseMessage.size() <= 300 &&
         data.pseHash is string && data.pseHash.size() <= 128 &&
         data.psePayloadJson is string && data.psePayloadJson.size() <= 20000 &&
+        (!('pdfUrl' in data) || (data.pdfUrl is string && data.pdfUrl.size() <= 500 && (data.pdfUrl == '' || data.pdfUrl.matches('^https://.*')))) &&
+        (!('xmlUrl' in data) || (data.xmlUrl is string && data.xmlUrl.size() <= 500 && (data.xmlUrl == '' || data.xmlUrl.matches('^https://.*')))) &&
+        (!('cdrUrl' in data) || (data.cdrUrl is string && data.cdrUrl.size() <= 500 && (data.cdrUrl == '' || data.cdrUrl.matches('^https://.*')))) &&
+        (!('qrCodeString' in data) || (data.qrCodeString is string && data.qrCodeString.size() <= 600)) &&
         data.relatedFullNumber is string && data.relatedFullNumber.size() <= 24 &&
         data.creditNoteReason is string && data.creditNoteReason.size() <= 240 &&
         data.restocked is bool &&
@@ -1358,7 +1362,7 @@ service cloud.firestore {
         incoming().fullNumber == existing().fullNumber &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'updatedAt']);
       allow delete: if false;
     }
 

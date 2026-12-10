@@ -285,10 +285,17 @@ export async function saveCustomer(params: {
     ? params.existing.id
     : sanitizeDocId(`cust_${params.documentType}_${cleanDoc}`);
   const path = `customers/${customerId}`;
+  const customerRef = doc(db, 'customers', customerId);
 
   try {
-    if (params.existing) {
-      await updateDoc(doc(db, 'customers', customerId), {
+    let shouldUpdate = Boolean(params.existing);
+    if (!shouldUpdate) {
+      const existingSnap = await getDoc(customerRef);
+      shouldUpdate = existingSnap.exists();
+    }
+
+    if (shouldUpdate) {
+      await updateDoc(customerRef, {
         documentType: params.documentType,
         documentNumber: cleanDoc,
         fullName: cleanName,
@@ -300,7 +307,7 @@ export async function saveCustomer(params: {
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'customers', customerId), {
+      await setDoc(customerRef, {
         documentType: params.documentType,
         documentNumber: cleanDoc,
         fullName: cleanName,

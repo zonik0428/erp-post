@@ -835,7 +835,9 @@ export function PosTerminalView({
       setCustLookupMsg(null);
       setFeedback({ type: 'success', text: `Cliente ${created.fullName} registrado y seleccionado.` });
     } catch (err) {
-      setFeedback({ type: 'error', text: extractReadableError(err) });
+      const msg = extractReadableError(err);
+      setCustLookupMsg({ type: 'err', text: msg });
+      setFeedback({ type: 'error', text: msg });
     } finally {
       setProcessing(false);
     }
