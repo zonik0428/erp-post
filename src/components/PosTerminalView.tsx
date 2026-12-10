@@ -29,6 +29,8 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage } from '../lib/imageUtils.ts';
+import { buildFallbackSunatQrString } from '../lib/sunatDownloads.ts';
+import { SunatQrCode } from './SunatQrCode.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
 import {
   cancelHeldOrder,
@@ -66,6 +68,7 @@ import {
   type Product,
   type ProductPack,
   type SaleRecord,
+  type SunatDocumentRecord,
   type SupervisorPin,
   type UiPosCardSize,
   type Warehouse,
@@ -316,6 +319,7 @@ export function PosTerminalView({
 
   // Modal Comprobante Emitido
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
+  const [receiptSunatDoc, setReceiptSunatDoc] = useState<SunatDocumentRecord | null>(null);
 
   // Mapas rápidos de tarifas por sede y stock del almacén activo
   const branchConfigByProdId = useMemo(() => {
@@ -1090,6 +1094,7 @@ export function PosTerminalView({
       });
 
       let pseNotice = '';
+      let createdSunatDoc: SunatDocumentRecord | null = null;
       if (!res.alreadyExisted && res.sale.documentType !== 'ticket') {
         try {
           const sunatRec = await emitSunatDocumentForSale({
@@ -1099,10 +1104,11 @@ export function PosTerminalView({
             actorName: profile.fullName,
           });
           if (sunatRec) {
-            pseNotice = ` · PSE: ${sunatRec.pseStatus === 'sent_accepted' ? 'Aceptado' : 'Pendiente'}`;
+            createdSunatDoc = sunatRec;
+            pseNotice = ` · SUNAT: ${sunatRec.pseStatus === 'sent_accepted' ? 'Aceptado' : 'Pendiente'}`;
           }
         } catch {
-          pseNotice = ' · Comprobante pendiente de envío PSE (revisar módulo SUNAT)';
+          pseNotice = ' · Comprobante pendiente de envío SUNAT (revisar módulo SUNAT)';
         }
       }
 
@@ -1113,6 +1119,7 @@ export function PosTerminalView({
       setVerifiedSupervisor(null);
       setSelectedCustomerId('varios');
       setActiveHeldOrderId(undefined);
+      setReceiptSunatDoc(createdSunatDoc);
       setReceiptSale(res.sale);
       setFeedback({
         type: 'success',
@@ -2624,7 +2631,14 @@ export function PosTerminalView({
                 <CheckCircle2 className="w-4 h-4" />
                 Venta registrada exitosamente
               </span>
-              <button type="button" onClick={() => setReceiptSale(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <button
+                type="button"
+                onClick={() => {
+                  setReceiptSale(null);
+                  setReceiptSunatDoc(null);
+                }}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -2705,6 +2719,42 @@ export function PosTerminalView({
                 )}
               </div>
 
+              {receiptSale.documentType !== 'ticket' && (
+                <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
+                  <SunatQrCode
+                    value={
+                      receiptSunatDoc?.qrCodeString ||
+                      buildFallbackSunatQrString({
+                        ruc: companySettings.ruc,
+                        documentType: receiptSale.documentType,
+                        series: receiptSale.series,
+                        correlative: receiptSale.correlative,
+                        taxTotal: receiptSale.taxTotal,
+                        total: receiptSale.total,
+                        createdAt: receiptSale.createdAt,
+                        customerDocType: receiptSale.customerDocType,
+                        customerDocNumber: receiptSale.customerDocNumber,
+                        hash: receiptSunatDoc?.pseHash,
+                      })
+                    }
+                    size={108}
+                  />
+                  {receiptSunatDoc?.pseHash && (
+                    <p className="text-[9px] text-slate-500 break-all">
+                      Resumen: {receiptSunatDoc.pseHash}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-slate-600 font-sans">
+                    Representación impresa de la {receiptSale.documentType === 'factura' ? 'Factura' : 'Boleta de Venta'} Electrónica
+                  </p>
+                  {receiptSunatDoc?.pseMessage && (
+                    <p className="text-[10px] text-slate-500 font-sans">
+                      {receiptSunatDoc.pseMessage}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {companySettings.ticketFooter && (
                 <p className="text-center text-[10px] text-slate-500 border-t border-dashed border-slate-300 pt-2">
                   {companySettings.ticketFooter}
@@ -2723,7 +2773,10 @@ export function PosTerminalView({
               </button>
               <button
                 type="button"
-                onClick={() => setReceiptSale(null)}
+                onClick={() => {
+                  setReceiptSale(null);
+                  setReceiptSunatDoc(null);
+                }}
                 className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 Nueva venta

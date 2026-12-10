@@ -1,0 +1,13 @@
+{
+  "name": "valladares/erp-sunat-direct",
+  "description": "Motor gratuito UBL 2.1 y envío directo SOAP a SUNAT (SEE Del Contribuyente) con Greenter",
+  "type": "project",
+  "require": {
+    "php": ">=8.1",
+    "greenter/greenter": "^5.0"
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  }
+}

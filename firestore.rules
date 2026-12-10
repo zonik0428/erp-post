@@ -633,7 +633,7 @@ service cloud.firestore {
 
     function isValidSunatDocument(data) {
       return data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
         isValidId(data.saleId) &&
         isValidId(data.branchId) &&
         data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
@@ -646,7 +646,7 @@ service cloud.firestore {
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 160 &&
         data.total is number && data.total > 0 &&
         data.taxTotal is number && data.taxTotal >= 0 &&
-        data.pseProvider in ['nubefact_sandbox', 'nubefact_prod', 'interno'] &&
+        data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
         data.pseStatus in ['pending_send', 'sent_accepted', 'observed', 'rejected', 'voided_communicated'] &&
         data.pseMessage is string && data.pseMessage.size() <= 300 &&
         data.pseHash is string && data.pseHash.size() <= 128 &&
@@ -655,6 +655,9 @@ service cloud.firestore {
         (!('xmlUrl' in data) || (data.xmlUrl is string && data.xmlUrl.size() <= 500 && (data.xmlUrl == '' || data.xmlUrl.matches('^https://.*')))) &&
         (!('cdrUrl' in data) || (data.cdrUrl is string && data.cdrUrl.size() <= 500 && (data.cdrUrl == '' || data.cdrUrl.matches('^https://.*')))) &&
         (!('qrCodeString' in data) || (data.qrCodeString is string && data.qrCodeString.size() <= 600)) &&
+        (!('xmlBase64' in data) || (data.xmlBase64 is string && data.xmlBase64.size() <= 60000)) &&
+        (!('cdrBase64' in data) || (data.cdrBase64 is string && data.cdrBase64.size() <= 40000)) &&
+        (!('sunatCode' in data) || (data.sunatCode is string && data.sunatCode.size() <= 16)) &&
         data.relatedFullNumber is string && data.relatedFullNumber.size() <= 24 &&
         data.creditNoteReason is string && data.creditNoteReason.size() <= 240 &&
         data.restocked is bool &&
@@ -675,7 +678,7 @@ service cloud.firestore {
         data.email is string && data.email.size() <= 160 &&
         data.ticketFooter is string && data.ticketFooter.size() <= 300 &&
         data.logoUrl is string && data.logoUrl.size() <= 400 && (data.logoUrl == '' || data.logoUrl.matches('^https?://.*')) &&
-        data.pseProvider in ['nubefact_sandbox', 'nubefact_prod', 'interno'] &&
+        data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
         data.pseMode in ['sandbox', 'produccion'] &&
         data.pseEndpointUrl is string && data.pseEndpointUrl.size() <= 300 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128 &&
@@ -1362,7 +1365,7 @@ service cloud.firestore {
         incoming().fullNumber == existing().fullNumber &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'updatedAt']);
       allow delete: if false;
     }
 

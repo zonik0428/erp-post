@@ -842,7 +842,12 @@ export interface SupplierReturn {
   createdAt?: Timestamp | null;
 }
 
-export type SunatPseProvider = 'nubefact_sandbox' | 'nubefact_prod' | 'interno';
+export type SunatPseProvider =
+  | 'sunat_beta'
+  | 'sunat_prod'
+  | 'nubefact_sandbox'
+  | 'nubefact_prod'
+  | 'interno';
 export type SunatPseStatus =
   | 'pending_send'
   | 'sent_accepted'
@@ -873,6 +878,9 @@ export interface SunatDocumentRecord {
   xmlUrl?: string;
   cdrUrl?: string;
   qrCodeString?: string;
+  xmlBase64?: string;
+  cdrBase64?: string;
+  sunatCode?: string;
   relatedFullNumber: string;
   creditNoteReason: string;
   restocked: boolean;
@@ -941,9 +949,9 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   email: 'ventas@importacionesvalladares.pe',
   ticketFooter: 'Gracias por su compra. Conserve su comprobante para cambios dentro de 7 días.',
   logoUrl: '',
-  pseProvider: 'nubefact_sandbox',
+  pseProvider: 'sunat_beta',
   pseMode: 'sandbox',
-  pseEndpointUrl: 'https://api.nubefact.com/api/v1/demo-homologacion',
+  pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
 };
 
 

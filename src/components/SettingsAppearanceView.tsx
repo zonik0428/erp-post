@@ -7,13 +7,19 @@ import {
   LayoutGrid,
   Package,
   Palette,
+  RefreshCw,
   Save,
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
-import { saveCompanySettings, saveUiPreferences } from '../services/erpStage5Service.ts';
+import {
+  fetchSunatServerStatus,
+  saveCompanySettings,
+  saveUiPreferences,
+  type SunatServerStatus,
+} from '../services/erpStage5Service.ts';
 import type {
   CompanySettings,
   SunatPseProvider,
@@ -46,6 +52,8 @@ export function SettingsAppearanceView() {
   const [tab, setTab] = useState<SettingsTab>('appearance');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(false);
 
   const [companyForm, setCompanyForm] = useState<Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>>({
     ruc: companySettings.ruc,
@@ -102,6 +110,22 @@ export function SettingsAppearanceView() {
       posCardSize: uiPreferences.posCardSize || 'large',
     });
   }, [uiPreferences]);
+
+  const refreshServerStatus = async () => {
+    setLoadingStatus(true);
+    try {
+      const status = await fetchSunatServerStatus();
+      setServerStatus(status);
+    } finally {
+      setLoadingStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'pse') {
+      void refreshServerStatus();
+    }
+  }, [tab]);
 
   const handleSaveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,7 +205,7 @@ export function SettingsAppearanceView() {
         {[
           { id: 'appearance', label: 'Personalización de Interfaz', icon: <Palette className="w-3.5 h-3.5" /> },
           { id: 'company', label: 'Empresa y Ticket', icon: <Building2 className="w-3.5 h-3.5" /> },
-          { id: 'pse', label: 'Facturación SUNAT (PSE)', icon: <FileCode2 className="w-3.5 h-3.5" /> },
+          { id: 'pse', label: 'Facturación SUNAT', icon: <FileCode2 className="w-3.5 h-3.5" /> },
         ].map((item) => {
           const active = tab === item.id;
           return (
@@ -624,35 +648,103 @@ export function SettingsAppearanceView() {
         </div>
       )}
 
-      {/* TAB 3: FACTURACIÓN SUNAT (PSE) */}
+      {/* TAB 3: FACTURACIÓN SUNAT */}
       {tab === 'pse' && (
         <form onSubmit={handleSaveCompany} className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs max-w-3xl`}>
-          <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0" />
-            <div>
-              <p className="font-semibold">Conexión segura vía servidor con NubeFact (DEMO y Producción)</p>
-              <p className="mt-0.5 text-[11px] opacity-90">
-                Tu token secreto (<code>SUNAT_PSE_TOKEN</code>) nunca se guarda en la base de datos ni se expone en el navegador: se configura en las variables secretas del servidor (Railway o archivo <code>.env</code>). Pega abajo la <strong>Ruta</strong> que te entrega NubeFact para activar el envío automático y guardar los enlaces oficiales de PDF, XML y CDR.
+          <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-2.5">
+            <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-emerald-700" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Conexión Directa a SUNAT (GRATIS S/ 0/mes en OSE/PSE) con Greenter + CDT
               </p>
+              <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                Tu servidor firma el XML UBL 2.1, genera el Código QR oficial y recibe el CDR directamente de SUNAT sin pagar mensualidades a intermediarios. Puedes empezar hoy mismo en <strong>SUNAT Directo — Pruebas Beta</strong> sin Clave SOL ni certificado, y luego activar Producción cargando tu CDT gratuito y Usuario Secundario SOL en Railway.
+              </p>
+            </div>
+          </div>
+
+          {/* Estado del motor en el servidor */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-slate-800">Estado del servidor de facturación</p>
+              <button
+                type="button"
+                onClick={() => void refreshServerStatus()}
+                disabled={loadingStatus}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingStatus ? 'animate-spin' : ''}`} />
+                Verificar servidor
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+              <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                <span className="text-slate-500 block">Motor Greenter PHP</span>
+                <span className={`font-semibold ${serverStatus?.greenterReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                  {serverStatus === null
+                    ? 'Verificando...'
+                    : serverStatus.greenterReady
+                      ? 'Activo en servidor'
+                      : 'Disponible al desplegar en Railway'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                <span className="text-slate-500 block">Certificado Digital (CDT)</span>
+                <span className={`font-semibold ${serverStatus?.hasCert ? 'text-emerald-700' : 'text-slate-600'}`}>
+                  {serverStatus === null
+                    ? 'Verificando...'
+                    : serverStatus.hasCert
+                      ? 'Cargado en variables'
+                      : 'Pendiente (solo para Producción)'}
+                </span>
+              </div>
+              <div className="p-2.5 rounded-md bg-white border border-slate-200">
+                <span className="text-slate-500 block">Usuario Secundario SOL</span>
+                <span className={`font-semibold ${serverStatus?.hasSolCreds ? 'text-emerald-700' : 'text-slate-600'}`}>
+                  {serverStatus === null
+                    ? 'Verificando...'
+                    : serverStatus.hasSolCreds
+                      ? `Cargado${serverStatus.rucMasked ? ` (${serverStatus.rucMasked})` : ''}`
+                      : 'Pendiente (solo para Producción)'}
+                </span>
+              </div>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Proveedor PSE</label>
+              <label className="block font-medium text-slate-700 mb-1">Modo de Emisión SUNAT</label>
               <select
                 disabled={!canEdit}
                 value={companyForm.pseProvider}
-                onChange={(e) => setCompanyForm((p) => ({ ...p, pseProvider: e.target.value as SunatPseProvider }))}
+                onChange={(e) => {
+                  const nextProv = e.target.value as SunatPseProvider;
+                  const nextMode =
+                    nextProv === 'sunat_prod' || nextProv === 'nubefact_prod' ? 'produccion' : 'sandbox';
+                  const nextUrl =
+                    nextProv === 'sunat_beta'
+                      ? 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService'
+                      : nextProv === 'sunat_prod'
+                        ? 'https://e-factura.sunat.gob.pe/ol-ti-itcpfegem/billService'
+                        : companyForm.pseEndpointUrl;
+                  setCompanyForm((p) => ({
+                    ...p,
+                    pseProvider: nextProv,
+                    pseMode: nextMode,
+                    pseEndpointUrl: nextUrl,
+                  }));
+                }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="nubefact_sandbox">NubeFact DEMO / Pruebas (Beta SUNAT)</option>
-                <option value="nubefact_prod">NubeFact Producción (SUNAT Real)</option>
-                <option value="interno">Solo Registro Interno (Sin envío externo)</option>
+                <option value="sunat_beta">SUNAT Directo — Pruebas Beta (GRATIS, sin Clave SOL)</option>
+                <option value="sunat_prod">SUNAT Directo — Producción con CDT (GRATIS S/ 0)</option>
+                <option value="interno">Solo Registro Interno (Sin transmisión a SUNAT)</option>
+                <option value="nubefact_sandbox">NubeFact DEMO (PSE externo)</option>
+                <option value="nubefact_prod">NubeFact Producción (PSE externo)</option>
               </select>
             </div>
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Modo de Operación</label>
+              <label className="block font-medium text-slate-700 mb-1">Entorno Tributario</label>
               <select
                 disabled={!canEdit}
                 value={companyForm.pseMode}
@@ -661,23 +753,46 @@ export function SettingsAppearanceView() {
                 }
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="sandbox">Pruebas / DEMO (sin valor tributario)</option>
-                <option value="produccion">Producción (SUNAT Real)</option>
+                <option value="sandbox">Pruebas / Beta (sin validez ante SUNAT)</option>
+                <option value="produccion">Producción (Comprobantes válidos ante SUNAT)</option>
               </select>
             </div>
           </div>
 
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">URL Endpoint API PSE (HTTPS)</label>
-            <input
-              type="url"
-              disabled={!canEdit}
-              value={companyForm.pseEndpointUrl}
-              onChange={(e) => setCompanyForm((p) => ({ ...p, pseEndpointUrl: e.target.value }))}
-              placeholder="https://api.nubefact.com/api/v1/..."
-              className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
-            />
-          </div>
+          {companyForm.pseProvider === 'sunat_beta' && (
+            <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-[11px] leading-relaxed">
+              <strong>Listo para probar gratis hoy:</strong> en modo <strong>SUNAT Beta</strong>, si aún no configuras tu Clave SOL ni CDT, el sistema usa automáticamente el entorno oficial de pruebas de SUNAT (RUC de pruebas <code>20000000001</code> / <code>MODDATOS</code>) para firmar XML reales y recibir CDR de prueba sin costo.
+            </div>
+          )}
+
+          {companyForm.pseProvider === 'sunat_prod' && (
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-1.5 leading-relaxed">
+              <p className="font-semibold">Variables requeridas en Railway para emitir en Producción real:</p>
+              <p className="font-mono">
+                SUNAT_RUC · SUNAT_SOL_USER · SUNAT_SOL_PASS · SUNAT_CERT_PFX_B64 · SUNAT_CERT_PASSWORD
+              </p>
+              <p>
+                Asegúrate de usar un <strong>Usuario Secundario SOL</strong> (creado en SUNAT Operaciones en Línea) y tu <strong>CDT Gratuito</strong> vigente convertido a Base64.
+              </p>
+            </div>
+          )}
+
+          {(companyForm.pseProvider === 'nubefact_sandbox' || companyForm.pseProvider === 'nubefact_prod') && (
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">URL Endpoint API PSE (HTTPS)</label>
+              <input
+                type="url"
+                disabled={!canEdit}
+                value={companyForm.pseEndpointUrl}
+                onChange={(e) => setCompanyForm((p) => ({ ...p, pseEndpointUrl: e.target.value }))}
+                placeholder="https://api.nubefact.com/api/v1/..."
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Para NubeFact debes configurar también <code>SUNAT_PSE_TOKEN</code> en las variables de Railway.
+              </p>
+            </div>
+          )}
 
           <div className="flex justify-end pt-3 border-t border-slate-200">
             <button
@@ -686,7 +801,7 @@ export function SettingsAppearanceView() {
               className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
             >
               <Save className="w-4 h-4" />
-              {saving ? 'Guardando...' : 'Guardar configuración PSE'}
+              {saving ? 'Guardando...' : 'Guardar configuración SUNAT'}
             </button>
           </div>
         </form>

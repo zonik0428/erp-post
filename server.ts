@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -357,6 +358,119 @@ async function startServer() {
     return trimmed.slice(0, maxLen);
   }
 
+  function runGreenterPhp(inputObj: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return new Promise((resolve) => {
+      const scriptPath = path.resolve(__dirname, 'sunat', 'emit.php');
+      if (!fs.existsSync(scriptPath)) {
+        resolve({
+          ok: false,
+          missingEngine: true,
+          pseStatus: 'pending_send',
+          error: 'No se encontró sunat/emit.php en el servidor.',
+        });
+        return;
+      }
+
+      const child = spawn('php', [scriptPath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: process.env,
+      });
+
+      let stdout = '';
+      let stderr = '';
+      let finished = false;
+
+      const timer = setTimeout(() => {
+        if (!finished) {
+          finished = true;
+          child.kill('SIGKILL');
+          resolve({
+            ok: false,
+            pseStatus: 'pending_send',
+            error: 'Tiempo de espera agotado conectando con los servidores de SUNAT (20s). Reintenta en unos segundos.',
+          });
+        }
+      }, 20000);
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString('utf8');
+      });
+
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString('utf8');
+      });
+
+      child.on('error', (err: NodeJS.ErrnoException) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (err.code === 'ENOENT') {
+          resolve({
+            ok: false,
+            missingEngine: true,
+            pseStatus: 'pending_send',
+            error: 'PHP / Greenter no está instalado en este entorno local. En Railway (Dockerfile) funciona automáticamente.',
+          });
+          return;
+        }
+        resolve({
+          ok: false,
+          pseStatus: 'pending_send',
+          error: 'No se pudo iniciar el motor SUNAT Greenter.',
+        });
+      });
+
+      child.on('close', () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        try {
+          const parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+          resolve(parsed);
+        } catch {
+          resolve({
+            ok: false,
+            pseStatus: 'observed',
+            error: normalizeText(stderr || stdout || 'Respuesta inválida del motor SUNAT.', 280),
+          });
+        }
+      });
+
+      child.stdin.write(JSON.stringify(inputObj));
+      child.stdin.end();
+    });
+  }
+
+  app.get('/api/sunat/status', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const uid = await verifyFirebaseAuthHeader(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: 'Sesión no válida.' });
+      return;
+    }
+
+    const vendorReady = fs.existsSync(path.resolve(__dirname, 'sunat', 'vendor', 'autoload.php'));
+    const hasCert = Boolean(
+      (process.env.SUNAT_CERT_PFX_B64 || '').trim() ||
+        (process.env.SUNAT_CERT_PEM_B64 || '').trim()
+    );
+    const hasSolCreds = Boolean(
+      (process.env.SUNAT_SOL_USER || '').trim() &&
+        (process.env.SUNAT_SOL_PASS || '').trim()
+    );
+    const envRuc = (process.env.SUNAT_RUC || '').replace(/\D/g, '');
+    const rucMasked = envRuc.length === 11 ? `${envRuc.slice(0, 4)}***${envRuc.slice(-2)}` : '';
+
+    res.json({
+      ok: true,
+      greenterReady: vendorReady,
+      hasCert,
+      hasSolCreds,
+      rucMasked,
+      hasNubefactToken: Boolean((process.env.SUNAT_PSE_TOKEN || '').trim()),
+    });
+  });
+
   app.post('/api/sunat/emit', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
 
@@ -366,6 +480,76 @@ async function startServer() {
       return;
     }
 
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      provider?: unknown;
+      mode?: unknown;
+      endpointUrl?: unknown;
+      directPayload?: unknown;
+      payload?: unknown;
+    };
+
+    const provider = typeof body.provider === 'string' ? body.provider : 'nubefact_sandbox';
+
+    // MODO DIRECTO GRATIS A SUNAT (CDT + GREENTER SOAP)
+    if (provider === 'sunat_beta' || provider === 'sunat_prod') {
+      if (!body.directPayload || typeof body.directPayload !== 'object' || Array.isArray(body.directPayload)) {
+        res.status(400).json({ ok: false, error: 'Faltan los datos estructurados del comprobante para SUNAT directo.' });
+        return;
+      }
+
+      const mode = provider === 'sunat_prod' ? 'prod' : 'beta';
+      const directResult = await runGreenterPhp({
+        ...(body.directPayload as Record<string, unknown>),
+        mode,
+      });
+
+      if (directResult.missingEngine) {
+        res.status(503).json({
+          ok: false,
+          missingToken: true,
+          pseStatus: 'pending_send',
+          error: normalizeText(directResult.error, 280) || 'Motor Greenter PHP no disponible en este entorno.',
+        });
+        return;
+      }
+
+      if (!directResult.ok) {
+        const msg = normalizeText(directResult.pseMessage || directResult.error, 290) || 'Error al enviar a SUNAT.';
+        res.status(200).json({
+          ok: false,
+          acceptedBySunat: false,
+          sunatCode: normalizeText(directResult.sunatCode, 16),
+          pseStatus: typeof directResult.pseStatus === 'string' ? directResult.pseStatus : 'observed',
+          pseMessage: msg,
+          hash: normalizeText(directResult.hash, 128),
+          qrCodeString: normalizeText(directResult.qrCodeString, 600),
+          xmlBase64: typeof directResult.xmlBase64 === 'string' ? directResult.xmlBase64.slice(0, 60000) : '',
+          cdrBase64: '',
+          pdfUrl: '',
+          xmlUrl: '',
+          cdrUrl: '',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        acceptedBySunat: Boolean(directResult.acceptedBySunat),
+        sunatCode: normalizeText(directResult.sunatCode, 16),
+        pseStatus: typeof directResult.pseStatus === 'string' ? directResult.pseStatus : 'sent_accepted',
+        pseMessage: normalizeText(directResult.pseMessage, 290) || 'Aceptado directamente por SUNAT.',
+        hash: normalizeText(directResult.hash, 128),
+        qrCodeString: normalizeText(directResult.qrCodeString, 600),
+        xmlBase64: typeof directResult.xmlBase64 === 'string' ? directResult.xmlBase64.slice(0, 60000) : '',
+        cdrBase64: typeof directResult.cdrBase64 === 'string' ? directResult.cdrBase64.slice(0, 40000) : '',
+        pdfUrl: '',
+        xmlUrl: '',
+        cdrUrl: '',
+      });
+      return;
+    }
+
+    // MODO PSE EXTERNO (NUBEFACT)
     const pseToken = (process.env.SUNAT_PSE_TOKEN || '').trim();
     if (!pseToken) {
       res.status(503).json({
@@ -376,11 +560,6 @@ async function startServer() {
       });
       return;
     }
-
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
-      endpointUrl?: unknown;
-      payload?: unknown;
-    };
 
     let targetUrl = '';
     try {

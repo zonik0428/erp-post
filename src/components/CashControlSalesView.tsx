@@ -13,6 +13,7 @@ import {
   Monitor,
   Pencil,
   Printer,
+  QrCode,
   ReceiptText,
   Search,
   ShieldCheck,
@@ -29,7 +30,13 @@ import {
   type CashReportFormat,
 } from '../lib/cashSessionReports.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import {
+  buildFallbackSunatQrString,
+  downloadXmlFromGzipBase64,
+  downloadZipFromBase64,
+} from '../lib/sunatDownloads.ts';
 import { CashSessionReportModal } from './CashSessionReportModal.tsx';
+import { SunatQrCode } from './SunatQrCode.tsx';
 import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import {
   closeCashSession,
@@ -103,6 +110,7 @@ export function CashControlSalesView({
 
   const [subTab, setSubTab] = useState<SubTab>('turnos');
   const [inspectJsonDoc, setInspectJsonDoc] = useState<SunatDocumentRecord | null>(null);
+  const [previewSunatDoc, setPreviewSunatDoc] = useState<SunatDocumentRecord | null>(null);
   const [ncSaleTarget, setNcSaleTarget] = useState<SaleRecord | null>(null);
   const [ncSeriesId, setNcSeriesId] = useState('');
   const [ncReason, setNcReason] = useState('');
@@ -724,7 +732,7 @@ export function CashControlSalesView({
 
   return (
     <div className="space-y-6">
-      <div className={reportModal || previewSale ? 'space-y-6 print:hidden' : 'space-y-6'}>
+      <div className={reportModal || previewSale || previewSunatDoc ? 'space-y-6 print:hidden' : 'space-y-6'}>
       {/* Encabezado */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
@@ -1443,8 +1451,20 @@ export function CashControlSalesView({
           {companySettings.pseProvider !== 'interno' && (
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex items-center justify-between gap-3 text-xs text-blue-900">
               <span>
-                Envío directo desde tu servidor activo. Para emitir en NubeFact (DEMO o Producción), verifica tu Ruta en{' '}
-                <strong>Configuración → Facturación SUNAT</strong> y la variable <code>SUNAT_PSE_TOKEN</code> en Railway.
+                {companySettings.pseProvider === 'sunat_beta' ? (
+                  <>
+                    <strong>SUNAT Directo — Pruebas Beta (GRATIS):</strong> tu servidor firma el XML UBL 2.1 con Greenter y lo envía directamente a SUNAT Beta. Cuando tengas tu CDT y Clave SOL, cambia a Producción en <strong>Configuración → Facturación SUNAT</strong>.
+                  </>
+                ) : companySettings.pseProvider === 'sunat_prod' ? (
+                  <>
+                    <strong>SUNAT Directo — Producción (GRATIS S/ 0/mes):</strong> emitiendo comprobantes electrónicos firmados con tu CDT directamente a SUNAT sin intermediarios.
+                  </>
+                ) : (
+                  <>
+                    Envío vía PSE NubeFact activo. Verifica tu Ruta en{' '}
+                    <strong>Configuración → Facturación SUNAT</strong> y la variable <code>SUNAT_PSE_TOKEN</code> en Railway.
+                  </>
+                )}
               </span>
             </div>
           )}
@@ -1566,7 +1586,7 @@ export function CashControlSalesView({
                             </p>
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
-                            {d.pdfUrl && d.pdfUrl.startsWith('https://') && (
+                            {d.pdfUrl && d.pdfUrl.startsWith('https://') ? (
                               <a
                                 href={d.pdfUrl}
                                 target="_blank"
@@ -1575,8 +1595,18 @@ export function CashControlSalesView({
                               >
                                 PDF
                               </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewSunatDoc(d)}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-emerald-200 bg-emerald-50 rounded text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                                title="Ver representación impresa / PDF con código QR"
+                              >
+                                <QrCode className="w-3 h-3" />
+                                PDF / QR
+                              </button>
                             )}
-                            {d.xmlUrl && d.xmlUrl.startsWith('https://') && (
+                            {d.xmlUrl && d.xmlUrl.startsWith('https://') ? (
                               <a
                                 href={d.xmlUrl}
                                 target="_blank"
@@ -1585,8 +1615,25 @@ export function CashControlSalesView({
                               >
                                 XML
                               </a>
-                            )}
-                            {d.cdrUrl && d.cdrUrl.startsWith('https://') && (
+                            ) : d.xmlBase64 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void downloadXmlFromGzipBase64(
+                                    d.xmlBase64!,
+                                    `${companySettings.ruc}-${d.fullNumber}.xml`
+                                  ).catch((err) =>
+                                    setFeedback({ type: 'err', text: extractReadableError(err) })
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                title="Descargar XML firmado UBL 2.1"
+                              >
+                                <Download className="w-3 h-3" />
+                                XML
+                              </button>
+                            ) : null}
+                            {d.cdrUrl && d.cdrUrl.startsWith('https://') ? (
                               <a
                                 href={d.cdrUrl}
                                 target="_blank"
@@ -1595,13 +1642,32 @@ export function CashControlSalesView({
                               >
                                 CDR
                               </a>
-                            )}
+                            ) : d.cdrBase64 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  try {
+                                    downloadZipFromBase64(
+                                      d.cdrBase64!,
+                                      `R-${companySettings.ruc}-${d.fullNumber}.zip`
+                                    );
+                                  } catch (err) {
+                                    setFeedback({ type: 'err', text: extractReadableError(err) });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                title="Descargar Constancia de Recepción (CDR .zip)"
+                              >
+                                <Download className="w-3 h-3" />
+                                CDR
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => setInspectJsonDoc(d)}
                               className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
-                              JSON PSE
+                              JSON
                             </button>
                             {canSunatCreate && d.pseStatus !== 'voided_communicated' && (
                               <button
@@ -2374,6 +2440,38 @@ export function CashControlSalesView({
                   </div>
                 )}
               </div>
+
+              {previewSale.documentType !== 'ticket' &&
+                (() => {
+                  const matchedSunat = sunatDocuments.find(
+                    (sd) => sd.saleId === previewSale.id && sd.documentType !== 'nota_credito'
+                  );
+                  const qrVal =
+                    matchedSunat?.qrCodeString ||
+                    buildFallbackSunatQrString({
+                      ruc: companySettings.ruc,
+                      documentType: previewSale.documentType,
+                      series: previewSale.series,
+                      correlative: previewSale.correlative,
+                      taxTotal: previewSale.taxTotal,
+                      total: previewSale.total,
+                      createdAt: previewSale.createdAt,
+                      customerDocType: previewSale.customerDocType,
+                      customerDocNumber: previewSale.customerDocNumber,
+                      hash: matchedSunat?.pseHash,
+                    });
+                  return (
+                    <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
+                      <SunatQrCode value={qrVal} size={104} />
+                      {matchedSunat?.pseHash && (
+                        <p className="text-[9px] text-slate-500 break-all">Hash: {matchedSunat.pseHash}</p>
+                      )}
+                      <p className="text-[10px] text-slate-600 font-sans">
+                        Representación impresa de la {previewSale.documentType === 'factura' ? 'Factura' : 'Boleta de Venta'} Electrónica
+                      </p>
+                    </div>
+                  );
+                })()}
             </div>
 
             <div className="flex justify-end gap-2 print:hidden">
@@ -2384,6 +2482,190 @@ export function CashControlSalesView({
               >
                 <Printer className="w-4 h-4" />
                 Imprimir ticket
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: REPRESENTACIÓN IMPRESA / PDF CON QR SUNAT */}
+      {previewSunatDoc && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto print:border-0 print:shadow-none print:max-h-none print:p-0">
+            <div className="flex items-center justify-between print:hidden">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Representación Impresa SUNAT · {previewSunatDoc.fullNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPreviewSunatDoc(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {(() => {
+              const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+              const qrVal =
+                previewSunatDoc.qrCodeString ||
+                buildFallbackSunatQrString({
+                  ruc: companySettings.ruc,
+                  documentType: previewSunatDoc.documentType,
+                  series: previewSunatDoc.series,
+                  correlative: previewSunatDoc.correlative,
+                  taxTotal: previewSunatDoc.taxTotal,
+                  total: previewSunatDoc.total,
+                  createdAt: previewSunatDoc.createdAt,
+                  customerDocType: previewSunatDoc.customerDocType,
+                  customerDocNumber: previewSunatDoc.customerDocNumber,
+                  hash: previewSunatDoc.pseHash,
+                });
+              const docTitle =
+                previewSunatDoc.documentType === 'factura'
+                  ? 'FACTURA ELECTRÓNICA'
+                  : previewSunatDoc.documentType === 'nota_credito'
+                    ? 'NOTA DE CRÉDITO ELECTRÓNICA'
+                    : 'BOLETA DE VENTA ELECTRÓNICA';
+
+              let fallbackItems: { name: string; qty: number; total: number }[] = [];
+              if (!linkedSale) {
+                try {
+                  const parsed = JSON.parse(previewSunatDoc.psePayloadJson) as {
+                    items?: Array<{ descripcion?: string; cantidad?: number; total?: number }>;
+                  };
+                  if (Array.isArray(parsed.items)) {
+                    fallbackItems = parsed.items.map((it) => ({
+                      name: String(it.descripcion || 'PRODUCTO'),
+                      qty: Number(it.cantidad || 1),
+                      total: Number(it.total || 0),
+                    }));
+                  }
+                } catch {
+                  fallbackItems = [];
+                }
+              }
+
+              return (
+                <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
+                  <div className="text-center border-b border-dashed border-slate-300 pb-2.5 space-y-0.5">
+                    <p className="font-bold text-sm uppercase">{companySettings.businessName}</p>
+                    <p className="text-[11px] font-semibold text-slate-700">RUC: {companySettings.ruc}</p>
+                    {companySettings.fiscalAddress && (
+                      <p className="text-[10px] text-slate-500">{companySettings.fiscalAddress}</p>
+                    )}
+                    <div className="pt-2">
+                      <p className="font-bold text-xs uppercase">{docTitle}</p>
+                      <p className="font-bold text-sm">{previewSunatDoc.fullNumber}</p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-0.5 text-[11px]">
+                    <p>Fecha: {formatLimaDateTime(previewSunatDoc.createdAt)}</p>
+                    <p>Sede: {previewSunatDoc.branchCode}</p>
+                    <p>Cliente: {previewSunatDoc.customerName}</p>
+                    <p>Doc.: {previewSunatDoc.customerDocNumber}</p>
+                    {previewSunatDoc.relatedFullNumber && (
+                      <p>Ref.: {previewSunatDoc.relatedFullNumber}</p>
+                    )}
+                    {previewSunatDoc.creditNoteReason && (
+                      <p>Motivo: {previewSunatDoc.creditNoteReason}</p>
+                    )}
+                  </div>
+
+                  <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5 text-[11px]">
+                    {linkedSale
+                      ? linkedSale.items.map((item, idx) => (
+                          <div key={`${item.productId}_${idx}`} className="flex justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold">{item.productName}</p>
+                              <p className="text-slate-500">
+                                {item.quantity} x {formatPEN(item.unitPrice)}
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-semibold">{formatPEN(item.lineTotal)}</span>
+                          </div>
+                        ))
+                      : fallbackItems.map((it, idx) => (
+                          <div key={idx} className="flex justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold">{it.name}</p>
+                              <p className="text-slate-500">Cant: {it.qty}</p>
+                            </div>
+                            <span className="shrink-0 font-semibold">{formatPEN(it.total)}</span>
+                          </div>
+                        ))}
+                  </div>
+
+                  <div className="space-y-1 text-[11px]">
+                    <div className="flex justify-between">
+                      <span>Op. Gravada:</span>
+                      <span>{formatPEN(previewSunatDoc.total - previewSunatDoc.taxTotal)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>IGV (18%):</span>
+                      <span>{formatPEN(previewSunatDoc.taxTotal)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
+                      <span>IMPORTE TOTAL:</span>
+                      <span>{formatPEN(previewSunatDoc.total)}</span>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
+                    <SunatQrCode value={qrVal} size={116} />
+                    {previewSunatDoc.pseHash && (
+                      <p className="text-[9px] text-slate-500 break-all">Resumen: {previewSunatDoc.pseHash}</p>
+                    )}
+                    <p className="text-[10px] text-slate-600 font-sans">
+                      Representación impresa de la {docTitle.toLowerCase()}
+                    </p>
+                    <p className="text-[10px] text-slate-500 font-sans">
+                      {previewSunatDoc.pseMessage}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
+
+            <div className="flex flex-wrap justify-end gap-2 print:hidden">
+              {previewSunatDoc.xmlBase64 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadXmlFromGzipBase64(
+                      previewSunatDoc.xmlBase64!,
+                      `${companySettings.ruc}-${previewSunatDoc.fullNumber}.xml`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  XML
+                </button>
+              )}
+              {previewSunatDoc.cdrBase64 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadZipFromBase64(
+                      previewSunatDoc.cdrBase64!,
+                      `R-${companySettings.ruc}-${previewSunatDoc.fullNumber}.zip`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CDR
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                Imprimir / Guardar PDF
               </button>
             </div>
           </div>
