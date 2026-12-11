@@ -20,6 +20,7 @@ import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import {
   INVENTORY_MOVEMENT_LABELS,
+  resolveBranchFiscalCompany,
   type Branch,
   type CashSession,
   type DocumentSeries,
@@ -103,6 +104,16 @@ export function ReportsView({
     if (!profile || isAdmin || profile.branchScope.includes('ALL')) return active;
     return active.filter((b) => profile.branchScope.includes(b.code));
   }, [branches, profile, isAdmin]);
+
+  const selectedBranchFiscal = useMemo(() => {
+    if (branchFilter === 'ALL') return null;
+    const match = branches.find((b) => b.code === branchFilter) ?? null;
+    if (!match) return null;
+    return resolveBranchFiscalCompany(match, {
+      ...companySettings,
+      updatedByUid: profile?.uid || '',
+    });
+  }, [branchFilter, branches, companySettings, profile?.uid]);
 
   const inDateRange = (ts?: { toDate?: () => Date } | null) => {
     if (!fromDate && !toDate) return true;
@@ -665,7 +676,7 @@ export function ReportsView({
             <option value="ALL">Todas las sedes autorizadas</option>
             {authorizedBranches.map((b) => (
               <option key={b.id} value={b.code}>
-                {b.code} — {b.name}
+                {b.code} — {b.name}{b.ruc ? ` (RUC ${b.ruc})` : ''}
               </option>
             ))}
           </select>
@@ -1320,7 +1331,17 @@ export function ReportsView({
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-5 border-b border-slate-200">
                 <div>
                   <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500">
-                    {companySettings.tradeName} · RUC {companySettings.ruc}
+                    {selectedBranchFiscal
+                      ? `${selectedBranchFiscal.tradeName} · RUC ${selectedBranchFiscal.ruc}`
+                      : `Consolidado Multi-RUC · ${
+                          Array.from(
+                            new Set(
+                              authorizedBranches
+                                .map((b) => (b.ruc || '').replace(/\D/g, ''))
+                                .filter((r) => /^\d{11}$/.test(r))
+                            )
+                          ).join(' / ') || companySettings.ruc
+                        }`}
                   </p>
                   <h2 className="mt-1 text-xl font-bold text-slate-900">
                     Informe Gerencial · Ranking de Cajeros

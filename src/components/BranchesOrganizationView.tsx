@@ -3,6 +3,7 @@ import { Building2, CheckCircle2, Edit3, FileText, Monitor, Plus, Sparkles, Ware
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
 import {
+  applyMultiRucBranchPresets,
   initializeBaseOrganizationStructure,
   saveBranch,
   saveCashRegister,
@@ -12,6 +13,7 @@ import {
 import { markRegisterDisconnected } from '../services/erpStage4Service.ts';
 import {
   DOCUMENT_TYPE_LABELS,
+  MULTI_RUC_BRANCH_PRESETS,
   type Branch,
   type CashRegister,
   type DocumentSeries,
@@ -56,6 +58,14 @@ export function BranchesOrganizationView({
   const [bAddress, setBAddress] = useState('');
   const [bPhone, setBPhone] = useState('');
   const [bSunatCode, setBSunatCode] = useState('0000');
+  const [bRuc, setBRuc] = useState('');
+  const [bBusinessName, setBBusinessName] = useState('');
+  const [bTradeName, setBTradeName] = useState('');
+  const [bFiscalAddress, setBFiscalAddress] = useState('');
+  const [bUbigeo, setBUbigeo] = useState('150801');
+  const [bDepartment, setBDepartment] = useState('LIMA');
+  const [bProvince, setBProvince] = useState('HUAURA');
+  const [bDistrict, setBDistrict] = useState('HUACHO');
   const [bIsMain, setBIsMain] = useState(false);
   const [bIsActive, setBIsActive] = useState(true);
 
@@ -134,10 +144,48 @@ export function BranchesOrganizationView({
     setBName(b?.name ?? '');
     setBAddress(b?.address ?? '');
     setBPhone(b?.phone ?? '');
-    setBSunatCode(b?.sunatEstablishmentCode ?? `000${branches.length}`);
+    setBSunatCode(b?.sunatEstablishmentCode ?? '0000');
+    setBRuc(b?.ruc ?? '');
+    setBBusinessName(b?.businessName ?? '');
+    setBTradeName(b?.tradeName ?? '');
+    setBFiscalAddress(b?.fiscalAddress ?? b?.address ?? '');
+    setBUbigeo(b?.ubigeo ?? '150801');
+    setBDepartment(b?.department ?? 'LIMA');
+    setBProvince(b?.province ?? 'HUAURA');
+    setBDistrict(b?.district ?? 'HUACHO');
     setBIsMain(b?.isMain ?? branches.length === 0);
     setBIsActive(b?.isActive ?? true);
     setBranchModalOpen(true);
+  };
+
+  const needsMultiRucSetup = useMemo(() => {
+    if (!profile?.isSuperAdmin || branches.length === 0) return false;
+    const s1 = branches.find((b) => b.code === 'SEDE-01') || branches[0];
+    const s2 = branches.find((b) => b.code === 'SEDE-02') || branches[1];
+    const ruc1Ok = s1?.ruc === MULTI_RUC_BRANCH_PRESETS[0].ruc;
+    const ruc2Ok = !s2 || s2?.ruc === MULTI_RUC_BRANCH_PRESETS[1].ruc;
+    return !ruc1Ok || !ruc2Ok;
+  }, [branches, profile?.isSuperAdmin]);
+
+  const handleApplyMultiRucPresets = async () => {
+    if (!profile) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const count = await applyMultiRucBranchPresets({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        branches,
+      });
+      setFeedback({
+        type: 'success',
+        text: `Datos fiscales Multi-RUC aplicados a ${count} sedes (20613593692 Verónica Valladares S.A.C. y 20616332920 Greitmy E.I.R.L.).`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openWarehouseModal = (w: Warehouse | null) => {
@@ -188,6 +236,14 @@ export function BranchesOrganizationView({
         address: bAddress,
         phone: bPhone,
         sunatEstablishmentCode: bSunatCode,
+        ruc: bRuc,
+        businessName: bBusinessName,
+        tradeName: bTradeName,
+        fiscalAddress: bFiscalAddress,
+        ubigeo: bUbigeo,
+        department: bDepartment,
+        province: bProvince,
+        district: bDistrict,
         isMain: bIsMain,
         isActive: bIsActive,
       });
@@ -439,72 +495,108 @@ export function BranchesOrganizationView({
 
       {/* Contenido por sub-pestaña */}
       {subTab === 'branches' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-3 px-4">Código / Sede</th>
-                  <th className="py-3 px-4">Dirección y teléfono</th>
-                  <th className="py-3 px-4">Cód. SUNAT</th>
-                  <th className="py-3 px-4">Capacidad</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4 text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {visibleBranches.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
-                      No hay sedes registradas. Utiliza el botón superior para inicializar las 2 sedes y 7 cajas o crea una sede nueva.
-                    </td>
+        <div className="space-y-4">
+          {needsMultiRucSetup && (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="text-xs text-indigo-950 space-y-1">
+                <p className="font-semibold">Configuración Multi-RUC lista para tus 2 empresas (Huacho)</p>
+                <p className="text-indigo-800">
+                  Asigna en 1 clic el RUC <strong>20613593692 (Importaciones Verónica Valladares S.A.C.)</strong> a Sede 1 y <strong>20616332920 (Inversiones y Servicios Greitmy E.I.R.L.)</strong> a Sede 2 con Ubigeo <code>150801</code>.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleApplyMultiRucPresets()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg cursor-pointer shrink-0 disabled:opacity-60"
+              >
+                <Sparkles className="w-4 h-4" />
+                {saving ? 'Aplicando...' : 'Aplicar 2 RUC a Sedes'}
+              </button>
+            </div>
+          )}
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                    <th className="py-3 px-4">Código / Sede</th>
+                    <th className="py-3 px-4">Empresa / RUC Emisor</th>
+                    <th className="py-3 px-4">Dirección fiscal y Ubigeo</th>
+                    <th className="py-3 px-4">Capacidad</th>
+                    <th className="py-3 px-4">Estado</th>
+                    <th className="py-3 px-4 text-right">Acciones</th>
                   </tr>
-                ) : (
-                  visibleBranches.map((b) => {
-                    const whCount = warehouses.filter((w) => w.branchId === b.id && w.isActive).length;
-                    const regCount = registers.filter((r) => r.branchId === b.id && r.isActive).length;
-                    return (
-                      <tr key={b.id} className="hover:bg-slate-50/80">
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-slate-900">
-                            {b.name}
-                            {b.isMain && <span className="ml-2 text-xs text-slate-500 font-normal">Matriz</span>}
-                          </p>
-                          <p className="text-xs font-mono text-slate-500">{b.code}</p>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">
-                          <div>{b.address || 'Sin dirección registrada'}</div>
-                          {b.phone && <div className="font-mono text-slate-400 mt-0.5">{b.phone}</div>}
-                        </td>
-                        <td className="py-3 px-4 text-xs font-mono text-slate-700 tabular-nums">
-                          {b.sunatEstablishmentCode}
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-700 tabular-nums">
-                          {whCount} almacenes · {regCount} cajas
-                        </td>
-                        <td className="py-3 px-4 text-xs font-medium">
-                          <span className={b.isActive ? 'text-emerald-700' : 'text-slate-400'}>
-                            {b.isActive ? 'Activa' : 'Inactiva'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => openBranchModal(b)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              Editar
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {visibleBranches.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                        No hay sedes registradas. Utiliza el botón superior para inicializar las 2 sedes y 7 cajas o crea una sede nueva.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleBranches.map((b) => {
+                      const whCount = warehouses.filter((w) => w.branchId === b.id && w.isActive).length;
+                      const regCount = registers.filter((r) => r.branchId === b.id && r.isActive).length;
+                      return (
+                        <tr key={b.id} className="hover:bg-slate-50/80">
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-slate-900">
+                              {b.name}
+                              {b.isMain && <span className="ml-2 text-xs text-slate-500 font-normal">Matriz</span>}
+                            </p>
+                            <p className="text-xs font-mono text-slate-500">
+                              {b.code} · Local {b.sunatEstablishmentCode}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4 text-xs">
+                            {b.ruc ? (
+                              <div>
+                                <p className="font-mono font-semibold text-slate-900">RUC {b.ruc}</p>
+                                <p className="text-slate-600 truncate max-w-[240px]">
+                                  {b.businessName || b.tradeName || b.name}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-amber-700 font-medium">Usa RUC global (editar sede)</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">
+                            <div className="max-w-[260px] truncate">{b.fiscalAddress || b.address || 'Sin dirección registrada'}</div>
+                            <div className="font-mono text-[11px] text-slate-400 mt-0.5">
+                              Ubigeo {b.ubigeo || '150801'} · {b.district || 'HUACHO'}
+                              {b.phone ? ` · ${b.phone}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 tabular-nums">
+                            {whCount} almacenes · {regCount} cajas
+                          </td>
+                          <td className="py-3 px-4 text-xs font-medium">
+                            <span className={b.isActive ? 'text-emerald-700' : 'text-slate-400'}>
+                              {b.isActive ? 'Activa' : 'Inactiva'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openBranchModal(b)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Editar
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -768,8 +860,8 @@ export function BranchesOrganizationView({
       {/* Modal Sede */}
       {branchModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <div className="w-full max-w-xl bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
               <h2 className="text-base font-semibold text-slate-900">
                 {editingBranch ? `Editar sede ${editingBranch.code}` : 'Nueva sede comercial'}
               </h2>
@@ -777,7 +869,32 @@ export function BranchesOrganizationView({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveBranch} className="p-6 space-y-4">
+            <form onSubmit={handleSaveBranch} className="p-6 space-y-4 overflow-y-auto">
+              <div className="flex flex-wrap gap-2">
+                {MULTI_RUC_BRANCH_PRESETS.map((preset) => (
+                  <button
+                    key={preset.ruc}
+                    type="button"
+                    onClick={() => {
+                      setBRuc(preset.ruc);
+                      setBBusinessName(preset.businessName);
+                      setBTradeName(preset.tradeName);
+                      setBFiscalAddress(preset.fiscalAddress);
+                      setBAddress(preset.fiscalAddress);
+                      setBUbigeo(preset.ubigeo);
+                      setBDepartment(preset.department);
+                      setBProvince(preset.province);
+                      setBDistrict(preset.district);
+                      setBSunatCode(preset.sunatEstablishmentCode);
+                      if (!bName.trim() || editingBranch) setBName(preset.name);
+                    }}
+                    className="px-2.5 py-1 text-[11px] font-medium bg-indigo-50 text-indigo-800 border border-indigo-200 rounded-md hover:bg-indigo-100 cursor-pointer"
+                  >
+                    Llenar {preset.ruc} · {preset.tradeName}
+                  </button>
+                ))}
+              </div>
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Código de sede</label>
@@ -804,26 +921,110 @@ export function BranchesOrganizationView({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre de la sede</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Nombre visible de la sede</label>
                 <input
                   type="text"
                   required
                   value={bName}
                   onChange={(e) => setBName(e.target.value)}
-                  placeholder="Ej. Sede Norte"
+                  placeholder="Ej. Sede Principal — Verónica Valladares S.A.C."
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Dirección fiscal / comercial</label>
-                <input
-                  type="text"
-                  value={bAddress}
-                  onChange={(e) => setBAddress(e.target.value)}
-                  placeholder="Av. / Jr. / Distrito"
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+                <p className="text-xs font-semibold text-slate-800">Datos Fiscales Multi-RUC (SUNAT)</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">RUC Emisor (11 dígitos)</label>
+                    <input
+                      type="text"
+                      maxLength={11}
+                      value={bRuc}
+                      onChange={(e) => setBRuc(e.target.value.replace(/\D/g, ''))}
+                      placeholder="20613593692"
+                      className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Nombre Comercial (Ticket)</label>
+                    <input
+                      type="text"
+                      value={bTradeName}
+                      onChange={(e) => setBTradeName(e.target.value)}
+                      placeholder="Ej. Importaciones Verónica Valladares"
+                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Razón Social SUNAT</label>
+                  <input
+                    type="text"
+                    value={bBusinessName}
+                    onChange={(e) => setBBusinessName(e.target.value)}
+                    placeholder="IMPORTACIONES VERONICA VALLADARES S.A.C."
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Dirección Fiscal (SUNAT)</label>
+                  <input
+                    type="text"
+                    value={bFiscalAddress}
+                    onChange={(e) => {
+                      setBFiscalAddress(e.target.value);
+                      setBAddress(e.target.value);
+                    }}
+                    placeholder="AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Ubigeo</label>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={bUbigeo}
+                      onChange={(e) => setBUbigeo(e.target.value.replace(/\D/g, ''))}
+                      placeholder="150801"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Departamento</label>
+                    <input
+                      type="text"
+                      value={bDepartment}
+                      onChange={(e) => setBDepartment(e.target.value.toUpperCase())}
+                      placeholder="LIMA"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Provincia</label>
+                    <input
+                      type="text"
+                      value={bProvince}
+                      onChange={(e) => setBProvince(e.target.value.toUpperCase())}
+                      placeholder="HUAURA"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">Distrito</label>
+                    <input
+                      type="text"
+                      value={bDistrict}
+                      onChange={(e) => setBDistrict(e.target.value.toUpperCase())}
+                      placeholder="HUACHO"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
               </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Teléfono</label>
                 <input

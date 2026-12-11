@@ -159,22 +159,36 @@ function convertPfxToPemWithOpenSslCli(string $pfxBinary, string $password): str
     }
 }
 
-function resolveCertificatePem(bool $isBeta): string {
-    $pemB64 = trim((string) (getenv('SUNAT_CERT_PEM_B64') ?: ''));
+function resolveEnvForRuc(string $baseKey, string $rucEmisor): string {
+    if (preg_match('/^\d{11}$/', $rucEmisor) === 1) {
+        $specific = trim((string) (getenv($baseKey . '_' . $rucEmisor) ?: ''));
+        if ($specific !== '') {
+            return $specific;
+        }
+    }
+    $globalRuc = preg_replace('/\D/', '', (string) (getenv('SUNAT_RUC') ?: ''));
+    if ($globalRuc === '' || $globalRuc === $rucEmisor) {
+        return trim((string) (getenv($baseKey) ?: ''));
+    }
+    return '';
+}
+
+function resolveCertificatePem(bool $isBeta, string $rucEmisor): string {
+    $pemB64 = resolveEnvForRuc('SUNAT_CERT_PEM_B64', $rucEmisor);
     if ($pemB64 !== '') {
         $decoded = base64_decode($pemB64, true);
         if ($decoded !== false && str_contains($decoded, 'BEGIN CERTIFICATE') && str_contains($decoded, 'PRIVATE KEY')) {
             return $decoded;
         }
-        throw new RuntimeException('La variable SUNAT_CERT_PEM_B64 no contiene un certificado PEM válido.');
+        throw new RuntimeException("El certificado PEM para el RUC {$rucEmisor} no es válido.");
     }
 
-    $pfxB64 = trim((string) (getenv('SUNAT_CERT_PFX_B64') ?: ''));
-    $pfxPass = (string) (getenv('SUNAT_CERT_PASSWORD') ?: '');
+    $pfxB64 = resolveEnvForRuc('SUNAT_CERT_PFX_B64', $rucEmisor);
+    $pfxPass = resolveEnvForRuc('SUNAT_CERT_PASSWORD', $rucEmisor);
     if ($pfxB64 !== '') {
         $pfxBin = base64_decode($pfxB64, true);
         if ($pfxBin === false || $pfxBin === '') {
-            throw new RuntimeException('La variable SUNAT_CERT_PFX_B64 no es base64 válido.');
+            throw new RuntimeException("El certificado PFX/P12 (Base64) para el RUC {$rucEmisor} no es válido.");
         }
         try {
             $cert = new X509Certificate($pfxBin, $pfxPass);
@@ -188,7 +202,9 @@ function resolveCertificatePem(bool $isBeta): string {
         return generateBetaTestPem();
     }
 
-    throw new RuntimeException('Falta configurar tu CDT en Railway (SUNAT_CERT_PFX_B64 + SUNAT_CERT_PASSWORD o SUNAT_CERT_PEM_B64) para emitir en Producción.');
+    throw new RuntimeException(
+        "Falta el CDT en Railway para el RUC {$rucEmisor}. Configura SUNAT_CERT_PFX_B64_{$rucEmisor} y SUNAT_CERT_PASSWORD_{$rucEmisor}."
+    );
 }
 
 try {
@@ -205,12 +221,13 @@ try {
     $mode = ($input['mode'] ?? 'beta') === 'prod' ? 'prod' : 'beta';
     $isBeta = $mode === 'beta';
 
-    $envRuc = preg_replace('/\D/', '', (string) (getenv('SUNAT_RUC') ?: ''));
-    $envSolUser = trim((string) (getenv('SUNAT_SOL_USER') ?: ''));
-    $envSolPass = (string) (getenv('SUNAT_SOL_PASS') ?: '');
-
     $companyData = is_array($input['company'] ?? null) ? $input['company'] : [];
     $companyRuc = preg_replace('/\D/', '', (string) ($companyData['ruc'] ?? ''));
+    $envGlobalRuc = preg_replace('/\D/', '', (string) (getenv('SUNAT_RUC') ?: ''));
+    $targetRuc = strlen($companyRuc) === 11 ? $companyRuc : $envGlobalRuc;
+
+    $envSolUser = $targetRuc !== '' ? resolveEnvForRuc('SUNAT_SOL_USER', $targetRuc) : trim((string) (getenv('SUNAT_SOL_USER') ?: ''));
+    $envSolPass = $targetRuc !== '' ? resolveEnvForRuc('SUNAT_SOL_PASS', $targetRuc) : (string) (getenv('SUNAT_SOL_PASS') ?: '');
 
     $usedBetaDemoRuc = false;
     if ($isBeta && ($envSolUser === '' || $envSolPass === '')) {
@@ -219,7 +236,7 @@ try {
         $solPass = 'moddatos';
         $usedBetaDemoRuc = true;
     } else {
-        $rucEmisor = strlen($envRuc) === 11 ? $envRuc : $companyRuc;
+        $rucEmisor = strlen($targetRuc) === 11 ? $targetRuc : $envGlobalRuc;
         if (strlen($rucEmisor) !== 11) {
             throw new RuntimeException('El RUC emisor debe tener 11 dígitos.');
         }
@@ -229,24 +246,31 @@ try {
         }
         $solPass = $envSolPass;
         if ($solUser === '' || $solPass === '') {
-            throw new RuntimeException('Falta configurar SUNAT_SOL_USER y SUNAT_SOL_PASS en Railway para emitir en Producción.');
+            throw new RuntimeException(
+                "Falta Usuario Secundario SOL en Railway para el RUC {$rucEmisor} (SUNAT_SOL_USER_{$rucEmisor} y SUNAT_SOL_PASS_{$rucEmisor})."
+            );
         }
     }
 
-    $pemCert = resolveCertificatePem($isBeta);
+    $pemCert = resolveCertificatePem($isBeta, $rucEmisor);
 
     $see = new See();
     $see->setCertificate($pemCert);
     $see->setService($isBeta ? SunatEndpoints::FE_BETA : SunatEndpoints::FE_PRODUCCION);
     $see->setClaveSOL($rucEmisor, $solUser, $solPass);
 
+    $ubigeo = preg_replace('/\D/', '', (string) ($companyData['ubigeo'] ?? '150801')) ?: '150801';
+    $departamento = mb_strtoupper(trim((string) ($companyData['department'] ?? 'LIMA')) ?: 'LIMA');
+    $provincia = mb_strtoupper(trim((string) ($companyData['province'] ?? 'HUAURA')) ?: 'HUAURA');
+    $distrito = mb_strtoupper(trim((string) ($companyData['district'] ?? 'HUACHO')) ?: 'HUACHO');
+
     $address = (new Address())
-        ->setUbigueo((string) ($companyData['ubigeo'] ?? '150101'))
-        ->setDepartamento('LIMA')
-        ->setProvincia('LIMA')
-        ->setDistrito('LIMA')
+        ->setUbigueo(substr($ubigeo, 0, 6))
+        ->setDepartamento(mb_substr($departamento, 0, 50))
+        ->setProvincia(mb_substr($provincia, 0, 50))
+        ->setDistrito(mb_substr($distrito, 0, 50))
         ->setUrbanizacion('-')
-        ->setDireccion(mb_substr(trim((string) ($companyData['fiscalAddress'] ?? 'LIMA - PERU')) ?: 'LIMA - PERU', 0, 180))
+        ->setDireccion(mb_substr(trim((string) ($companyData['fiscalAddress'] ?? 'AV. GRAU NRO. 273 HUACHO')) ?: 'AV. GRAU NRO. 273 HUACHO', 0, 180))
         ->setCodLocal((string) ($companyData['establishmentCode'] ?? '0000'));
 
     $company = (new Company())

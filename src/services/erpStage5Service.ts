@@ -19,6 +19,7 @@ import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
+  resolveBranchFiscalCompany,
   type Branch,
   type CompanySettings,
   type DocumentSeries,
@@ -32,6 +33,7 @@ import {
   type PurchaseOrderItem,
   type PurchaseOrderStatus,
   type PurchaseRecord,
+  type ResolvedFiscalCompany,
   type SaleRecord,
   type SunatDocumentRecord,
   type SunatPseStatus,
@@ -1178,7 +1180,8 @@ function shouldTransmitToExternalPse(company: CompanySettings): boolean {
 }
 
 export function buildSunatDirectPayload(params: {
-  company: Pick<CompanySettings, 'ruc' | 'businessName' | 'tradeName' | 'fiscalAddress'>;
+  company: Pick<CompanySettings, 'ruc' | 'businessName' | 'tradeName' | 'fiscalAddress'> &
+    Partial<Pick<ResolvedFiscalCompany, 'ubigeo' | 'department' | 'province' | 'district' | 'establishmentCode'>>;
   documentType: 'boleta' | 'factura' | 'nota_credito';
   series: string;
   correlative: number;
@@ -1197,9 +1200,12 @@ export function buildSunatDirectPayload(params: {
       ruc: params.company.ruc,
       businessName: params.company.businessName,
       tradeName: params.company.tradeName || params.company.businessName,
-      fiscalAddress: params.company.fiscalAddress || 'LIMA - PERU',
-      ubigeo: '150101',
-      establishmentCode: '0000',
+      fiscalAddress: params.company.fiscalAddress || 'AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO',
+      ubigeo: params.company.ubigeo || '150801',
+      department: params.company.department || 'LIMA',
+      province: params.company.province || 'HUAURA',
+      district: params.company.district || 'HUACHO',
+      establishmentCode: params.company.establishmentCode || '0000',
     },
     customer: {
       docType: params.customerDocType,
@@ -1218,12 +1224,19 @@ export function buildSunatDirectPayload(params: {
   };
 }
 
+export interface SunatServerRucStatus {
+  ruc: string;
+  hasCert: boolean;
+  hasSolCreds: boolean;
+}
+
 export interface SunatServerStatus {
   greenterReady: boolean;
   hasCert: boolean;
   hasSolCreds: boolean;
   rucMasked: string;
   hasNubefactToken: boolean;
+  configuredRucs: SunatServerRucStatus[];
 }
 
 export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null> {
@@ -1237,12 +1250,22 @@ export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null
     if (!res.ok) return null;
     const data = (await res.json()) as { ok?: boolean } & Partial<SunatServerStatus>;
     if (!data.ok) return null;
+    const configuredRucs = Array.isArray(data.configuredRucs)
+      ? data.configuredRucs
+          .filter((item): item is SunatServerRucStatus => Boolean(item && typeof item.ruc === 'string'))
+          .map((item) => ({
+            ruc: item.ruc,
+            hasCert: Boolean(item.hasCert),
+            hasSolCreds: Boolean(item.hasSolCreds),
+          }))
+      : [];
     return {
       greenterReady: Boolean(data.greenterReady),
       hasCert: Boolean(data.hasCert),
       hasSolCreds: Boolean(data.hasSolCreds),
       rucMasked: typeof data.rucMasked === 'string' ? data.rucMasked : '',
       hasNubefactToken: Boolean(data.hasNubefactToken),
+      configuredRucs,
     };
   } catch {
     return null;
@@ -1369,12 +1392,28 @@ async function sendPayloadToSunatProxy(params: {
 function buildDirectPayloadFromStoredJson(
   payloadJson: string,
   docRecord: SunatDocumentRecord,
-  company: CompanySettings
+  company: ResolvedFiscalCompany
 ): Record<string, unknown> {
+  const companyBlock = {
+    ruc: company.ruc,
+    businessName: company.businessName,
+    tradeName: company.tradeName || company.businessName,
+    fiscalAddress: company.fiscalAddress || 'AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO',
+    ubigeo: company.ubigeo || '150801',
+    department: company.department || 'LIMA',
+    province: company.province || 'HUAURA',
+    district: company.district || 'HUACHO',
+    establishmentCode: company.establishmentCode || '0000',
+  };
+
   try {
     const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
     if (parsed && typeof parsed.directPayload === 'object' && parsed.directPayload !== null) {
-      return parsed.directPayload as Record<string, unknown>;
+      const storedDirect = parsed.directPayload as Record<string, unknown>;
+      return {
+        ...storedDirect,
+        company: companyBlock,
+      };
     }
     const itemsRaw = Array.isArray(parsed.items) ? (parsed.items as Array<Record<string, unknown>>) : [];
     const mappedItems = itemsRaw.map((it) => ({
@@ -1389,14 +1428,7 @@ function buildDirectPayloadFromStoredJson(
       documentType: docType,
       series: docRecord.series,
       correlative: docRecord.correlative,
-      company: {
-        ruc: company.ruc,
-        businessName: company.businessName,
-        tradeName: company.tradeName || company.businessName,
-        fiscalAddress: company.fiscalAddress || 'LIMA - PERU',
-        ubigeo: '150101',
-        establishmentCode: '0000',
-      },
+      company: companyBlock,
       customer: {
         docType: docRecord.customerDocType,
         docNumber: docRecord.customerDocNumber,
@@ -1420,14 +1452,7 @@ function buildDirectPayloadFromStoredJson(
       documentType: docRecord.documentType,
       series: docRecord.series,
       correlative: docRecord.correlative,
-      company: {
-        ruc: company.ruc,
-        businessName: company.businessName,
-        tradeName: company.tradeName || company.businessName,
-        fiscalAddress: company.fiscalAddress || 'LIMA - PERU',
-        ubigeo: '150101',
-        establishmentCode: '0000',
-      },
+      company: companyBlock,
       customer: {
         docType: docRecord.customerDocType,
         docNumber: docRecord.customerDocNumber,
@@ -1450,11 +1475,13 @@ function buildDirectPayloadFromStoredJson(
 export async function emitSunatDocumentForSale(params: {
   sale: SaleRecord;
   company: CompanySettings;
+  branch?: Branch | null;
   actorUid: string;
   actorName: string;
 }): Promise<SunatDocumentRecord | null> {
   if (params.sale.documentType === 'ticket') return null;
 
+  const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const docType = params.sale.documentType as 'boleta' | 'factura';
   const cardFee = round2(params.sale.cardSurcharge || 0);
   const sunatItems: SaleRecord['items'] =
@@ -1476,7 +1503,7 @@ export async function emitSunatDocumentForSale(params: {
       : params.sale.items;
 
   const payloadObj = buildNubefactPayload({
-    company: params.company,
+    company: effectiveCompany,
     documentType: docType,
     series: params.sale.series,
     correlative: params.sale.correlative,
@@ -1490,7 +1517,7 @@ export async function emitSunatDocumentForSale(params: {
   });
 
   const directPayload = buildSunatDirectPayload({
-    company: params.company,
+    company: effectiveCompany,
     documentType: docType,
     series: params.sale.series,
     correlative: params.sale.correlative,
@@ -1502,14 +1529,14 @@ export async function emitSunatDocumentForSale(params: {
 
   const payloadJson = JSON.stringify(payloadObj, null, 2).slice(0, 19800);
   const fallbackHash = await computeDeterministicHash(
-    `${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
+    `${effectiveCompany.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
   );
 
   let pseStatus: SunatPseStatus = 'sent_accepted';
   let pseMessage =
-    params.company.pseProvider === 'interno'
+    effectiveCompany.pseProvider === 'interno'
       ? 'Comprobante registrado internamente (sin transmisión externa).'
-      : `Simulación local (${params.company.pseProvider}). Configura tu conexión SUNAT para envío real.`;
+      : `Simulación local (${effectiveCompany.pseProvider}). Configura tu conexión SUNAT para envío real.`;
   let pseHash = fallbackHash;
   let pdfUrl = '';
   let xmlUrl = '';
@@ -1519,10 +1546,10 @@ export async function emitSunatDocumentForSale(params: {
   let cdrBase64 = '';
   let sunatCode = '';
 
-  if (shouldTransmitToExternalPse(params.company)) {
+  if (shouldTransmitToExternalPse(effectiveCompany)) {
     const proxyRes = await sendPayloadToSunatProxy({
-      provider: params.company.pseProvider,
-      endpointUrl: params.company.pseEndpointUrl,
+      provider: effectiveCompany.pseProvider,
+      endpointUrl: effectiveCompany.pseEndpointUrl,
       payloadObj,
       directPayload,
       fallbackHash,
@@ -1556,7 +1583,7 @@ export async function emitSunatDocumentForSale(params: {
       customerName: params.sale.customerName,
       total: params.sale.total,
       taxTotal: params.sale.taxTotal,
-      pseProvider: params.company.pseProvider,
+      pseProvider: effectiveCompany.pseProvider,
       pseStatus,
       pseMessage: truncate(pseMessage, 300),
       pseHash,
@@ -1568,6 +1595,8 @@ export async function emitSunatDocumentForSale(params: {
       xmlBase64,
       cdrBase64,
       sunatCode,
+      emitterRuc: effectiveCompany.ruc,
+      emitterBusinessName: truncate(effectiveCompany.businessName, 160),
       relatedFullNumber: '',
       creditNoteReason: '',
       restocked: false,
@@ -1591,7 +1620,7 @@ export async function emitSunatDocumentForSale(params: {
       customerName: params.sale.customerName,
       total: params.sale.total,
       taxTotal: params.sale.taxTotal,
-      pseProvider: params.company.pseProvider,
+      pseProvider: effectiveCompany.pseProvider,
       pseStatus,
       pseMessage,
       pseHash,
@@ -1603,6 +1632,8 @@ export async function emitSunatDocumentForSale(params: {
       xmlBase64,
       cdrBase64,
       sunatCode,
+      emitterRuc: effectiveCompany.ruc,
+      emitterBusinessName: truncate(effectiveCompany.businessName, 160),
       relatedFullNumber: '',
       creditNoteReason: '',
       restocked: false,
@@ -1619,17 +1650,19 @@ export async function emitSunatDocumentForSale(params: {
 export async function resendSunatDocument(params: {
   docRecord: SunatDocumentRecord;
   company: CompanySettings;
+  branch?: Branch | null;
   actorUid: string;
   actorName: string;
 }): Promise<{ pseStatus: SunatPseStatus; pseMessage: string }> {
+  const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const fallbackHash =
     params.docRecord.pseHash ||
     (await computeDeterministicHash(
-      `${params.company.ruc}|${params.docRecord.fullNumber}|${params.docRecord.total}`
+      `${effectiveCompany.ruc}|${params.docRecord.fullNumber}|${params.docRecord.total}`
     ));
 
   let pseStatus: SunatPseStatus = 'sent_accepted';
-  let pseMessage = `Validado en simulación local (${params.company.pseProvider}) · ${new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima' })}.`;
+  let pseMessage = `Validado en simulación local (${effectiveCompany.pseProvider}) · ${new Date().toLocaleTimeString('es-PE', { timeZone: 'America/Lima' })}.`;
   let pseHash = fallbackHash;
   let pdfUrl = params.docRecord.pdfUrl || '';
   let xmlUrl = params.docRecord.xmlUrl || '';
@@ -1639,7 +1672,7 @@ export async function resendSunatDocument(params: {
   let cdrBase64 = params.docRecord.cdrBase64 || '';
   let sunatCode = params.docRecord.sunatCode || '';
 
-  if (shouldTransmitToExternalPse(params.company)) {
+  if (shouldTransmitToExternalPse(effectiveCompany)) {
     let payloadObj: Record<string, unknown>;
     try {
       payloadObj = JSON.parse(params.docRecord.psePayloadJson) as Record<string, unknown>;
@@ -1650,12 +1683,12 @@ export async function resendSunatDocument(params: {
     const directPayload = buildDirectPayloadFromStoredJson(
       params.docRecord.psePayloadJson,
       params.docRecord,
-      params.company
+      effectiveCompany
     );
 
     const proxyRes = await sendPayloadToSunatProxy({
-      provider: params.company.pseProvider,
-      endpointUrl: params.company.pseEndpointUrl,
+      provider: effectiveCompany.pseProvider,
+      endpointUrl: effectiveCompany.pseEndpointUrl,
       payloadObj,
       directPayload,
       fallbackHash,
@@ -1684,6 +1717,8 @@ export async function resendSunatDocument(params: {
       xmlBase64,
       cdrBase64,
       sunatCode,
+      emitterRuc: effectiveCompany.ruc,
+      emitterBusinessName: truncate(effectiveCompany.businessName, 160),
       updatedAt: serverTimestamp(),
     });
 
@@ -1696,9 +1731,9 @@ export async function resendSunatDocument(params: {
       entityId: params.docRecord.id,
       branchCode: params.docRecord.branchCode,
       previousValues: { pseStatus: params.docRecord.pseStatus },
-      newValues: { pseStatus, pseMessage },
+      newValues: { pseStatus, pseMessage, emitterRuc: effectiveCompany.ruc },
       result: pseStatus === 'sent_accepted' ? 'success' : 'error',
-      summary: `Reenvío SUNAT de ${params.docRecord.fullNumber}: ${pseStatus}.`,
+      summary: `Reenvío SUNAT de ${params.docRecord.fullNumber} (${effectiveCompany.ruc}): ${pseStatus}.`,
     });
 
     return { pseStatus, pseMessage };
@@ -1713,6 +1748,7 @@ export async function issueSunatCreditNote(params: {
   sale: SaleRecord;
   creditSeries: DocumentSeries;
   company: CompanySettings;
+  branch?: Branch | null;
   reason: string;
   restockItems: boolean;
   originalSunatDoc?: SunatDocumentRecord | null;
@@ -1725,6 +1761,7 @@ export async function issueSunatCreditNote(params: {
     throw new Error('Ingresa el motivo de la Nota de Crédito (mínimo 4 caracteres).');
   }
 
+  const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const seriesRef = doc(db, 'document_series', params.creditSeries.id);
   const ncRef = doc(collection(db, 'sunat_documents'));
   const origDocRef = params.originalSunatDoc
@@ -1738,7 +1775,7 @@ export async function issueSunatCreditNote(params: {
 
   try {
     preHash = await computeDeterministicHash(
-      `NC|${params.company.ruc}|${params.sale.fullNumber}|${params.sale.total}|${Date.now()}`
+      `NC|${effectiveCompany.ruc}|${params.sale.fullNumber}|${params.sale.total}|${Date.now()}`
     );
 
     await runTransaction(db, async (tx) => {
@@ -1760,7 +1797,7 @@ export async function issueSunatCreditNote(params: {
       };
 
       const payloadObj = buildNubefactPayload({
-        company: params.company,
+        company: effectiveCompany,
         documentType: 'nota_credito',
         series: sData.series,
         correlative: nextCorrelative,
@@ -1775,7 +1812,7 @@ export async function issueSunatCreditNote(params: {
       ncPayloadObj = payloadObj;
 
       ncDirectPayload = buildSunatDirectPayload({
-        company: params.company,
+        company: effectiveCompany,
         documentType: 'nota_credito',
         series: sData.series,
         correlative: nextCorrelative,
@@ -1849,7 +1886,7 @@ export async function issueSunatCreditNote(params: {
         updatedAt: serverTimestamp(),
       });
 
-      const willTransmit = shouldTransmitToExternalPse(params.company);
+      const willTransmit = shouldTransmitToExternalPse(effectiveCompany);
 
       tx.set(ncRef, {
         saleId: params.sale.id,
@@ -1864,11 +1901,11 @@ export async function issueSunatCreditNote(params: {
         customerName: params.sale.customerName,
         total: params.sale.total,
         taxTotal: params.sale.taxTotal,
-        pseProvider: params.company.pseProvider,
+        pseProvider: effectiveCompany.pseProvider,
         pseStatus: willTransmit ? 'pending_send' : 'sent_accepted',
         pseMessage: willTransmit
           ? 'Transmitiendo Nota de Crédito a SUNAT...'
-          : `Nota de Crédito ${ncFullNumber} generada (${params.company.pseProvider}).`,
+          : `Nota de Crédito ${ncFullNumber} generada (${effectiveCompany.pseProvider}).`,
         pseHash: preHash,
         psePayloadJson: JSON.stringify(payloadObj, null, 2).slice(0, 19800),
         pdfUrl: '',
@@ -1878,6 +1915,8 @@ export async function issueSunatCreditNote(params: {
         xmlBase64: '',
         cdrBase64: '',
         sunatCode: '',
+        emitterRuc: effectiveCompany.ruc,
+        emitterBusinessName: truncate(effectiveCompany.businessName, 160),
         relatedFullNumber: params.sale.fullNumber,
         creditNoteReason: cleanReason,
         restocked: params.restockItems,
@@ -1888,10 +1927,10 @@ export async function issueSunatCreditNote(params: {
       });
     });
 
-    if (ncPayloadObj && shouldTransmitToExternalPse(params.company)) {
+    if (ncPayloadObj && shouldTransmitToExternalPse(effectiveCompany)) {
       const proxyRes = await sendPayloadToSunatProxy({
-        provider: params.company.pseProvider,
-        endpointUrl: params.company.pseEndpointUrl,
+        provider: effectiveCompany.pseProvider,
+        endpointUrl: effectiveCompany.pseEndpointUrl,
         payloadObj: ncPayloadObj,
         directPayload: ncDirectPayload || undefined,
         fallbackHash: preHash,
@@ -1920,9 +1959,14 @@ export async function issueSunatCreditNote(params: {
       entityId: ncRef.id,
       branchCode: params.sale.branchCode,
       previousValues: { relatedFullNumber: params.sale.fullNumber },
-      newValues: { fullNumber: ncFullNumber, total: params.sale.total, restocked: params.restockItems },
+      newValues: {
+        fullNumber: ncFullNumber,
+        total: params.sale.total,
+        restocked: params.restockItems,
+        emitterRuc: effectiveCompany.ruc,
+      },
       result: 'success',
-      summary: `Nota de Crédito ${ncFullNumber} emitida contra ${params.sale.fullNumber} (${params.restockItems ? 'con reingreso de stock' : 'sin movimiento de stock'}).`,
+      summary: `Nota de Crédito ${ncFullNumber} (${effectiveCompany.ruc}) emitida contra ${params.sale.fullNumber} (${params.restockItems ? 'con reingreso de stock' : 'sin movimiento de stock'}).`,
     });
 
     return ncFullNumber;

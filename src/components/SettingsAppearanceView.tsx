@@ -20,20 +20,26 @@ import {
   saveUiPreferences,
   type SunatServerStatus,
 } from '../services/erpStage5Service.ts';
-import type {
-  CompanySettings,
-  SunatPseProvider,
-  UiAccentColor,
-  UiBorderRadius,
-  UiDensity,
-  UiFontScale,
-  UiPosCardSize,
-  UiPosGridColumns,
-  UiPreferences,
-  UiSidebarTheme,
+import {
+  MULTI_RUC_BRANCH_PRESETS,
+  type Branch,
+  type CompanySettings,
+  type SunatPseProvider,
+  type UiAccentColor,
+  type UiBorderRadius,
+  type UiDensity,
+  type UiFontScale,
+  type UiPosCardSize,
+  type UiPosGridColumns,
+  type UiPreferences,
+  type UiSidebarTheme,
 } from '../types/erp.ts';
 
 type SettingsTab = 'company' | 'pse' | 'appearance';
+
+interface SettingsAppearanceViewProps {
+  branches?: Branch[];
+}
 
 const ACCENT_OPTIONS: { id: UiAccentColor; label: string; swatch: string }[] = [
   { id: 'slate', label: 'Grafito Ejecutivo', swatch: 'bg-slate-900' },
@@ -44,7 +50,7 @@ const ACCENT_OPTIONS: { id: UiAccentColor; label: string; swatch: string }[] = [
   { id: 'amber', label: 'Ámbar Cálido', swatch: 'bg-amber-600' },
 ];
 
-export function SettingsAppearanceView() {
+export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceViewProps) {
   const { profile, can } = useAuth();
   const { companySettings, uiPreferences, accent, radiusClass } = useUiSettings();
   const canEdit = Boolean(profile?.isSuperAdmin) || can('panel_admin', 'editar');
@@ -709,6 +715,69 @@ export function SettingsAppearanceView() {
                 </span>
               </div>
             </div>
+
+            {(() => {
+              const branchEntities =
+                branches.filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, ''))).length > 0
+                  ? branches
+                      .filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, '')))
+                      .map((b) => ({
+                        code: b.code,
+                        ruc: (b.ruc || '').replace(/\D/g, ''),
+                        businessName: b.businessName || b.name,
+                      }))
+                  : MULTI_RUC_BRANCH_PRESETS.map((p) => ({
+                      code: p.code,
+                      ruc: p.ruc,
+                      businessName: p.businessName,
+                    }));
+
+              return (
+                <div className="pt-2 border-t border-slate-200 space-y-2">
+                  <p className="text-[11px] font-semibold text-slate-700">
+                    Estado Multi-RUC por Sede en Railway
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {branchEntities.map((ent) => {
+                      const srvMatch = serverStatus?.configuredRucs?.find((r) => r.ruc === ent.ruc);
+                      const readyBoth = Boolean(srvMatch?.hasCert && srvMatch?.hasSolCreds);
+                      const partial = Boolean(srvMatch && (srvMatch.hasCert || srvMatch.hasSolCreds));
+                      return (
+                        <div key={`${ent.code}_${ent.ruc}`} className="p-2.5 rounded-md bg-white border border-slate-200 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-bold text-slate-900">
+                              {ent.code} · RUC {ent.ruc}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                                serverStatus === null
+                                  ? 'bg-slate-100 text-slate-500'
+                                  : readyBoth
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : partial
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                      : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {serverStatus === null
+                                ? '...'
+                                : readyBoth
+                                  ? 'CDT + SOL listo'
+                                  : partial
+                                    ? 'Incompleto'
+                                    : 'Pendiente'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 truncate" title={ent.businessName}>
+                            {ent.businessName}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -761,18 +830,38 @@ export function SettingsAppearanceView() {
 
           {companyForm.pseProvider === 'sunat_beta' && (
             <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-[11px] leading-relaxed">
-              <strong>Listo para probar gratis hoy:</strong> en modo <strong>SUNAT Beta</strong>, si aún no configuras tu Clave SOL ni CDT, el sistema usa automáticamente el entorno oficial de pruebas de SUNAT (RUC de pruebas <code>20000000001</code> / <code>MODDATOS</code>) para firmar XML reales y recibir CDR de prueba sin costo.
+              <strong>Listo para probar gratis hoy:</strong> en modo <strong>SUNAT Beta</strong>, si aún no configuras tu Clave SOL ni CDT, el sistema usa automáticamente el entorno oficial de pruebas de SUNAT (RUC de pruebas <code>20000000001</code> / <code>MODDATOS</code>) para firmar XML reales y recibir CDR de prueba sin costo para cada sede.
             </div>
           )}
 
           {companyForm.pseProvider === 'sunat_prod' && (
-            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-1.5 leading-relaxed">
-              <p className="font-semibold">Variables requeridas en Railway para emitir en Producción real:</p>
-              <p className="font-mono">
-                SUNAT_RUC · SUNAT_SOL_USER · SUNAT_SOL_PASS · SUNAT_CERT_PFX_B64 · SUNAT_CERT_PASSWORD
-              </p>
+            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-2 leading-relaxed">
+              <p className="font-semibold">Variables requeridas en Railway para emitir en Producción Multi-RUC:</p>
+              {(branches.filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, ''))).length > 0
+                ? branches
+                    .filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, '')))
+                    .map((b) => ({
+                      code: b.code,
+                      ruc: (b.ruc || '').replace(/\D/g, ''),
+                      businessName: b.businessName || b.name,
+                    }))
+                : MULTI_RUC_BRANCH_PRESETS.map((p) => ({
+                    code: p.code,
+                    ruc: p.ruc,
+                    businessName: p.businessName,
+                  }))
+              ).map((ent) => (
+                <div key={`vars_${ent.code}_${ent.ruc}`} className="p-2 rounded bg-white/80 border border-amber-200/80 space-y-0.5">
+                  <p className="font-semibold text-amber-950">
+                    {ent.code} · RUC {ent.ruc} ({ent.businessName})
+                  </p>
+                  <p className="font-mono text-[10px] break-all text-slate-700">
+                    SUNAT_SOL_USER_{ent.ruc} · SUNAT_SOL_PASS_{ent.ruc} · SUNAT_CERT_PFX_B64_{ent.ruc} · SUNAT_CERT_PASSWORD_{ent.ruc}
+                  </p>
+                </div>
+              ))}
               <p>
-                Asegúrate de usar un <strong>Usuario Secundario SOL</strong> (creado en SUNAT Operaciones en Línea) y tu <strong>CDT Gratuito</strong> vigente convertido a Base64.
+                Asegúrate de usar un <strong>Usuario Secundario SOL</strong> y el <strong>CDT Gratuito</strong> correspondiente a cada RUC convertido a Base64.
               </p>
             </div>
           )}

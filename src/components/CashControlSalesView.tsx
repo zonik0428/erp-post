@@ -55,6 +55,7 @@ import {
 } from '../services/erpStage5Service.ts';
 import {
   PAYMENT_METHOD_OPTIONS,
+  resolveBranchFiscalCompany,
   type Branch,
   type CashMovement,
   type CashMovementType,
@@ -358,6 +359,20 @@ export function CashControlSalesView({
     const hasAll = isAdmin || scope.includes('ALL');
     return branches.filter((b) => b.isActive && (hasAll || scope.includes(b.code)));
   }, [branches, isAdmin, profile?.branchScope]);
+
+  const resolveCompanyForBranch = (branchId?: string, branchCode?: string) => {
+    const branchObj =
+      branches.find(
+        (b) => (branchId && b.id === branchId) || (branchCode && b.code === branchCode)
+      ) ?? null;
+    return {
+      branch: branchObj,
+      company: resolveBranchFiscalCompany(branchObj, {
+        ...companySettings,
+        updatedByUid: profile?.uid || '',
+      }),
+    };
+  };
 
   const authorizedRegisters = useMemo(() => {
     const regScope = profile?.registerScope ?? [];
@@ -1690,7 +1705,20 @@ export function CashControlSalesView({
               <p className="mt-1 text-sm font-semibold text-slate-900 font-mono">
                 {companySettings.pseProvider} ({companySettings.pseMode})
               </p>
-              <p className="mt-1 text-[11px] text-slate-500">RUC Emisor: {companySettings.ruc}</p>
+              <p className="mt-1 text-[11px] text-slate-500 truncate">
+                {(() => {
+                  const branchRucs = Array.from(
+                    new Set(
+                      authorizedBranches
+                        .map((b) => (b.ruc || '').replace(/\D/g, ''))
+                        .filter((r) => /^\d{11}$/.test(r))
+                    )
+                  );
+                  return branchRucs.length > 1
+                    ? `Multi-RUC: ${branchRucs.join(' · ')}`
+                    : `RUC Emisor: ${branchRucs[0] || companySettings.ruc}`;
+                })()}
+              </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs text-slate-500">Aceptados / CDR OK</p>
@@ -1758,9 +1786,11 @@ export function CashControlSalesView({
                         if (!profile) return;
                         setBusy(true);
                         try {
+                          const resolved = resolveCompanyForBranch(s.branchId, s.branchCode);
                           const docRes = await emitSunatDocumentForSale({
                             sale: s,
-                            company: { ...companySettings, updatedByUid: profile.uid },
+                            company: { ...resolved.company, updatedByUid: profile.uid },
+                            branch: resolved.branch,
                             actorUid: profile.uid,
                             actorName: profile.fullName,
                           });
@@ -1903,6 +1933,8 @@ export function CashControlSalesView({
                   ) : (
                     filteredSunatDocuments.map((d) => {
                       const relatedSale = allSales.find((s) => s.id === d.saleId) || null;
+                      const resolvedDoc = resolveCompanyForBranch(d.branchId, d.branchCode);
+                      const effectiveDocRuc = d.emitterRuc || resolvedDoc.company.ruc;
                       return (
                         <tr key={d.id} className="hover:bg-slate-50/70">
                           <td className="px-4 py-3 whitespace-nowrap">
@@ -1916,7 +1948,10 @@ export function CashControlSalesView({
                             <p className="font-medium text-slate-900">{d.customerName}</p>
                             <p className="font-mono text-[11px] text-slate-500">{d.customerDocNumber}</p>
                           </td>
-                          <td className="px-4 py-3 font-mono text-slate-700">{d.branchCode}</td>
+                          <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
+                            <p>{d.branchCode}</p>
+                            <p className="text-[11px] text-slate-500">RUC {effectiveDocRuc}</p>
+                          </td>
                           <td className="px-4 py-3 text-right font-mono tabular-nums">
                             <p className="font-semibold text-slate-900">{formatPEN(d.total)}</p>
                             <p className="text-[11px] text-slate-500">IGV {formatPEN(d.taxTotal)}</p>
@@ -1979,7 +2014,7 @@ export function CashControlSalesView({
                                 onClick={() => {
                                   void downloadXmlFromGzipBase64(
                                     d.xmlBase64!,
-                                    `${companySettings.ruc}-${d.fullNumber}.xml`
+                                    `${effectiveDocRuc}-${d.fullNumber}.xml`
                                   ).catch((err) =>
                                     setFeedback({ type: 'err', text: extractReadableError(err) })
                                   );
@@ -2007,7 +2042,7 @@ export function CashControlSalesView({
                                   try {
                                     downloadZipFromBase64(
                                       d.cdrBase64!,
-                                      `R-${companySettings.ruc}-${d.fullNumber}.zip`
+                                      `R-${effectiveDocRuc}-${d.fullNumber}.zip`
                                     );
                                   } catch (err) {
                                     setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -2037,7 +2072,8 @@ export function CashControlSalesView({
                                   try {
                                     const res = await resendSunatDocument({
                                       docRecord: d,
-                                      company: { ...companySettings, updatedByUid: profile.uid },
+                                      company: { ...resolvedDoc.company, updatedByUid: profile.uid },
+                                      branch: resolvedDoc.branch,
                                       actorUid: profile.uid,
                                       actorName: profile.fullName,
                                     });
@@ -2724,19 +2760,30 @@ export function CashControlSalesView({
               </button>
             </div>
 
-            <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
-              <div className="text-center border-b border-dashed border-slate-300 pb-2.5">
-                <p className="font-bold text-sm">IMPORTACIONES VERÓNICA VALLADARES</p>
-                <p className="text-slate-600 mt-0.5">
-                  {previewSale.branchCode} · Caja {previewSale.registerCode}
-                </p>
-                <p className="font-bold text-sm mt-1 uppercase">
-                  {previewSale.documentType} DE VENTA {previewSale.fullNumber}
-                </p>
-                {previewSale.status === 'voided' && (
-                  <p className="text-red-700 font-bold mt-1">*** COMPROBANTE ANULADO ***</p>
-                )}
-              </div>
+            {(() => {
+              const resolvedSaleCompany = resolveCompanyForBranch(previewSale.branchId, previewSale.branchCode).company;
+              const saleRuc = previewSale.emitterRuc || resolvedSaleCompany.ruc;
+              const saleHeaderName =
+                resolvedSaleCompany.tradeName || previewSale.emitterBusinessName || resolvedSaleCompany.businessName;
+              return (
+                <>
+                  <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
+                    <div className="text-center border-b border-dashed border-slate-300 pb-2.5">
+                      <p className="font-bold text-sm uppercase">{saleHeaderName}</p>
+                      <p className="text-[11px] font-semibold text-slate-700">RUC: {saleRuc}</p>
+                      {resolvedSaleCompany.fiscalAddress && (
+                        <p className="text-[10px] text-slate-500">{resolvedSaleCompany.fiscalAddress}</p>
+                      )}
+                      <p className="text-slate-600 mt-0.5">
+                        {previewSale.branchCode} · Caja {previewSale.registerCode}
+                      </p>
+                      <p className="font-bold text-sm mt-1 uppercase">
+                        {previewSale.documentType} DE VENTA {previewSale.fullNumber}
+                      </p>
+                      {previewSale.status === 'voided' && (
+                        <p className="text-red-700 font-bold mt-1">*** COMPROBANTE ANULADO ***</p>
+                      )}
+                    </div>
 
               <div className="space-y-0.5 text-[11px]">
                 <p>Fecha: {formatLimaDateTime(previewSale.createdAt)}</p>
@@ -2819,7 +2866,7 @@ export function CashControlSalesView({
                   const qrVal =
                     matchedSunat?.qrCodeString ||
                     buildFallbackSunatQrString({
-                      ruc: companySettings.ruc,
+                      ruc: saleRuc,
                       documentType: previewSale.documentType,
                       series: previewSale.series,
                       correlative: previewSale.correlative,
@@ -2842,7 +2889,10 @@ export function CashControlSalesView({
                     </div>
                   );
                 })()}
-            </div>
+                  </div>
+                </>
+              );
+            })()}
 
             <div className="flex justify-end gap-2 print:hidden">
               <button
@@ -2877,10 +2927,13 @@ export function CashControlSalesView({
 
             {(() => {
               const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+              const resolvedDoc = resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company;
+              const docRuc = previewSunatDoc.emitterRuc || resolvedDoc.ruc;
+              const docBusinessName = previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
               const qrVal =
                 previewSunatDoc.qrCodeString ||
                 buildFallbackSunatQrString({
-                  ruc: companySettings.ruc,
+                  ruc: docRuc,
                   documentType: previewSunatDoc.documentType,
                   series: previewSunatDoc.series,
                   correlative: previewSunatDoc.correlative,
@@ -2919,10 +2972,10 @@ export function CashControlSalesView({
               return (
                 <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
                   <div className="text-center border-b border-dashed border-slate-300 pb-2.5 space-y-0.5">
-                    <p className="font-bold text-sm uppercase">{companySettings.businessName}</p>
-                    <p className="text-[11px] font-semibold text-slate-700">RUC: {companySettings.ruc}</p>
-                    {companySettings.fiscalAddress && (
-                      <p className="text-[10px] text-slate-500">{companySettings.fiscalAddress}</p>
+                    <p className="font-bold text-sm uppercase">{docBusinessName}</p>
+                    <p className="text-[11px] font-semibold text-slate-700">RUC: {docRuc}</p>
+                    {resolvedDoc.fiscalAddress && (
+                      <p className="text-[10px] text-slate-500">{resolvedDoc.fiscalAddress}</p>
                     )}
                     <div className="pt-2">
                       <p className="font-bold text-xs uppercase">{docTitle}</p>
@@ -3015,9 +3068,12 @@ export function CashControlSalesView({
                 <button
                   type="button"
                   onClick={() => {
+                    const docRuc =
+                      previewSunatDoc.emitterRuc ||
+                      resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company.ruc;
                     void downloadXmlFromGzipBase64(
                       previewSunatDoc.xmlBase64!,
-                      `${companySettings.ruc}-${previewSunatDoc.fullNumber}.xml`
+                      `${docRuc}-${previewSunatDoc.fullNumber}.xml`
                     );
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
@@ -3030,9 +3086,12 @@ export function CashControlSalesView({
                 <button
                   type="button"
                   onClick={() => {
+                    const docRuc =
+                      previewSunatDoc.emitterRuc ||
+                      resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company.ruc;
                     downloadZipFromBase64(
                       previewSunatDoc.cdrBase64!,
-                      `R-${companySettings.ruc}-${previewSunatDoc.fullNumber}.zip`
+                      `R-${docRuc}-${previewSunatDoc.fullNumber}.zip`
                     );
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
@@ -3279,12 +3338,14 @@ export function CashControlSalesView({
                 );
                 setBusy(true);
                 try {
+                  const resolvedNc = resolveCompanyForBranch(ncSaleTarget.branchId, ncSaleTarget.branchCode);
                   const ncNum = await issueSunatCreditNote({
                     actorUid: profile.uid,
                     actorName: profile.fullName,
                     sale: ncSaleTarget,
                     creditSeries: seriesObj,
-                    company: { ...companySettings, updatedByUid: profile.uid },
+                    company: { ...resolvedNc.company, updatedByUid: profile.uid },
+                    branch: resolvedNc.branch,
                     reason: ncReason,
                     restockItems: ncRestock,
                     originalSunatDoc: origSunat,

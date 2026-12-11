@@ -1,5 +1,11 @@
 node_modules
 dist
+build
+coverage
 .git
-.aistudio
+.env
+.env.*
+!.env.example
 sunat/vendor
+*.log
+.DS_Store

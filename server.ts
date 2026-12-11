@@ -450,15 +450,43 @@ async function startServer() {
     }
 
     const vendorReady = fs.existsSync(path.resolve(__dirname, 'sunat', 'vendor', 'autoload.php'));
-    const hasCert = Boolean(
+    const envRuc = (process.env.SUNAT_RUC || '').replace(/\D/g, '');
+    const globalHasCert = Boolean(
       (process.env.SUNAT_CERT_PFX_B64 || '').trim() ||
         (process.env.SUNAT_CERT_PEM_B64 || '').trim()
     );
-    const hasSolCreds = Boolean(
+    const globalHasSolCreds = Boolean(
       (process.env.SUNAT_SOL_USER || '').trim() &&
         (process.env.SUNAT_SOL_PASS || '').trim()
     );
-    const envRuc = (process.env.SUNAT_RUC || '').replace(/\D/g, '');
+
+    const rucMap = new Map<string, { ruc: string; hasCert: boolean; hasSolCreds: boolean }>();
+    if (/^\d{11}$/.test(envRuc) && (globalHasCert || globalHasSolCreds)) {
+      rucMap.set(envRuc, {
+        ruc: envRuc,
+        hasCert: globalHasCert,
+        hasSolCreds: globalHasSolCreds,
+      });
+    }
+    for (const [k, v] of Object.entries(process.env)) {
+      if (!v || !v.trim()) continue;
+      const m = k.match(/^SUNAT_(?:CERT_PFX_B64|CERT_PEM_B64|SOL_USER|SOL_PASS)_(\d{11})$/);
+      if (!m) continue;
+      const ruc = m[1];
+      const hasCert = Boolean(
+        (process.env[`SUNAT_CERT_PFX_B64_${ruc}`] || '').trim() ||
+          (process.env[`SUNAT_CERT_PEM_B64_${ruc}`] || '').trim()
+      );
+      const hasSolCreds = Boolean(
+        (process.env[`SUNAT_SOL_USER_${ruc}`] || '').trim() &&
+          (process.env[`SUNAT_SOL_PASS_${ruc}`] || '').trim()
+      );
+      rucMap.set(ruc, { ruc, hasCert, hasSolCreds });
+    }
+
+    const configuredRucs = Array.from(rucMap.values());
+    const hasCert = globalHasCert || configuredRucs.some((r) => r.hasCert);
+    const hasSolCreds = globalHasSolCreds || configuredRucs.some((r) => r.hasSolCreds);
     const rucMasked = envRuc.length === 11 ? `${envRuc.slice(0, 4)}***${envRuc.slice(-2)}` : '';
 
     res.json({
@@ -467,6 +495,7 @@ async function startServer() {
       hasCert,
       hasSolCreds,
       rucMasked,
+      configuredRucs,
       hasNubefactToken: Boolean((process.env.SUNAT_PSE_TOKEN || '').trim()),
     });
   });

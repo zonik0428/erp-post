@@ -1062,6 +1062,8 @@ export async function createPosSale(params: {
         changeAmount,
         discountAuthorizedBy: truncate(params.discountAuthorizedBy || '', 120),
         discountAuthorizedByUid: truncate(params.discountAuthorizedByUid || '', 128),
+        emitterRuc: truncate((params.branch.ruc || '').replace(/\D/g, ''), 11),
+        emitterBusinessName: truncate(params.branch.businessName || params.branch.name || '', 160),
         status: 'completed' as const,
         voidReason: '',
         voidedByUid: '',

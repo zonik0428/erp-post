@@ -108,6 +108,14 @@ export interface Branch {
   address: string;
   phone: string;
   sunatEstablishmentCode: string;
+  ruc?: string;
+  businessName?: string;
+  tradeName?: string;
+  fiscalAddress?: string;
+  ubigeo?: string;
+  department?: string;
+  province?: string;
+  district?: string;
   isMain: boolean;
   isActive: boolean;
   createdAt?: Timestamp | null;
@@ -503,6 +511,8 @@ export interface SaleRecord {
   changeAmount: number;
   discountAuthorizedBy: string;
   discountAuthorizedByUid?: string;
+  emitterRuc?: string;
+  emitterBusinessName?: string;
   status: 'completed' | 'voided';
   voidReason: string;
   voidedByUid: string;
@@ -882,6 +892,8 @@ export interface SunatDocumentRecord {
   xmlBase64?: string;
   cdrBase64?: string;
   sunatCode?: string;
+  emitterRuc?: string;
+  emitterBusinessName?: string;
   relatedFullNumber: string;
   creditNoteReason: string;
   restocked: boolean;
@@ -942,11 +954,11 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
 };
 
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'> = {
-  ruc: '20601234567',
-  businessName: 'IMPORTACIONES VERÓNICA VALLADARES E.I.R.L.',
+  ruc: '20613593692',
+  businessName: 'IMPORTACIONES VERONICA VALLADARES S.A.C.',
   tradeName: 'Importaciones Verónica Valladares',
-  fiscalAddress: 'Av. Comercial Principal 450, Lima - Perú',
-  phone: '(01) 428-9000',
+  fiscalAddress: 'AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO',
+  phone: '',
   email: 'ventas@importacionesvalladares.pe',
   ticketFooter: 'Gracias por su compra. Conserve su comprobante para cambios dentro de 7 días.',
   logoUrl: '',
@@ -954,5 +966,89 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   pseMode: 'sandbox',
   pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
 };
+
+export interface BranchFiscalPreset {
+  code: string;
+  name: string;
+  ruc: string;
+  businessName: string;
+  tradeName: string;
+  fiscalAddress: string;
+  ubigeo: string;
+  department: string;
+  province: string;
+  district: string;
+  sunatEstablishmentCode: string;
+}
+
+export const MULTI_RUC_BRANCH_PRESETS: BranchFiscalPreset[] = [
+  {
+    code: 'SEDE-01',
+    name: 'Sede Principal — Verónica Valladares S.A.C.',
+    ruc: '20613593692',
+    businessName: 'IMPORTACIONES VERONICA VALLADARES S.A.C.',
+    tradeName: 'Importaciones Verónica Valladares',
+    fiscalAddress: 'AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO',
+    ubigeo: '150801',
+    department: 'LIMA',
+    province: 'HUAURA',
+    district: 'HUACHO',
+    sunatEstablishmentCode: '0000',
+  },
+  {
+    code: 'SEDE-02',
+    name: 'Sede 2 — Inversiones Greitmy E.I.R.L.',
+    ruc: '20616332920',
+    businessName: 'INVERSIONES Y SERVICIOS GREITMY E.I.R.L.',
+    tradeName: 'Inversiones y Servicios Greitmy',
+    fiscalAddress: 'AV. GRAU NRO. 273 LIMA - HUAURA - HUACHO',
+    ubigeo: '150801',
+    department: 'LIMA',
+    province: 'HUAURA',
+    district: 'HUACHO',
+    sunatEstablishmentCode: '0000',
+  },
+];
+
+export interface ResolvedFiscalCompany extends CompanySettings {
+  ubigeo: string;
+  department: string;
+  province: string;
+  district: string;
+  establishmentCode: string;
+}
+
+export function resolveBranchFiscalCompany(
+  branch: Branch | null | undefined,
+  globalCompany: CompanySettings
+): ResolvedFiscalCompany {
+  const branchRuc = (branch?.ruc || '').replace(/\D/g, '');
+  const hasValidBranchRuc = /^\d{11}$/.test(branchRuc);
+  const businessName = (branch?.businessName || '').trim() || globalCompany.businessName;
+  const tradeName =
+    (branch?.tradeName || '').trim() ||
+    (branch?.businessName || '').trim() ||
+    globalCompany.tradeName ||
+    businessName;
+  const fiscalAddress =
+    (branch?.fiscalAddress || '').trim() ||
+    (branch?.address || '').trim() ||
+    globalCompany.fiscalAddress;
+
+  return {
+    ...globalCompany,
+    ruc: hasValidBranchRuc ? branchRuc : globalCompany.ruc,
+    businessName,
+    tradeName,
+    fiscalAddress,
+    phone: (branch?.phone || '').trim() || globalCompany.phone,
+    ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
+    department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
+    province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',
+    district: (branch?.district || '').trim().toUpperCase() || 'HUACHO',
+    establishmentCode: (branch?.sunatEstablishmentCode || '').trim() || '0000',
+  };
+}
+
 
 

@@ -198,12 +198,20 @@ service cloud.firestore {
 
     function isValidBranch(data) {
       return data.keys().hasAll(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'ruc', 'businessName', 'tradeName', 'fiscalAddress', 'ubigeo', 'department', 'province', 'district', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
         data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_-]+$') &&
         data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
         data.address is string && data.address.size() <= 200 &&
         data.phone is string && data.phone.size() <= 30 &&
         data.sunatEstablishmentCode is string && data.sunatEstablishmentCode.size() >= 1 && data.sunatEstablishmentCode.size() <= 10 &&
+        (!('ruc' in data) || (data.ruc is string && (data.ruc == '' || (data.ruc.size() == 11 && data.ruc.matches('^[0-9]+$'))))) &&
+        (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 160)) &&
+        (!('tradeName' in data) || (data.tradeName is string && data.tradeName.size() <= 160)) &&
+        (!('fiscalAddress' in data) || (data.fiscalAddress is string && data.fiscalAddress.size() <= 240)) &&
+        (!('ubigeo' in data) || (data.ubigeo is string && data.ubigeo.size() <= 6)) &&
+        (!('department' in data) || (data.department is string && data.department.size() <= 60)) &&
+        (!('province' in data) || (data.province is string && data.province.size() <= 60)) &&
+        (!('district' in data) || (data.district is string && data.district.size() <= 60)) &&
         data.isMain is bool &&
         data.isActive is bool &&
         data.createdAt is timestamp &&
@@ -467,7 +475,7 @@ service cloud.firestore {
 
     function isValidSale(data) {
       return data.keys().hasAll(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'cardSurcharge', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'cardSurcharge', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'emitterRuc', 'emitterBusinessName', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
         data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 64 &&
         isValidId(data.branchId) &&
         data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
@@ -500,6 +508,8 @@ service cloud.firestore {
         data.changeAmount is number && data.changeAmount >= 0 &&
         data.discountAuthorizedBy is string && data.discountAuthorizedBy.size() <= 120 &&
         (!('discountAuthorizedByUid' in data) || (data.discountAuthorizedByUid is string && data.discountAuthorizedByUid.size() <= 128)) &&
+        (!('emitterRuc' in data) || (data.emitterRuc is string && data.emitterRuc.size() <= 11)) &&
+        (!('emitterBusinessName' in data) || (data.emitterBusinessName is string && data.emitterBusinessName.size() <= 160)) &&
         data.status in ['completed', 'voided'] &&
         data.voidReason is string && data.voidReason.size() <= 240 &&
         data.voidedByUid is string && data.voidedByUid.size() <= 128 &&
@@ -634,7 +644,7 @@ service cloud.firestore {
 
     function isValidSunatDocument(data) {
       return data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
         isValidId(data.saleId) &&
         isValidId(data.branchId) &&
         data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
@@ -659,6 +669,8 @@ service cloud.firestore {
         (!('xmlBase64' in data) || (data.xmlBase64 is string && data.xmlBase64.size() <= 60000)) &&
         (!('cdrBase64' in data) || (data.cdrBase64 is string && data.cdrBase64.size() <= 40000)) &&
         (!('sunatCode' in data) || (data.sunatCode is string && data.sunatCode.size() <= 16)) &&
+        (!('emitterRuc' in data) || (data.emitterRuc is string && data.emitterRuc.size() <= 11)) &&
+        (!('emitterBusinessName' in data) || (data.emitterBusinessName is string && data.emitterBusinessName.size() <= 160)) &&
         data.relatedFullNumber is string && data.relatedFullNumber.size() <= 24 &&
         data.creditNoteReason is string && data.creditNoteReason.size() <= 240 &&
         data.restocked is bool &&

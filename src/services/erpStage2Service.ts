@@ -14,13 +14,14 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
-import type {
-  Branch,
-  CashRegister,
-  DocumentSeries,
-  DocumentType,
-  RegisterStatus,
-  Warehouse,
+import {
+  MULTI_RUC_BRANCH_PRESETS,
+  type Branch,
+  type CashRegister,
+  type DocumentSeries,
+  type DocumentType,
+  type RegisterStatus,
+  type Warehouse,
 } from '../types/erp.ts';
 import { recordAuditLog } from './erpStage1Service.ts';
 
@@ -159,13 +160,23 @@ export async function initializeBaseOrganizationStructure(actorUid: string, acto
 
   try {
     // Paso 1: Crear las 2 sedes físicas primero para que existan antes de validar foreign keys en reglas
+    const p1 = MULTI_RUC_BRANCH_PRESETS[0];
+    const p2 = MULTI_RUC_BRANCH_PRESETS[1];
     const branchBatch = writeBatch(db);
     branchBatch.set(doc(db, 'branches', 'sede_01'), {
       code: 'SEDE-01',
-      name: 'Sede Principal',
-      address: 'Av. Principal Comercial — Sede Matriz',
+      name: p1.name,
+      address: p1.fiscalAddress,
       phone: '',
-      sunatEstablishmentCode: '0000',
+      sunatEstablishmentCode: p1.sunatEstablishmentCode,
+      ruc: p1.ruc,
+      businessName: p1.businessName,
+      tradeName: p1.tradeName,
+      fiscalAddress: p1.fiscalAddress,
+      ubigeo: p1.ubigeo,
+      department: p1.department,
+      province: p1.province,
+      district: p1.district,
       isMain: true,
       isActive: true,
       createdAt: serverTimestamp(),
@@ -173,10 +184,18 @@ export async function initializeBaseOrganizationStructure(actorUid: string, acto
     });
     branchBatch.set(doc(db, 'branches', 'sede_02'), {
       code: 'SEDE-02',
-      name: 'Segunda Sede',
-      address: 'Sucursal Comercial 2',
+      name: p2.name,
+      address: p2.fiscalAddress,
       phone: '',
-      sunatEstablishmentCode: '0001',
+      sunatEstablishmentCode: p2.sunatEstablishmentCode,
+      ruc: p2.ruc,
+      businessName: p2.businessName,
+      tradeName: p2.tradeName,
+      fiscalAddress: p2.fiscalAddress,
+      ubigeo: p2.ubigeo,
+      department: p2.department,
+      province: p2.province,
+      district: p2.district,
       isMain: false,
       isActive: true,
       createdAt: serverTimestamp(),
@@ -290,12 +309,36 @@ export async function saveBranch(params: {
   address: string;
   phone: string;
   sunatEstablishmentCode: string;
+  ruc?: string;
+  businessName?: string;
+  tradeName?: string;
+  fiscalAddress?: string;
+  ubigeo?: string;
+  department?: string;
+  province?: string;
+  district?: string;
   isMain: boolean;
   isActive: boolean;
 }): Promise<void> {
   const cleanCode = sanitizeCodeId(params.code);
   const branchId = params.existing ? params.existing.id : sanitizeDocId(cleanCode);
   const path = `branches/${branchId}`;
+  const cleanRuc = (params.ruc ?? '').replace(/\D/g, '');
+  if (cleanRuc !== '' && cleanRuc.length !== 11) {
+    throw new Error('El RUC de la sede debe tener exactamente 11 dígitos numéricos (o dejarse vacío).');
+  }
+  const cleanUbigeo = (params.ubigeo ?? '').replace(/\D/g, '').slice(0, 6);
+
+  const fiscalFields = {
+    ruc: cleanRuc,
+    businessName: truncate(params.businessName ?? '', 160),
+    tradeName: truncate(params.tradeName ?? '', 160),
+    fiscalAddress: truncate(params.fiscalAddress || params.address, 240),
+    ubigeo: cleanUbigeo || '150801',
+    department: truncate((params.department ?? 'LIMA').toUpperCase(), 60),
+    province: truncate((params.province ?? 'HUAURA').toUpperCase(), 60),
+    district: truncate((params.district ?? 'HUACHO').toUpperCase(), 60),
+  };
 
   try {
     if (params.existing) {
@@ -303,7 +346,8 @@ export async function saveBranch(params: {
         name: truncate(params.name, 100),
         address: truncate(params.address, 200),
         phone: truncate(params.phone, 30),
-        sunatEstablishmentCode: truncate(params.sunatEstablishmentCode, 10),
+        sunatEstablishmentCode: truncate(params.sunatEstablishmentCode || '0000', 10),
+        ...fiscalFields,
         isMain: params.isMain,
         isActive: params.isActive,
         updatedAt: serverTimestamp(),
@@ -317,10 +361,10 @@ export async function saveBranch(params: {
         entityType: 'branch',
         entityId: branchId,
         branchCode: cleanCode,
-        previousValues: { name: params.existing.name, isActive: params.existing.isActive },
-        newValues: { name: params.name, isActive: params.isActive },
+        previousValues: { name: params.existing.name, ruc: params.existing.ruc || '', isActive: params.existing.isActive },
+        newValues: { name: params.name, ruc: cleanRuc, isActive: params.isActive },
         result: 'success',
-        summary: `Actualización de sede ${cleanCode} (${params.name}).`,
+        summary: `Actualización de sede ${cleanCode} (${params.name}${cleanRuc ? ` · RUC ${cleanRuc}` : ''}).`,
       });
     } else {
       await setDoc(doc(db, 'branches', branchId), {
@@ -329,6 +373,7 @@ export async function saveBranch(params: {
         address: truncate(params.address, 200),
         phone: truncate(params.phone, 30),
         sunatEstablishmentCode: truncate(params.sunatEstablishmentCode || '0000', 10),
+        ...fiscalFields,
         isMain: params.isMain,
         isActive: params.isActive,
         createdAt: serverTimestamp(),
@@ -344,13 +389,73 @@ export async function saveBranch(params: {
         entityId: branchId,
         branchCode: cleanCode,
         previousValues: {},
-        newValues: { code: cleanCode, name: params.name },
+        newValues: { code: cleanCode, name: params.name, ruc: cleanRuc },
         result: 'success',
-        summary: `Creación de nueva sede ${cleanCode} (${params.name}).`,
+        summary: `Creación de nueva sede ${cleanCode} (${params.name}${cleanRuc ? ` · RUC ${cleanRuc}` : ''}).`,
       });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function applyMultiRucBranchPresets(params: {
+  actorUid: string;
+  actorName: string;
+  branches: Branch[];
+}): Promise<number> {
+  const batch = writeBatch(db);
+  let updatedCount = 0;
+
+  for (let i = 0; i < MULTI_RUC_BRANCH_PRESETS.length; i++) {
+    const preset = MULTI_RUC_BRANCH_PRESETS[i];
+    const target =
+      params.branches.find((b) => b.code === preset.code) ||
+      params.branches[i];
+    if (!target) continue;
+
+    batch.update(doc(db, 'branches', target.id), {
+      name: truncate(preset.name, 100),
+      address: truncate(preset.fiscalAddress, 200),
+      sunatEstablishmentCode: preset.sunatEstablishmentCode,
+      ruc: preset.ruc,
+      businessName: preset.businessName,
+      tradeName: preset.tradeName,
+      fiscalAddress: preset.fiscalAddress,
+      ubigeo: preset.ubigeo,
+      department: preset.department,
+      province: preset.province,
+      district: preset.district,
+      updatedAt: serverTimestamp(),
+    });
+    updatedCount += 1;
+  }
+
+  if (updatedCount === 0) {
+    throw new Error('No se encontraron sedes activas para asignar los RUC.');
+  }
+
+  try {
+    await batch.commit();
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'sedes_cajas',
+      action: 'APPLY_MULTI_RUC_PRESETS',
+      entityType: 'branch',
+      entityId: 'multi_ruc',
+      branchCode: 'ALL',
+      previousValues: {},
+      newValues: {
+        sede1: MULTI_RUC_BRANCH_PRESETS[0].ruc,
+        sede2: MULTI_RUC_BRANCH_PRESETS[1].ruc,
+      },
+      result: 'success',
+      summary: 'Configuración fiscal Multi-RUC aplicada a Sede 1 (20613593692) y Sede 2 (20616332920).',
+    });
+    return updatedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'branches');
   }
 }
 

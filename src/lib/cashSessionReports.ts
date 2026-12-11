@@ -2,6 +2,7 @@ import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { formatLimaDateTime } from './firestoreErrors.ts';
 import {
   PAYMENT_METHOD_OPTIONS,
+  resolveBranchFiscalCompany,
   type Branch,
   type CashMovement,
   type CashSession,
@@ -88,6 +89,10 @@ export function buildCashSessionReportData(params: {
   company: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>;
 }): CashSessionReportData {
   const { session, sales, movements, sunatDocuments, branch, company } = params;
+  const effectiveCompany = resolveBranchFiscalCompany(branch, {
+    ...company,
+    updatedByUid: '',
+  });
 
   const sessionSales = sales
     .filter((s) => s.sessionId === session.id)
@@ -194,7 +199,7 @@ export function buildCashSessionReportData(params: {
   return {
     session,
     branch,
-    company,
+    company: effectiveCompany,
     sessionSales,
     completedSales,
     voidedSales,

@@ -757,7 +757,7 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
               preferredSubTab={adminSubTab}
             />
           )}
-          {activeTab === 'settings' && <SettingsAppearanceView />}
+          {activeTab === 'settings' && <SettingsAppearanceView branches={data.branches} />}
         </main>
       </div>
 

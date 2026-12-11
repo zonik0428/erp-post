@@ -381,7 +381,9 @@ export function CatalogProductsView({
     setPDistributorPrice(prod?.extraPrices?.distribuidor !== undefined ? String(prod.extraPrices.distribuidor) : '');
     setPVariantsText((prod?.variantsSummary ?? []).join(', '));
     setPMinStock(String(prod?.minStockDefault ?? 5));
-    setPIsGlobal(prod ? prod.isGlobal : true);
+    setPIsGlobal(
+      prod ? prod.isGlobal : Boolean(profile?.isSuperAdmin || profile?.branchScope.includes('ALL'))
+    );
     setPExclusiveBranch(prod?.exclusiveBranchCode || visibleBranches[0]?.code || 'SEDE-01');
     setPIsActive(prod ? prod.isActive : true);
     setPPriceReason('');
@@ -1893,7 +1895,7 @@ export function CatalogProductsView({
                     >
                       {visibleBranches.map((b) => (
                         <option key={b.id} value={b.code}>
-                          {b.code} — {b.name}
+                          {b.code} — {b.name}{b.ruc ? ` (RUC ${b.ruc})` : ''}
                         </option>
                       ))}
                     </select>

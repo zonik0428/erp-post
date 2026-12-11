@@ -52,6 +52,7 @@ import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import { emitSunatDocumentForSale } from '../services/erpStage5Service.ts';
 import {
   PAYMENT_METHOD_OPTIONS,
+  resolveBranchFiscalCompany,
   type Branch,
   type BranchProductConfig,
   type CashMovementType,
@@ -247,6 +248,15 @@ export function PosTerminalView({
   const activeBranch = useMemo(
     () => authorizedBranches.find((b) => b.id === selectedBranchId) ?? authorizedBranches[0] ?? null,
     [authorizedBranches, selectedBranchId]
+  );
+
+  const activeFiscalCompany = useMemo(
+    () =>
+      resolveBranchFiscalCompany(activeBranch, {
+        ...companySettings,
+        updatedByUid: profile?.uid || '',
+      }),
+    [activeBranch, companySettings, profile?.uid]
   );
 
   const authorizedRegisters = useMemo(() => {
@@ -1297,7 +1307,8 @@ export function PosTerminalView({
         try {
           const sunatRec = await emitSunatDocumentForSale({
             sale: res.sale,
-            company: { ...companySettings, updatedByUid: profile.uid },
+            company: { ...activeFiscalCompany, updatedByUid: profile.uid },
+            branch: activeBranch,
             actorUid: profile.uid,
             actorName: profile.fullName,
           });
@@ -1347,10 +1358,10 @@ export function PosTerminalView({
           </button>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-900 truncate">
-              Terminal POS · {companySettings.tradeName}
+              Terminal POS · {activeFiscalCompany.tradeName}
             </p>
             <p className="text-xs text-slate-500 truncate">
-              {profile?.fullName} · {activeWarehouse ? `Almacén ${activeWarehouse.code}` : 'Sin almacén'} · Atajos: F2 Buscar · F4 Cobrar · F8 Espera
+              RUC {activeFiscalCompany.ruc} · {profile?.fullName} · {activeWarehouse ? `Almacén ${activeWarehouse.code}` : 'Sin almacén'} · F2 Buscar · F4 Cobrar · F8 Espera
             </p>
           </div>
         </div>
@@ -2919,12 +2930,21 @@ export function PosTerminalView({
               </button>
             </div>
 
+            {(() => {
+              const receiptBranch = branches.find((b) => b.id === receiptSale.branchId) ?? activeBranch;
+              const receiptCompany = resolveBranchFiscalCompany(receiptBranch, {
+                ...companySettings,
+                updatedByUid: profile?.uid || '',
+              });
+              const receiptRuc = receiptSale.emitterRuc || receiptCompany.ruc;
+              const receiptName = receiptCompany.tradeName || receiptSale.emitterBusinessName || receiptCompany.businessName;
+              return (
             <div className="p-6 overflow-y-auto font-mono text-xs space-y-3">
               <div className="text-center border-b border-dashed border-slate-300 pb-3">
-                <p className="font-bold text-sm uppercase">{companySettings.tradeName}</p>
-                <p className="text-[11px] text-slate-600">RUC: {companySettings.ruc}</p>
-                {companySettings.fiscalAddress && (
-                  <p className="text-[10px] text-slate-500">{companySettings.fiscalAddress}</p>
+                <p className="font-bold text-sm uppercase">{receiptName}</p>
+                <p className="text-[11px] text-slate-600">RUC: {receiptRuc}</p>
+                {receiptCompany.fiscalAddress && (
+                  <p className="text-[10px] text-slate-500">{receiptCompany.fiscalAddress}</p>
                 )}
                 <p className="text-[11px] text-slate-600 mt-0.5">
                   Sede {receiptSale.branchCode} · Caja {receiptSale.registerCode}
@@ -3013,7 +3033,7 @@ export function PosTerminalView({
                     value={
                       receiptSunatDoc?.qrCodeString ||
                       buildFallbackSunatQrString({
-                        ruc: companySettings.ruc,
+                        ruc: receiptRuc,
                         documentType: receiptSale.documentType,
                         series: receiptSale.series,
                         correlative: receiptSale.correlative,
@@ -3043,12 +3063,14 @@ export function PosTerminalView({
                 </div>
               )}
 
-              {companySettings.ticketFooter && (
+              {receiptCompany.ticketFooter && (
                 <p className="text-center text-[10px] text-slate-500 border-t border-dashed border-slate-300 pt-2">
-                  {companySettings.ticketFooter}
+                  {receiptCompany.ticketFooter}
                 </p>
               )}
             </div>
+              );
+            })()}
 
             <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2 print:hidden">
               <button
