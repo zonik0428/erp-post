@@ -879,12 +879,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(branchId) &&
-        isAdmin() &&
+        (isAdmin() || hasModulePermission('sedes_cajas', 'editar')) &&
         isValidBranch(incoming()) &&
         incoming().code == existing().code &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'address', 'phone', 'sunatEstablishmentCode', 'ruc', 'businessName', 'tradeName', 'fiscalAddress', 'ubigeo', 'department', 'province', 'district', 'isMain', 'isActive', 'updatedAt']);
       allow delete: if false;
     }
 
@@ -1378,7 +1378,7 @@ service cloud.firestore {
         incoming().fullNumber == existing().fullNumber &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'updatedAt']);
       allow delete: if false;
     }
 
