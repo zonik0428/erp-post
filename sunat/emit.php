@@ -406,7 +406,14 @@ try {
 
     $result = $see->send($document);
     $signedXml = $see->getFactory()->getLastXml() ?: '';
-    $hash = $signedXml !== '' ? (string) (XmlUtils::getHashSign($signedXml) ?? '') : '';
+    $hash = '';
+    if ($signedXml !== '') {
+        try {
+            $hash = (string) ((new XmlUtils())->getHashSign($signedXml) ?? '');
+        } catch (Throwable $ignored) {
+            $hash = '';
+        }
+    }
     $xmlGzipB64 = $signedXml !== '' ? base64_encode(gzencode($signedXml, 9) ?: '') : '';
 
     $fechaYmd = $issueDate->format('Y-m-d');
