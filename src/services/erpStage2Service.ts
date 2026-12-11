@@ -1,5 +1,7 @@
 import {
   collection,
+  deleteDoc,
+  doc,
   getDocs,
   limit,
   onSnapshot,
@@ -9,7 +11,6 @@ import {
   updateDoc,
   where,
   writeBatch,
-  doc,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
@@ -686,5 +687,62 @@ export async function saveDocumentSeries(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDocumentSeries(params: {
+  actorUid: string;
+  actorName: string;
+  seriesRecord: DocumentSeries;
+}): Promise<void> {
+  const { seriesRecord } = params;
+  const path = `document_series/${seriesRecord.id}`;
+
+  try {
+    const [salesSnap, sunatSnap] = await Promise.all([
+      getDocs(query(collection(db, 'sales'), where('series', '==', seriesRecord.series), limit(25))),
+      getDocs(query(collection(db, 'sunat_documents'), where('series', '==', seriesRecord.series), limit(25))),
+    ]);
+
+    const usedInSales = salesSnap.docs.some((d) => {
+      const data = d.data() as { branchId?: string; documentType?: string };
+      return data.branchId === seriesRecord.branchId && data.documentType === seriesRecord.documentType;
+    });
+    const usedInSunat = sunatSnap.docs.some((d) => {
+      const data = d.data() as { branchId?: string; documentType?: string };
+      return data.branchId === seriesRecord.branchId && data.documentType === seriesRecord.documentType;
+    });
+
+    if (usedInSales || usedInSunat) {
+      throw new Error(
+        `No se puede eliminar la serie ${seriesRecord.series} porque ya tiene comprobantes o ventas registradas en este sistema. Déjala como Inactiva.`
+      );
+    }
+
+    await deleteDoc(doc(db, 'document_series', seriesRecord.id));
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'sedes_cajas',
+      action: 'DELETE_SERIES',
+      entityType: 'document_series',
+      entityId: seriesRecord.id,
+      branchCode: seriesRecord.branchCode,
+      previousValues: {
+        series: seriesRecord.series,
+        documentType: seriesRecord.documentType,
+        currentCorrelative: seriesRecord.currentCorrelative,
+        isActive: seriesRecord.isActive,
+      },
+      newValues: {},
+      result: 'success',
+      summary: `Serie documental ${seriesRecord.series} (${seriesRecord.branchCode}) eliminada.`,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('No se puede eliminar')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, CheckCircle2, Edit3, FileText, Monitor, Plus, Sparkles, Warehouse as WarehouseIcon, X } from 'lucide-react';
+import { Building2, CheckCircle2, Edit3, FileText, Monitor, Plus, Sparkles, Trash2, Warehouse as WarehouseIcon, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
 import {
   applyMultiRucBranchPresets,
+  deleteDocumentSeries,
   initializeBaseOrganizationStructure,
   saveBranch,
   saveCashRegister,
@@ -41,8 +42,9 @@ export function BranchesOrganizationView({
   users,
 }: BranchesOrganizationViewProps) {
   const { profile, can } = useAuth();
-  const canCreate = Boolean(profile?.isSuperAdmin) || can('sedes_cajas', 'crear');
-  const canEdit = Boolean(profile?.isSuperAdmin) || can('sedes_cajas', 'editar');
+  const isAdmin = Boolean(profile?.isSuperAdmin);
+  const canCreate = isAdmin || can('sedes_cajas', 'crear');
+  const canEdit = isAdmin || can('sedes_cajas', 'editar');
 
   const [subTab, setSubTab] = useState<OrgSubTab>('branches');
   const [branchFilter, setBranchFilter] = useState<string>('all');
@@ -97,6 +99,7 @@ export function BranchesOrganizationView({
   const [sSeries, setSSeries] = useState('');
   const [sCorrelative, setSCorrelative] = useState(0);
   const [sIsActive, setSIsActive] = useState(true);
+  const [confirmDeleteSeries, setConfirmDeleteSeries] = useState(false);
 
   const visibleBranches = useMemo(() => {
     if (!profile) return branches;
@@ -217,6 +220,7 @@ export function BranchesOrganizationView({
     setSSeries(s?.series ?? '');
     setSCorrelative(s?.currentCorrelative ?? 0);
     setSIsActive(s?.isActive ?? true);
+    setConfirmDeleteSeries(false);
     setSeriesModalOpen(true);
   };
 
@@ -338,6 +342,30 @@ export function BranchesOrganizationView({
       setSeriesModalOpen(false);
       setFeedback({ type: 'success', text: `Serie "${sSeries.toUpperCase()}" guardada correctamente.` });
     } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteSeries = async () => {
+    if (!profile || !editingSeries) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await deleteDocumentSeries({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        seriesRecord: editingSeries,
+      });
+      setSeriesModalOpen(false);
+      setConfirmDeleteSeries(false);
+      setFeedback({
+        type: 'success',
+        text: `Serie "${editingSeries.series}" (${editingSeries.branchCode}) eliminada permanentemente.`,
+      });
+    } catch (err) {
+      setConfirmDeleteSeries(false);
       setFeedback({ type: 'error', text: extractReadableError(err) });
     } finally {
       setSaving(false);
@@ -1320,13 +1348,53 @@ export function BranchesOrganizationView({
                 <input type="checkbox" checked={sIsActive} onChange={(e) => setSIsActive(e.target.checked)} />
                 <span>Serie activa para emisión</span>
               </label>
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
-                <button type="button" onClick={() => setSeriesModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
-                  Cancelar
-                </button>
-                <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
-                  {saving ? 'Guardando...' : 'Guardar serie'}
-                </button>
+              {editingSeries && isAdmin && confirmDeleteSeries && (
+                <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    ¿Eliminar definitivamente la serie <strong>{editingSeries.series}</strong>? Solo se permite si no tiene ventas emitidas.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setConfirmDeleteSeries(false)}
+                      className="px-2.5 py-1 bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      No
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleDeleteSeries()}
+                      className="px-2.5 py-1 bg-red-700 text-white font-medium rounded hover:bg-red-600 disabled:opacity-60 cursor-pointer"
+                    >
+                      {saving ? 'Eliminando...' : 'Sí, eliminar'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-200">
+                <div>
+                  {editingSeries && isAdmin && !confirmDeleteSeries && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setConfirmDeleteSeries(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      Eliminar
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  <button type="button" onClick={() => setSeriesModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
+                    Cancelar
+                  </button>
+                  <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
+                    {saving ? 'Guardando...' : 'Guardar serie'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
