@@ -374,6 +374,25 @@ export function CashControlSalesView({
     };
   };
 
+  const getCompatibleNcSeries = (sale: SaleRecord): DocumentSeries[] => {
+    const expectedPrefix = sale.documentType === 'factura' ? 'F' : 'B';
+    return seriesList.filter(
+      (sr) =>
+        sr.isActive &&
+        sr.branchId === sale.branchId &&
+        sr.documentType === 'nota_credito' &&
+        sr.series.toUpperCase().startsWith(expectedPrefix)
+    );
+  };
+
+  const openCreditNoteModalForSale = (sale: SaleRecord) => {
+    const compatible = getCompatibleNcSeries(sale);
+    setNcSaleTarget(sale);
+    setNcSeriesId(compatible[0]?.id || '');
+    setNcReason('');
+    setNcRestock(true);
+  };
+
   const authorizedRegisters = useMemo(() => {
     const regScope = profile?.registerScope ?? [];
     const hasAllReg = isAdmin || regScope.includes('ALL');
@@ -1557,20 +1576,47 @@ export function CashControlSalesView({
                                 <ReceiptText className="w-3.5 h-3.5" />
                                 Ticket
                               </button>
-                              {s.status === 'completed' && canVoidSale && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setVoidModalSale(s);
-                                    setVoidReason('');
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
-                                  title="Anular venta"
-                                >
-                                  <Ban className="w-3.5 h-3.5" />
-                                  Anular
-                                </button>
-                              )}
+                              {s.status === 'completed' &&
+                                (() => {
+                                  const isFiscalPse =
+                                    s.documentType !== 'ticket' &&
+                                    resolveCompanyForBranch(s.branchId, s.branchCode).company.pseProvider !== 'interno';
+                                  const alreadyVoidedNc = sunatDocuments.some(
+                                    (sd) =>
+                                      sd.saleId === s.id &&
+                                      sd.documentType !== 'nota_credito' &&
+                                      sd.pseStatus === 'voided_communicated'
+                                  );
+                                  if (isFiscalPse && !alreadyVoidedNc) {
+                                    if (!canVoidSale && !canSunatVoid) return null;
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => openCreditNoteModalForSale(s)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 cursor-pointer"
+                                        title="Emitir Nota de Crédito SUNAT, anular venta y reponer stock/caja"
+                                      >
+                                        <Ban className="w-3.5 h-3.5" />
+                                        NC / Anular
+                                      </button>
+                                    );
+                                  }
+                                  if (!canVoidSale) return null;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setVoidModalSale(s);
+                                        setVoidReason('');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                                      title="Anular venta"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                      Anular
+                                    </button>
+                                  );
+                                })()}
                             </div>
                           </td>
                         </tr>
@@ -2092,24 +2138,13 @@ export function CashControlSalesView({
                                 Reenviar
                               </button>
                             )}
-                            {canSunatVoid &&
+                            {(canSunatVoid || canVoidSale) &&
                               d.documentType !== 'nota_credito' &&
                               d.pseStatus !== 'voided_communicated' &&
                               relatedSale && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const ncSer = seriesList.find(
-                                      (sr) =>
-                                        sr.isActive &&
-                                        sr.branchId === relatedSale.branchId &&
-                                        sr.documentType === 'nota_credito'
-                                    );
-                                    setNcSaleTarget(relatedSale);
-                                    setNcSeriesId(ncSer?.id || '');
-                                    setNcReason('');
-                                    setNcRestock(true);
-                                  }}
+                                  onClick={() => openCreditNoteModalForSale(relatedSale)}
                                   className="px-2.5 py-1 border border-rose-200 bg-rose-50 rounded text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
                                 >
                                   Nota Crédito
@@ -3309,115 +3344,169 @@ export function CashControlSalesView({
       )}
 
       {/* MODAL: EMITIR NOTA DE CRÉDITO */}
-      {ncSaleTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">
-                Emitir Nota de Crédito · Ref. {ncSaleTarget.fullNumber}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setNcSaleTarget(null)}
-                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+      {ncSaleTarget &&
+        (() => {
+          const expectedPrefix = ncSaleTarget.documentType === 'factura' ? 'F' : 'B';
+          const compatibleSeries = getCompatibleNcSeries(ncSaleTarget);
+          const relatedSession = cashSessions.find((cs) => cs.id === ncSaleTarget.sessionId) || null;
+          const isOpenShift = relatedSession?.status === 'open';
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+              <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Emitir Nota de Crédito · Ref. {ncSaleTarget.fullNumber}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Total a anular: {formatPEN(ncSaleTarget.total)} ({ncSaleTarget.customerName})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNcSaleTarget(null)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!profile) return;
+                    const seriesObj = compatibleSeries.find((s) => s.id === ncSeriesId);
+                    if (!seriesObj) {
+                      setFeedback({
+                        type: 'err',
+                        text: `Configura una serie de Nota de Crédito activa que empiece con "${expectedPrefix}" en Sedes y Cajas.`,
+                      });
+                      return;
+                    }
+                    const origSunat = sunatDocuments.find(
+                      (d) => d.saleId === ncSaleTarget.id && d.documentType !== 'nota_credito'
+                    );
+                    setBusy(true);
+                    try {
+                      const resolvedNc = resolveCompanyForBranch(ncSaleTarget.branchId, ncSaleTarget.branchCode);
+                      const res = await issueSunatCreditNote({
+                        actorUid: profile.uid,
+                        actorName: profile.fullName,
+                        sale: ncSaleTarget,
+                        creditSeries: seriesObj,
+                        company: { ...resolvedNc.company, updatedByUid: profile.uid },
+                        branch: resolvedNc.branch,
+                        reason: ncReason,
+                        restockItems: ncRestock,
+                        originalSunatDoc: origSunat,
+                      });
+                      setNcSaleTarget(null);
+                      const parts: string[] = [
+                        `Nota de Crédito ${res.fullNumber} emitida contra ${ncSaleTarget.fullNumber}.`,
+                      ];
+                      if (!res.saleAlreadyVoided) {
+                        parts.push(
+                          ncRestock
+                            ? `Stock repuesto en ${ncSaleTarget.warehouseCode}.`
+                            : 'Sin reingreso de stock.'
+                        );
+                        parts.push(
+                          res.cashSessionReverted
+                            ? 'Montos descontados del turno de caja abierto.'
+                            : 'Turno original ya cerrado (si devolviste efectivo físico hoy, registra un retiro en el turno vigente).'
+                        );
+                      }
+                      if (res.pseMessage) parts.push(res.pseMessage);
+                      setFeedback({
+                        type: res.pseStatus === 'sent_accepted' ? 'ok' : 'err',
+                        text: parts.join(' '),
+                      });
+                    } catch (err) {
+                      setFeedback({ type: 'err', text: extractReadableError(err) });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="space-y-3.5 text-xs"
+                >
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      Serie Nota de Crédito ({ncSaleTarget.branchCode} · debe iniciar con {expectedPrefix})
+                    </label>
+                    {compatibleSeries.length === 0 ? (
+                      <div className="p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 leading-relaxed">
+                        No tienes una serie activa de <strong>Nota de Crédito</strong> para{' '}
+                        <strong>{ncSaleTarget.documentType === 'factura' ? 'Factura' : 'Boleta'}</strong> en{' '}
+                        <strong>{ncSaleTarget.branchCode}</strong>. Crea{' '}
+                        <span className="font-mono font-semibold">{expectedPrefix}C08</span> (Verónica) o{' '}
+                        <span className="font-mono font-semibold">{expectedPrefix}C09</span> (Greitmy) en{' '}
+                        <em>Sedes, Cajas y Series → Series documentales</em>.
+                      </div>
+                    ) : (
+                      <select
+                        required
+                        value={ncSeriesId}
+                        onChange={(e) => setNcSeriesId(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {compatibleSeries.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.series} (sig. #{s.currentCorrelative + 1})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Motivo tributario SUNAT *</label>
+                    <input
+                      required
+                      value={ncReason}
+                      onChange={(e) => setNcReason(e.target.value)}
+                      placeholder="Ej. Anulación de la operación / Devolución total"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={ncRestock}
+                      onChange={(e) => setNcRestock(e.target.checked)}
+                    />
+                    Reingresar mercadería vendida al almacén {ncSaleTarget.warehouseCode}
+                  </label>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+                    <p>
+                      • Envía la Nota de Crédito a SUNAT y marca la venta{' '}
+                      <span className="font-mono font-semibold">{ncSaleTarget.fullNumber}</span> como anulada.
+                    </p>
+                    <p>
+                      •{' '}
+                      {isOpenShift
+                        ? 'El turno de caja sigue abierto: los montos se descontarán automáticamente del arqueo actual.'
+                        : 'El turno original ya fue cerrado: si devuelves efectivo de la caja de hoy, registra un retiro manual.'}
+                    </p>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setNcSaleTarget(null)}
+                      className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={busy || !ncSeriesId}
+                      className="px-4 py-2 font-semibold text-white bg-rose-700 rounded-lg hover:bg-rose-600 disabled:opacity-50 cursor-pointer"
+                    >
+                      {busy ? 'Emitiendo NC...' : 'Confirmar Nota de Crédito'}
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!profile) return;
-                const seriesObj = seriesList.find((s) => s.id === ncSeriesId);
-                if (!seriesObj) {
-                  setFeedback({ type: 'err', text: 'Configura una serie de Nota de Crédito activa en Sedes y Cajas.' });
-                  return;
-                }
-                const origSunat = sunatDocuments.find(
-                  (d) => d.saleId === ncSaleTarget.id && d.documentType !== 'nota_credito'
-                );
-                setBusy(true);
-                try {
-                  const resolvedNc = resolveCompanyForBranch(ncSaleTarget.branchId, ncSaleTarget.branchCode);
-                  const ncNum = await issueSunatCreditNote({
-                    actorUid: profile.uid,
-                    actorName: profile.fullName,
-                    sale: ncSaleTarget,
-                    creditSeries: seriesObj,
-                    company: { ...resolvedNc.company, updatedByUid: profile.uid },
-                    branch: resolvedNc.branch,
-                    reason: ncReason,
-                    restockItems: ncRestock,
-                    originalSunatDoc: origSunat,
-                  });
-                  setNcSaleTarget(null);
-                  setFeedback({
-                    type: 'ok',
-                    text: `Nota de Crédito ${ncNum} emitida contra ${ncSaleTarget.fullNumber}.`,
-                  });
-                } catch (err) {
-                  setFeedback({ type: 'err', text: extractReadableError(err) });
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="space-y-3.5 text-xs"
-            >
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Serie Nota de Crédito ({ncSaleTarget.branchCode})</label>
-                <select
-                  required
-                  value={ncSeriesId}
-                  onChange={(e) => setNcSeriesId(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  {seriesList
-                    .filter((s) => s.isActive && s.branchId === ncSaleTarget.branchId && s.documentType === 'nota_credito')
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.series} (sig. #{s.currentCorrelative + 1})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Motivo tributario SUNAT *</label>
-                <input
-                  required
-                  value={ncReason}
-                  onChange={(e) => setNcReason(e.target.value)}
-                  placeholder="Ej. Anulación de la operación / Devolución total"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <label className="flex items-center gap-2 text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={ncRestock}
-                  onChange={(e) => setNcRestock(e.target.checked)}
-                />
-                Reingresar mercadería vendida al almacén {ncSaleTarget.warehouseCode}
-              </label>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setNcSaleTarget(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-slate-700 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy || !ncSeriesId}
-                  className="px-4 py-2 font-semibold text-white bg-rose-700 rounded-lg hover:bg-rose-600 disabled:opacity-50 cursor-pointer"
-                >
-                  {busy ? 'Emitiendo NC...' : 'Confirmar Nota de Crédito'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 }

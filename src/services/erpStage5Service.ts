@@ -19,8 +19,10 @@ import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
+  PAYMENT_METHOD_OPTIONS,
   resolveBranchFiscalCompany,
   type Branch,
+  type CashSession,
   type CompanySettings,
   type DocumentSeries,
   type InventoryBalance,
@@ -1742,6 +1744,14 @@ export async function resendSunatDocument(params: {
   }
 }
 
+export interface CreditNoteIssueResult {
+  fullNumber: string;
+  cashSessionReverted: boolean;
+  saleAlreadyVoided: boolean;
+  pseStatus: SunatPseStatus;
+  pseMessage: string;
+}
+
 export async function issueSunatCreditNote(params: {
   actorUid: string;
   actorName: string;
@@ -1752,7 +1762,7 @@ export async function issueSunatCreditNote(params: {
   reason: string;
   restockItems: boolean;
   originalSunatDoc?: SunatDocumentRecord | null;
-}): Promise<string> {
+}): Promise<CreditNoteIssueResult> {
   if (params.sale.documentType === 'ticket') {
     throw new Error('Solo las Boletas y Facturas Electrónicas generan Nota de Crédito SUNAT.');
   }
@@ -1761,17 +1771,43 @@ export async function issueSunatCreditNote(params: {
     throw new Error('Ingresa el motivo de la Nota de Crédito (mínimo 4 caracteres).');
   }
 
+  const expectedPrefix = params.sale.documentType === 'factura' ? 'F' : 'B';
   const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const seriesRef = doc(db, 'document_series', params.creditSeries.id);
+  const saleRef = doc(db, 'sales', params.sale.id);
+  const sessionRef = doc(db, 'cash_sessions', params.sale.sessionId);
   const ncRef = doc(collection(db, 'sunat_documents'));
   const origDocRef = params.originalSunatDoc
     ? doc(db, 'sunat_documents', params.originalSunatDoc.id)
     : null;
 
+  const cardFee = round2(params.sale.cardSurcharge || 0);
+  const creditItems: SaleRecord['items'] =
+    cardFee > 0
+      ? [
+          ...params.sale.items,
+          {
+            productId: 'recargo_tarjeta_5',
+            productCode: 'REC-TARJ-5',
+            productName: 'Recargo 5% por pago con tarjeta (redondeado)',
+            unitOfMeasure: 'UND',
+            quantity: 1,
+            unitPrice: cardFee,
+            unitCostSnapshot: 0,
+            discountAmount: 0,
+            lineTotal: cardFee,
+          },
+        ]
+      : params.sale.items;
+
   let ncFullNumber = '';
   let ncPayloadObj: Record<string, unknown> | null = null;
   let ncDirectPayload: Record<string, unknown> | null = null;
   let preHash = '';
+  let cashSessionReverted = false;
+  let saleAlreadyVoided = false;
+  let finalPseStatus: SunatPseStatus = 'sent_accepted';
+  let finalPseMessage = '';
 
   try {
     preHash = await computeDeterministicHash(
@@ -1785,6 +1821,40 @@ export async function issueSunatCreditNote(params: {
       if (!sData.isActive || sData.branchId !== params.sale.branchId || sData.documentType !== 'nota_credito') {
         throw new Error('La serie seleccionada no corresponde a Nota de Crédito activa de esta sede.');
       }
+      if (!sData.series.toUpperCase().startsWith(expectedPrefix)) {
+        throw new Error(
+          `Para anular una ${params.sale.documentType === 'factura' ? 'Factura' : 'Boleta'}, la serie de Nota de Crédito debe empezar con "${expectedPrefix}" (ej. ${expectedPrefix}C08).`
+        );
+      }
+
+      const [saleSnap, sessionSnap, origSnap] = await Promise.all([
+        tx.get(saleRef),
+        tx.get(sessionRef),
+        origDocRef ? tx.get(origDocRef) : Promise.resolve(null),
+      ]);
+
+      if (origSnap && origSnap.exists()) {
+        const origData = origSnap.data() as Omit<SunatDocumentRecord, 'id'>;
+        if (origData.pseStatus === 'voided_communicated') {
+          throw new Error('Este comprobante ya fue anulado previamente con una Nota de Crédito.');
+        }
+      }
+
+      const saleData = saleSnap.exists() ? (saleSnap.data() as Omit<SaleRecord, 'id'>) : null;
+      saleAlreadyVoided = Boolean(saleData && saleData.status === 'voided');
+
+      const sortedItems = [...params.sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
+      const balReads =
+        params.restockItems && !saleAlreadyVoided
+          ? await Promise.all(
+              sortedItems.map(async (item) => {
+                const balId = sanitizeDocId(`${params.sale.warehouseId}_${item.productId}`);
+                const balRef = doc(db, 'inventory_balances', balId);
+                const balSnap = await tx.get(balRef);
+                return { item, balRef, balSnap };
+              })
+            )
+          : [];
 
       const nextCorrelative = Math.trunc(sData.currentCorrelative) + 1;
       ncFullNumber = `${sData.series}-${String(nextCorrelative).padStart(8, '0')}`;
@@ -1804,7 +1874,7 @@ export async function issueSunatCreditNote(params: {
         customerDocType: params.sale.customerDocType,
         customerDocNumber: params.sale.customerDocNumber,
         customerName: params.sale.customerName,
-        items: params.sale.items,
+        items: creditItems,
         total: params.sale.total,
         taxTotal: params.sale.taxTotal,
         relatedDoc,
@@ -1819,34 +1889,54 @@ export async function issueSunatCreditNote(params: {
         customerDocType: params.sale.customerDocType,
         customerDocNumber: params.sale.customerDocNumber,
         customerName: params.sale.customerName,
-        items: params.sale.items,
+        items: creditItems,
         relatedDoc,
       });
 
-      const sortedItems = [...params.sale.items].sort((a, b) => a.productId.localeCompare(b.productId));
-      const balReads = params.restockItems
-        ? await Promise.all(
-            sortedItems.map(async (item) => {
-              const balId = sanitizeDocId(`${params.sale.warehouseId}_${item.productId}`);
-              const balRef = doc(db, 'inventory_balances', balId);
-              const balSnap = await tx.get(balRef);
-              return { item, balRef, balSnap };
-            })
-          )
-        : [];
+      if (origDocRef && origSnap && origSnap.exists()) {
+        tx.update(origDocRef, {
+          pseStatus: 'voided_communicated',
+          pseMessage: truncate(`Anulado con Nota de Crédito ${ncFullNumber}`, 300),
+          updatedAt: serverTimestamp(),
+        });
+      }
 
-      if (origDocRef) {
-        const origSnap = await tx.get(origDocRef);
-        if (origSnap.exists()) {
-          tx.update(origDocRef, {
-            pseStatus: 'voided_communicated',
-            pseMessage: truncate(`Anulado con Nota de Crédito ${ncFullNumber}`, 300),
-            updatedAt: serverTimestamp(),
-          });
+      if (saleData && !saleAlreadyVoided) {
+        tx.update(saleRef, {
+          status: 'voided',
+          voidReason: truncate(`NC ${ncFullNumber}: ${cleanReason}`, 240),
+          voidedByUid: params.actorUid,
+          voidedByName: truncate(params.actorName, 120),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (sessionSnap.exists()) {
+          const cashData = sessionSnap.data() as Omit<CashSession, 'id'>;
+          if (cashData.status === 'open') {
+            let cashAmt = 0;
+            let digitalAmt = 0;
+            let cardAmt = 0;
+            for (const p of saleData.payments) {
+              const opt = PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method);
+              if (opt?.bucket === 'cash') cashAmt = round2(cashAmt + p.amount);
+              else if (opt?.bucket === 'card') cardAmt = round2(cardAmt + p.amount);
+              else digitalAmt = round2(digitalAmt + p.amount);
+            }
+            tx.update(sessionRef, {
+              expectedCash: round2(cashData.expectedCash - cashAmt),
+              salesTotal: round2(Math.max(0, cashData.salesTotal - saleData.total)),
+              salesCount: Math.max(0, Math.trunc(cashData.salesCount) - 1),
+              cashSalesTotal: round2(Math.max(0, cashData.cashSalesTotal - cashAmt)),
+              digitalSalesTotal: round2(Math.max(0, cashData.digitalSalesTotal - digitalAmt)),
+              cardSalesTotal: round2(Math.max(0, cashData.cardSalesTotal - cardAmt)),
+              updatedAt: serverTimestamp(),
+            });
+            cashSessionReverted = true;
+          }
         }
       }
 
-      if (params.restockItems) {
+      if (params.restockItems && !saleAlreadyVoided) {
         for (const { item, balRef, balSnap } of balReads) {
           if (balSnap.exists()) {
             const prevQty = (balSnap.data() as InventoryBalance).quantity;
@@ -1887,6 +1977,10 @@ export async function issueSunatCreditNote(params: {
       });
 
       const willTransmit = shouldTransmitToExternalPse(effectiveCompany);
+      finalPseStatus = willTransmit ? 'pending_send' : 'sent_accepted';
+      finalPseMessage = willTransmit
+        ? 'Transmitiendo Nota de Crédito a SUNAT...'
+        : `Nota de Crédito ${ncFullNumber} generada (${effectiveCompany.pseProvider}).`;
 
       tx.set(ncRef, {
         saleId: params.sale.id,
@@ -1902,10 +1996,8 @@ export async function issueSunatCreditNote(params: {
         total: params.sale.total,
         taxTotal: params.sale.taxTotal,
         pseProvider: effectiveCompany.pseProvider,
-        pseStatus: willTransmit ? 'pending_send' : 'sent_accepted',
-        pseMessage: willTransmit
-          ? 'Transmitiendo Nota de Crédito a SUNAT...'
-          : `Nota de Crédito ${ncFullNumber} generada (${effectiveCompany.pseProvider}).`,
+        pseStatus: finalPseStatus,
+        pseMessage: finalPseMessage,
         pseHash: preHash,
         psePayloadJson: JSON.stringify(payloadObj, null, 2).slice(0, 19800),
         pdfUrl: '',
@@ -1919,7 +2011,7 @@ export async function issueSunatCreditNote(params: {
         emitterBusinessName: truncate(effectiveCompany.businessName, 160),
         relatedFullNumber: params.sale.fullNumber,
         creditNoteReason: cleanReason,
-        restocked: params.restockItems,
+        restocked: params.restockItems && !saleAlreadyVoided,
         actorUid: params.actorUid,
         actorName: truncate(params.actorName, 120),
         createdAt: serverTimestamp(),
@@ -1935,6 +2027,8 @@ export async function issueSunatCreditNote(params: {
         directPayload: ncDirectPayload || undefined,
         fallbackHash: preHash,
       });
+      finalPseStatus = proxyRes.pseStatus;
+      finalPseMessage = proxyRes.pseMessage;
       await updateDoc(ncRef, {
         pseStatus: proxyRes.pseStatus,
         pseMessage: truncate(proxyRes.pseMessage, 300),
@@ -1962,16 +2056,30 @@ export async function issueSunatCreditNote(params: {
       newValues: {
         fullNumber: ncFullNumber,
         total: params.sale.total,
-        restocked: params.restockItems,
+        restocked: params.restockItems && !saleAlreadyVoided,
+        cashSessionReverted,
         emitterRuc: effectiveCompany.ruc,
       },
       result: 'success',
-      summary: `Nota de Crédito ${ncFullNumber} (${effectiveCompany.ruc}) emitida contra ${params.sale.fullNumber} (${params.restockItems ? 'con reingreso de stock' : 'sin movimiento de stock'}).`,
+      summary: `Nota de Crédito ${ncFullNumber} (${effectiveCompany.ruc}) emitida contra ${params.sale.fullNumber} (${params.restockItems && !saleAlreadyVoided ? 'con reingreso de stock' : 'sin movimiento adicional de stock'}${cashSessionReverted ? ', caja abierta ajustada' : ''}).`,
     });
 
-    return ncFullNumber;
+    return {
+      fullNumber: ncFullNumber,
+      cashSessionReverted,
+      saleAlreadyVoided,
+      pseStatus: finalPseStatus,
+      pseMessage: finalPseMessage,
+    };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Nota de Crédito')) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Nota de Crédito') ||
+        error.message.includes('La serie seleccionada') ||
+        error.message.includes('Para anular') ||
+        error.message.includes('anulado previamente') ||
+        error.message.includes('Solo las Boletas'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.CREATE, 'sunat_documents');

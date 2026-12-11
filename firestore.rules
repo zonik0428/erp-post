@@ -1188,7 +1188,6 @@ service cloud.firestore {
       allow update: if isValidId(sessionId) &&
         isActiveUser() &&
         hasBranchAccess(existing().branchCode) &&
-        hasRegisterAccess(existing().registerCode) &&
         isValidCashSession(incoming()) &&
         existing().status == 'open' &&
         incoming().branchId == existing().branchId &&
@@ -1199,11 +1198,16 @@ service cloud.firestore {
         (
           (
             incoming().status == 'open' &&
-            hasModulePermission('pos_ventas', 'crear') &&
+            (
+              (hasModulePermission('pos_ventas', 'crear') && hasRegisterAccess(existing().registerCode)) ||
+              hasModulePermission('pos_ventas', 'anular') ||
+              hasModulePermission('facturacion_sunat', 'anular')
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['expectedCash', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'updatedAt'])
           ) ||
           (
             incoming().status == 'closed' &&
+            hasRegisterAccess(existing().registerCode) &&
             (isAdmin() || hasModulePermission('pos_ventas', 'crear') || hasModulePermission('pos_ventas', 'autorizar')) &&
             incoming().closedByUid == request.auth.uid &&
             incoming().closedAt == request.time &&
@@ -1241,7 +1245,7 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)) &&
         get(/databases/$(database)/documents/cash_sessions/$(incoming().sessionId)).data.status == 'open';
       allow update: if isValidId(saleId) &&
-        (isAdmin() || (hasModulePermission('pos_ventas', 'anular') && hasBranchAccess(existing().branchCode))) &&
+        (isAdmin() || ((hasModulePermission('pos_ventas', 'anular') || hasModulePermission('facturacion_sunat', 'anular')) && hasBranchAccess(existing().branchCode))) &&
         isValidSale(incoming()) &&
         existing().status == 'completed' &&
         incoming().status == 'voided' &&
