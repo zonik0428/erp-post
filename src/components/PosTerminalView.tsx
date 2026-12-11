@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
+  Download,
   KeyRound,
   Lock,
   Minus,
@@ -30,6 +31,7 @@ import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage } from '../lib/imageUtils.ts';
 import { buildFallbackSunatQrString } from '../lib/sunatDownloads.ts';
+import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
 import { SunatQrCode } from './SunatQrCode.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
 import {
@@ -3072,7 +3074,81 @@ export function PosTerminalView({
               );
             })()}
 
-            <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2 print:hidden">
+            <div className="px-5 py-3 border-t border-slate-200 flex flex-wrap justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  const receiptBranch = branches.find((b) => b.id === receiptSale.branchId) ?? activeBranch;
+                  const receiptCompany = resolveBranchFiscalCompany(receiptBranch, {
+                    ...companySettings,
+                    updatedByUid: profile?.uid || '',
+                  });
+                  const receiptRuc = receiptSale.emitterRuc || receiptCompany.ruc;
+                  const receiptName =
+                    receiptCompany.tradeName || receiptSale.emitterBusinessName || receiptCompany.businessName;
+                  const qrVal =
+                    receiptSale.documentType !== 'ticket'
+                      ? receiptSunatDoc?.qrCodeString ||
+                        buildFallbackSunatQrString({
+                          ruc: receiptRuc,
+                          documentType: receiptSale.documentType,
+                          series: receiptSale.series,
+                          correlative: receiptSale.correlative,
+                          taxTotal: receiptSale.taxTotal,
+                          total: receiptSale.total,
+                          createdAt: receiptSale.createdAt,
+                          customerDocType: receiptSale.customerDocType,
+                          customerDocNumber: receiptSale.customerDocNumber,
+                          hash: receiptSunatDoc?.pseHash,
+                        })
+                      : undefined;
+                  const docTitle =
+                    receiptSale.documentType === 'factura'
+                      ? 'Factura Electrónica'
+                      : receiptSale.documentType === 'boleta'
+                        ? 'Boleta de Venta Electrónica'
+                        : 'Ticket de Venta';
+                  void downloadReceiptPdf({
+                    companyName: receiptName,
+                    ruc: receiptRuc,
+                    fiscalAddress: receiptCompany.fiscalAddress,
+                    branchCode: receiptSale.branchCode,
+                    registerCode: receiptSale.registerCode,
+                    documentTitle: docTitle,
+                    fullNumber: receiptSale.fullNumber,
+                    dateTimeLabel: formatLimaDateTime(receiptSale.createdAt),
+                    customerName: receiptSale.customerName,
+                    customerDocNumber: receiptSale.customerDocNumber,
+                    cashierName: receiptSale.cashierName,
+                    notes: receiptSale.notes,
+                    isVoided: receiptSale.status === 'voided',
+                    items: receiptSale.items.map((item) => ({
+                      name: item.productName,
+                      quantity: item.quantity,
+                      unitPrice: item.unitPrice,
+                      lineTotal: item.lineTotal,
+                    })),
+                    discountTotal: receiptSale.discountTotal,
+                    cardSurcharge: receiptSale.cardSurcharge,
+                    taxTotal: receiptSale.taxTotal,
+                    total: receiptSale.total,
+                    payments: receiptSale.payments.map((p) => ({
+                      label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
+                      amount: p.amount,
+                    })),
+                    changeAmount: receiptSale.changeAmount,
+                    qrValue: qrVal,
+                    hash: receiptSunatDoc?.pseHash,
+                    pseMessage: receiptSunatDoc?.pseMessage,
+                    footer: receiptCompany.ticketFooter,
+                    filename: `${receiptRuc}-${receiptSale.fullNumber}`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                Descargar PDF
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}

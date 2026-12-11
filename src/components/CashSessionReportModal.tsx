@@ -2,6 +2,7 @@ import React from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import { formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import type { CashReportFormat, CashSessionReportData } from '../lib/cashSessionReports.ts';
+import { downloadCashReportPdf } from '../lib/pdfDownloads.ts';
 
 interface CashSessionReportModalProps {
   report: CashSessionReportData;
@@ -78,11 +79,19 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => downloadCashReportPdf(report, format)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Descargar PDF
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
-              Imprimir / Guardar PDF
+              Imprimir
             </button>
             <button
               type="button"

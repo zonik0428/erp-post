@@ -18,6 +18,7 @@ import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { downloadRankingReportPdf } from '../lib/pdfDownloads.ts';
 import {
   INVENTORY_MOVEMENT_LABELS,
   resolveBranchFiscalCompany,
@@ -1309,11 +1310,44 @@ export function ReportsView({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => {
+                    const headerSubtitle = selectedBranchFiscal
+                      ? `${selectedBranchFiscal.tradeName} · RUC ${selectedBranchFiscal.ruc}`
+                      : `Consolidado Multi-RUC · ${
+                          Array.from(
+                            new Set(
+                              authorizedBranches
+                                .map((b) => (b.ruc || '').replace(/\D/g, ''))
+                                .filter((r) => /^\d{11}$/.test(r))
+                            )
+                          ).join(' / ') || companySettings.ruc
+                        }`;
+                    downloadRankingReportPdf({
+                      headerSubtitle,
+                      branchLabel: branchFilter === 'ALL' ? 'Todas las sedes' : branchFilter,
+                      periodLabel: `${fromDate || 'Inicio'} al ${toDate || 'Hoy'}`,
+                      cashierLabel:
+                        cashierFilter === 'ALL'
+                          ? 'Todos'
+                          : distinctCashiers.find((c) => c.uid === cashierFilter)?.name ?? cashierFilter,
+                      totalRevenueAll: cashierRanking.totalRevenueAll,
+                      totalSalesCountAll: cashierRanking.totalSalesCountAll,
+                      avgTicketGlobal: cashierRanking.avgTicketGlobal,
+                      rows: cashierRanking.rows,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Descargar PDF
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer ${accent.primaryBtn}`}
                 >
                   <Printer className="w-4 h-4" />
-                  Imprimir / Guardar PDF
+                  Imprimir
                 </button>
                 <button
                   type="button"

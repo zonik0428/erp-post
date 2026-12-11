@@ -1,0 +1,556 @@
+import { jsPDF } from 'jspdf';
+import QRCode from 'qrcode';
+import { formatLimaDateTime, formatPEN } from './firestoreErrors.ts';
+import type { CashReportFormat, CashSessionReportData } from './cashSessionReports.ts';
+
+export interface ReceiptPdfParams {
+  companyName: string;
+  ruc: string;
+  fiscalAddress?: string;
+  branchCode: string;
+  registerCode?: string;
+  documentTitle: string;
+  fullNumber: string;
+  dateTimeLabel: string;
+  customerName: string;
+  customerDocNumber: string;
+  cashierName?: string;
+  notes?: string;
+  relatedFullNumber?: string;
+  creditNoteReason?: string;
+  isVoided?: boolean;
+  items: Array<{
+    name: string;
+    quantity: number;
+    unitPrice?: number;
+    lineTotal: number;
+  }>;
+  discountTotal?: number;
+  cardSurcharge?: number;
+  taxTotal: number;
+  total: number;
+  payments?: Array<{ label: string; amount: number }>;
+  changeAmount?: number;
+  qrValue?: string;
+  hash?: string;
+  pseMessage?: string;
+  footer?: string;
+  filename: string;
+}
+
+function safePdfFilename(raw: string): string {
+  const clean = (raw || 'comprobante')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/_+/g, '_');
+  return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
+export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void> {
+  const widthMm = 80;
+  const margin = 5;
+  const contentWidth = widthMm - margin * 2;
+  const measureDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, 260] });
+
+  const qrDataUrl = params.qrValue
+    ? await QRCode.toDataURL(params.qrValue, {
+        width: 240,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#0f172a', light: '#ffffff' },
+      })
+    : '';
+
+  const renderIntoDoc = (doc: jsPDF, draw: boolean): number => {
+    let y = 7;
+
+    const addCentered = (text: string, fontSize: number, bold = false, gap = 3.8) => {
+      if (!text.trim()) return;
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
+      for (const line of lines) {
+        if (draw) doc.text(line, widthMm / 2, y, { align: 'center' });
+        y += gap;
+      }
+    };
+
+    const addLeft = (text: string, fontSize = 8, bold = false, gap = 3.5) => {
+      if (!text.trim()) return;
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
+      for (const line of lines) {
+        if (draw) doc.text(line, margin, y);
+        y += gap;
+      }
+    };
+
+    const addRow = (left: string, right: string, fontSize = 8, bold = false, gap = 3.8) => {
+      doc.setFont('helvetica', bold ? 'bold' : 'normal');
+      doc.setFontSize(fontSize);
+      const maxLeftWidth = contentWidth - 22;
+      const lines = doc.splitTextToSize(left, maxLeftWidth) as string[];
+      if (draw) {
+        doc.text(lines[0] || '', margin, y);
+        doc.text(right, widthMm - margin, y, { align: 'right' });
+      }
+      y += gap;
+      for (let i = 1; i < lines.length; i += 1) {
+        if (draw) doc.text(lines[i], margin, y);
+        y += gap - 0.4;
+      }
+    };
+
+    const addDivider = () => {
+      y += 1;
+      if (draw) {
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineDashPattern([1, 1], 0);
+        doc.line(margin, y, widthMm - margin, y);
+        doc.setLineDashPattern([], 0);
+      }
+      y += 3.2;
+    };
+
+    if (draw) doc.setTextColor(15, 23, 42);
+    addCentered(params.companyName.toUpperCase(), 9.5, true, 4.0);
+    addCentered(`RUC: ${params.ruc}`, 8.5, true, 3.6);
+    if (params.fiscalAddress) {
+      addCentered(params.fiscalAddress, 7.2, false, 3.2);
+    }
+    addCentered(
+      params.registerCode ? `Sede ${params.branchCode} · Caja ${params.registerCode}` : `Sede ${params.branchCode}`,
+      7.5,
+      false,
+      3.5
+    );
+    y += 1;
+    addCentered(params.documentTitle.toUpperCase(), 9, true, 3.8);
+    addCentered(params.fullNumber, 10, true, 4.4);
+    if (params.isVoided) {
+      if (draw) doc.setTextColor(185, 28, 28);
+      addCentered('*** COMPROBANTE ANULADO ***', 8.5, true, 4.0);
+      if (draw) doc.setTextColor(15, 23, 42);
+    }
+
+    addDivider();
+
+    addLeft(`Fecha: ${params.dateTimeLabel}`, 7.8, false, 3.4);
+    addLeft(`Cliente: ${params.customerName}`, 7.8, false, 3.4);
+    addLeft(`Doc.: ${params.customerDocNumber}`, 7.8, false, 3.4);
+    if (params.cashierName) addLeft(`Cajero: ${params.cashierName}`, 7.8, false, 3.4);
+    if (params.notes) addLeft(`Ref.: ${params.notes}`, 7.8, true, 3.4);
+    if (params.relatedFullNumber) addLeft(`Comprobante ref.: ${params.relatedFullNumber}`, 7.8, true, 3.4);
+    if (params.creditNoteReason) addLeft(`Motivo: ${params.creditNoteReason}`, 7.8, false, 3.4);
+
+    addDivider();
+
+    for (const item of params.items) {
+      const subLabel =
+        typeof item.unitPrice === 'number'
+          ? `${item.quantity} x ${formatPEN(item.unitPrice)}`
+          : `Cant: ${item.quantity}`;
+      addRow(item.name, formatPEN(item.lineTotal), 7.8, true, 3.4);
+      addLeft(`  ${subLabel}`, 7.2, false, 3.2);
+    }
+
+    addDivider();
+
+    addRow('Op. Gravada:', formatPEN(params.total - params.taxTotal), 7.8, false, 3.5);
+    addRow('IGV (18%):', formatPEN(params.taxTotal), 7.8, false, 3.5);
+    if ((params.discountTotal ?? 0) > 0) {
+      addRow('Descuento:', `-${formatPEN(params.discountTotal ?? 0)}`, 7.8, false, 3.5);
+    }
+    if ((params.cardSurcharge ?? 0) > 0) {
+      addRow('Recargo 5% tarjeta:', `+${formatPEN(params.cardSurcharge ?? 0)}`, 7.8, false, 3.5);
+    }
+    y += 0.5;
+    addRow('IMPORTE TOTAL:', formatPEN(params.total), 9.5, true, 4.5);
+
+    if ((params.cardSurcharge ?? 0) > 0) {
+      addLeft('* Incluye recargo del 5% por pago con tarjeta (redondeado).', 6.8, false, 3.0);
+    }
+
+    if (params.payments && params.payments.length > 0) {
+      addDivider();
+      for (const p of params.payments) {
+        addRow(p.label, formatPEN(p.amount), 7.5, false, 3.4);
+      }
+      if ((params.changeAmount ?? 0) > 0) {
+        addRow('Vuelto entregado:', formatPEN(params.changeAmount ?? 0), 7.5, true, 3.4);
+      }
+    }
+
+    if (qrDataUrl) {
+      addDivider();
+      const qrSize = 26;
+      if (draw) {
+        doc.addImage(qrDataUrl, 'PNG', (widthMm - qrSize) / 2, y, qrSize, qrSize);
+      }
+      y += qrSize + 3;
+      if (params.hash) {
+        addCentered(`Resumen: ${params.hash}`, 6.5, false, 2.8);
+      }
+      addCentered(`Representación impresa de la ${params.documentTitle.toLowerCase()}`, 7.0, false, 3.1);
+      if (params.pseMessage) {
+        addCentered(params.pseMessage, 6.8, false, 3.0);
+      }
+    }
+
+    if (params.footer) {
+      addDivider();
+      addCentered(params.footer, 7.0, false, 3.1);
+    }
+
+    return y + 5;
+  };
+
+  const finalHeight = Math.max(100, Math.ceil(renderIntoDoc(measureDoc, false)));
+  const finalDoc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: [widthMm, finalHeight],
+  });
+  renderIntoDoc(finalDoc, true);
+  finalDoc.save(safePdfFilename(params.filename));
+}
+
+export function downloadCashReportPdf(report: CashSessionReportData, format: CashReportFormat): void {
+  const { session, branch, company } = report;
+  const isTicket = format === 'ticket80' || format === 'ticket58';
+
+  if (isTicket) {
+    const widthMm = format === 'ticket58' ? 58 : 80;
+    const margin = 4;
+    const contentWidth = widthMm - margin * 2;
+    const measureDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, 260] });
+
+    const renderTicket = (doc: jsPDF, draw: boolean): number => {
+      let y = 6;
+      const lineGap = format === 'ticket58' ? 3.2 : 3.6;
+      const baseSize = format === 'ticket58' ? 7 : 7.8;
+
+      const center = (text: string, size: number, bold = false) => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(size);
+        const lines = doc.splitTextToSize(text, contentWidth) as string[];
+        for (const l of lines) {
+          if (draw) doc.text(l, widthMm / 2, y, { align: 'center' });
+          y += lineGap + 0.4;
+        }
+      };
+      const left = (text: string, size = baseSize, bold = false) => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(size);
+        const lines = doc.splitTextToSize(text, contentWidth) as string[];
+        for (const l of lines) {
+          if (draw) doc.text(l, margin, y);
+          y += lineGap;
+        }
+      };
+      const row = (lText: string, rText: string, size = baseSize, bold = false) => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(size);
+        const lines = doc.splitTextToSize(lText, contentWidth - 18) as string[];
+        if (draw) {
+          doc.text(lines[0] || '', margin, y);
+          doc.text(rText, widthMm - margin, y, { align: 'right' });
+        }
+        y += lineGap;
+        for (let i = 1; i < lines.length; i += 1) {
+          if (draw) doc.text(lines[i], margin, y);
+          y += lineGap - 0.3;
+        }
+      };
+      const div = () => {
+        y += 0.8;
+        if (draw) {
+          doc.setDrawColor(148, 163, 184);
+          doc.line(margin, y, widthMm - margin, y);
+        }
+        y += 2.8;
+      };
+
+      center('Reporte Punto de Venta', baseSize + 1.5, true);
+      left(`Empresa: ${company.businessName}`, baseSize, true);
+      left(`RUC: ${company.ruc}`);
+      left(`Sede: ${branch ? branch.name : session.branchCode}`);
+      left(`Caja: ${session.registerCode} (${session.registerName})`);
+      left(`Vendedor: ${session.openedByName}`);
+      left(`Apertura: ${formatLimaDateTime(session.openedAt)}`);
+      left(`Estado: ${session.status === 'open' ? 'Aperturada' : 'Cerrada'}`);
+      if (session.status === 'closed') {
+        left(`Cierre: ${formatLimaDateTime(session.closedAt)}`);
+      }
+      div();
+      left('Montos de operación', baseSize, true);
+      row('Saldo inicial:', formatPEN(session.openingAmount));
+      row('Total ventas:', formatPEN(session.salesTotal));
+      row('Ingresos manuales:', formatPEN(session.cashInTotal));
+      row('Egresos / Retiros:', formatPEN(session.cashOutTotal));
+      row('Efectivo esperado:', formatPEN(session.expectedCash), baseSize, true);
+      if (session.status === 'closed') {
+        row('Efectivo declarado:', formatPEN(session.declaredCash));
+        row('Diferencia:', formatPEN(session.differenceAmount), baseSize, true);
+      }
+      row(`Notas Crédito (${report.creditNotesCount}):`, formatPEN(report.creditNotesTotal));
+      row(`Anuladas (${report.voidedSales.length}):`, formatPEN(report.voidedTotal));
+      div();
+      left('Medios de pago', baseSize, true);
+      for (const pr of report.paymentRows) {
+        row(pr.label, formatPEN(pr.amount));
+      }
+      div();
+      left(`Transacciones (${report.sessionSales.length})`, baseSize, true);
+      for (const s of report.sessionSales) {
+        row(`${s.status === 'voided' ? '[ANUL] ' : ''}${s.fullNumber}`, formatPEN(s.total));
+      }
+      return y + 5;
+    };
+
+    const h = Math.max(90, Math.ceil(renderTicket(measureDoc, false)));
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, h] });
+    renderTicket(pdf, true);
+    pdf.save(safePdfFilename(`caja-${session.registerCode}-${format}.pdf`));
+    return;
+  }
+
+  // Formato A4 (General, Efectivo, Productos)
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const margin = 14;
+  const pageW = 210;
+  const maxW = pageW - margin * 2;
+  let y = 16;
+
+  const ensureSpace = (needed = 10) => {
+    if (y + needed > 282) {
+      doc.addPage();
+      y = 16;
+    }
+  };
+
+  const titleMap: Record<CashReportFormat, string> = {
+    ticket80: 'Reporte de Caja',
+    ticket58: 'Reporte de Caja',
+    a4: 'Reporte General de Caja',
+    efectivo: 'Reporte Detallado de Efectivo',
+    productos: 'Reporte de Productos Vendidos',
+  };
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text(company.businessName, margin, y);
+  doc.setFontSize(10);
+  doc.text(titleMap[format], pageW - margin, y, { align: 'right' });
+  y += 5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `RUC ${company.ruc} · Sede ${branch ? branch.name : session.branchCode} · Caja ${session.registerCode} · Cajero: ${session.openedByName}`,
+    margin,
+    y
+  );
+  y += 4.5;
+  doc.text(
+    `Apertura: ${formatLimaDateTime(session.openedAt)} · Cierre: ${session.status === 'closed' ? formatLimaDateTime(session.closedAt) : 'Turno en curso'}`,
+    margin,
+    y
+  );
+  y += 4;
+  doc.setDrawColor(203, 213, 225);
+  doc.line(margin, y, pageW - margin, y);
+  y += 7;
+
+  doc.setTextColor(15, 23, 42);
+  const addSectionTitle = (title: string) => {
+    ensureSpace(12);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(title, margin, y);
+    y += 5;
+  };
+
+  const addTableRow = (cols: string[], widths: number[], aligns: ('left' | 'right')[], bold = false) => {
+    ensureSpace(6.5);
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(8.3);
+    let x = margin;
+    cols.forEach((txt, idx) => {
+      const w = widths[idx];
+      const truncated = (doc.splitTextToSize(txt, w - 2) as string[])[0] || '';
+      if (aligns[idx] === 'right') {
+        doc.text(truncated, x + w - 1, y, { align: 'right' });
+      } else {
+        doc.text(truncated, x + 1, y);
+      }
+      x += w;
+    });
+    y += 5.2;
+  };
+
+  addSectionTitle('Resumen de Caja');
+  addTableRow(['Concepto', 'Importe'], [130, 52], ['left', 'right'], true);
+  addTableRow(['Saldo inicial', formatPEN(session.openingAmount)], [130, 52], ['left', 'right']);
+  addTableRow(['Total ventas completadas', formatPEN(session.salesTotal)], [130, 52], ['left', 'right']);
+  addTableRow(['Ingresos manuales', formatPEN(session.cashInTotal)], [130, 52], ['left', 'right']);
+  addTableRow(['Retiros / egresos manuales', formatPEN(session.cashOutTotal)], [130, 52], ['left', 'right']);
+  addTableRow(['Efectivo esperado en caja', formatPEN(session.expectedCash)], [130, 52], ['left', 'right'], true);
+  if (session.status === 'closed') {
+    addTableRow(['Efectivo declarado', formatPEN(session.declaredCash)], [130, 52], ['left', 'right']);
+    addTableRow(['Diferencia de arqueo', formatPEN(session.differenceAmount)], [130, 52], ['left', 'right'], true);
+  }
+  addTableRow(
+    [`Notas de Crédito emitidas (${report.creditNotesCount})`, formatPEN(report.creditNotesTotal)],
+    [130, 52],
+    ['left', 'right']
+  );
+  y += 4;
+
+  if (format === 'productos') {
+    addSectionTitle(`Productos Vendidos (${report.productsSummary.length})`);
+    addTableRow(['Código', 'Producto', 'Cant.', 'Total'], [30, 96, 24, 32], ['left', 'left', 'right', 'right'], true);
+    for (const p of report.productsSummary) {
+      addTableRow(
+        [p.productCode, p.productName, `${p.quantitySum} ${p.unitOfMeasure}`, formatPEN(p.totalPen)],
+        [30, 96, 24, 32],
+        ['left', 'left', 'right', 'right']
+      );
+    }
+  } else if (format === 'efectivo') {
+    addSectionTitle(`Cobros en Efectivo (${report.cashSalesRows.length})`);
+    addTableRow(['Comprobante', 'Cliente', 'Hora', 'Efectivo'], [38, 76, 36, 32], ['left', 'left', 'left', 'right'], true);
+    for (const r of report.cashSalesRows) {
+      addTableRow(
+        [r.fullNumber, r.customerName, r.createdAtLabel, formatPEN(r.cashAmount)],
+        [38, 76, 36, 32],
+        ['left', 'left', 'left', 'right']
+      );
+    }
+  } else {
+    addSectionTitle('Desglose por Medio de Pago');
+    addTableRow(['Medio de pago', 'Total'], [130, 52], ['left', 'right'], true);
+    for (const pr of report.paymentRows) {
+      addTableRow([pr.label, formatPEN(pr.amount)], [130, 52], ['left', 'right']);
+    }
+    y += 4;
+    addSectionTitle(`Detalle de Ventas (${report.sessionSales.length})`);
+    addTableRow(['Comprobante', 'Cliente', 'Estado', 'Total'], [38, 86, 26, 32], ['left', 'left', 'left', 'right'], true);
+    for (const s of report.sessionSales) {
+      addTableRow(
+        [s.fullNumber, s.customerName, s.status === 'voided' ? 'Anulada' : 'Completada', formatPEN(s.total)],
+        [38, 86, 26, 32],
+        ['left', 'left', 'left', 'right']
+      );
+    }
+  }
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Generado el ${report.generatedAtLabel}`, margin, Math.min(288, y + 6));
+  void maxW;
+
+  doc.save(safePdfFilename(`reporte-${session.registerCode}-${format}.pdf`));
+}
+
+export function downloadRankingReportPdf(params: {
+  headerSubtitle: string;
+  branchLabel: string;
+  periodLabel: string;
+  cashierLabel: string;
+  totalRevenueAll: number;
+  totalSalesCountAll: number;
+  avgTicketGlobal: number;
+  rows: Array<{
+    name: string;
+    salesCount: number;
+    sessionsCount: number;
+    salesTotal: number;
+    sharePct: number;
+    avgTicket: number;
+    cashTotal: number;
+    digitalTotal: number;
+    cardTotal: number;
+  }>;
+}): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const margin = 14;
+  const pageW = 210;
+  let y = 16;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(params.headerSubtitle, margin, y);
+  y += 6;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Informe Gerencial · Ranking de Cajeros', margin, y);
+  y += 5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Sede: ${params.branchLabel} · Periodo: ${params.periodLabel} · Cajero: ${params.cashierLabel}`,
+    margin,
+    y
+  );
+  y += 5;
+  doc.line(margin, y, pageW - margin, y);
+  y += 7;
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(
+    `Total Vendido: ${formatPEN(params.totalRevenueAll)}   |   Operaciones: ${params.totalSalesCountAll}   |   Ticket Promedio: ${formatPEN(params.avgTicketGlobal)}`,
+    margin,
+    y
+  );
+  y += 8;
+
+  const cols = ['#', 'Cajero', 'Comp.', 'Efectivo', 'Digital', 'Tarjeta', 'Total', '%'];
+  const widths = [10, 50, 16, 24, 24, 24, 24, 14];
+  const aligns: ('left' | 'right')[] = ['left', 'left', 'right', 'right', 'right', 'right', 'right', 'right'];
+
+  const drawRow = (vals: string[], bold = false) => {
+    if (y > 280) {
+      doc.addPage();
+      y = 16;
+    }
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(8.2);
+    let x = margin;
+    vals.forEach((v, i) => {
+      const txt = (doc.splitTextToSize(v, widths[i] - 1.5) as string[])[0] || '';
+      if (aligns[i] === 'right') {
+        doc.text(txt, x + widths[i] - 1, y, { align: 'right' });
+      } else {
+        doc.text(txt, x + 0.5, y);
+      }
+      x += widths[i];
+    });
+    y += 5.5;
+  };
+
+  drawRow(cols, true);
+  params.rows.forEach((r, idx) => {
+    drawRow([
+      String(idx + 1).padStart(2, '0'),
+      r.name,
+      String(r.salesCount),
+      formatPEN(r.cashTotal),
+      formatPEN(r.digitalTotal),
+      formatPEN(r.cardTotal),
+      formatPEN(r.salesTotal),
+      `${r.sharePct.toFixed(1)}%`,
+    ]);
+  });
+
+  doc.save('ranking-cajeros.pdf');
+}

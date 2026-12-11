@@ -35,6 +35,7 @@ import {
   downloadXmlFromGzipBase64,
   downloadZipFromBase64,
 } from '../lib/sunatDownloads.ts';
+import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
 import { CashSessionReportModal } from './CashSessionReportModal.tsx';
 import { SunatQrCode } from './SunatQrCode.tsx';
 import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
@@ -197,6 +198,7 @@ export function CashControlSalesView({
   const [saleToDate, setSaleToDate] = useState('');
 
   // Filtros de facturación SUNAT
+  const [sunatCategoryView, setSunatCategoryView] = useState<'all' | 'cpe' | 'notas_credito' | 'anulados'>('all');
   const [sunatSearch, setSunatSearch] = useState('');
   const [sunatCorrelativeSearch, setSunatCorrelativeSearch] = useState('');
   const [sunatDocTypeFilter, setSunatDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'nota_credito'>('all');
@@ -544,6 +546,9 @@ export function CashControlSalesView({
   const filteredSunatDocuments = useMemo(() => {
     const q = sunatSearch.trim().toLowerCase();
     return sunatDocuments.filter((d) => {
+      if (sunatCategoryView === 'cpe' && d.documentType === 'nota_credito') return false;
+      if (sunatCategoryView === 'notas_credito' && d.documentType !== 'nota_credito') return false;
+      if (sunatCategoryView === 'anulados' && d.pseStatus !== 'voided_communicated') return false;
       if (sunatDocTypeFilter !== 'all' && d.documentType !== sunatDocTypeFilter) return false;
       if (sunatStatusFilter !== 'all' && d.pseStatus !== sunatStatusFilter) return false;
       if (!isWithinLimaDateRange(d.createdAt, sunatFromDate, sunatToDate)) return false;
@@ -564,6 +569,7 @@ export function CashControlSalesView({
     });
   }, [
     sunatDocuments,
+    sunatCategoryView,
     sunatSearch,
     sunatCorrelativeSearch,
     sunatDocTypeFilter,
@@ -1780,7 +1786,7 @@ export function CashControlSalesView({
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs text-slate-500">Notas de Crédito emitidas</p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              <p className="mt-1 text-2xl font-semibold text-rose-700 font-mono tabular-nums">
                 {sunatDocuments.filter((d) => d.documentType === 'nota_credito').length}
               </p>
             </div>
@@ -1862,6 +1868,55 @@ export function CashControlSalesView({
             );
           })()}
 
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2 text-xs">
+            {[
+              {
+                id: 'all' as const,
+                label: 'Todos los comprobantes',
+                count: sunatDocuments.length,
+                activeClass: 'bg-slate-900 text-white border-slate-900',
+              },
+              {
+                id: 'cpe' as const,
+                label: 'Boletas y Facturas',
+                count: sunatDocuments.filter((d) => d.documentType !== 'nota_credito').length,
+                activeClass: 'bg-emerald-700 text-white border-emerald-700',
+              },
+              {
+                id: 'notas_credito' as const,
+                label: 'Notas de Crédito',
+                count: sunatDocuments.filter((d) => d.documentType === 'nota_credito').length,
+                activeClass: 'bg-rose-700 text-white border-rose-700',
+              },
+              {
+                id: 'anulados' as const,
+                label: 'Anulados con NC',
+                count: sunatDocuments.filter((d) => d.pseStatus === 'voided_communicated').length,
+                activeClass: 'bg-red-700 text-white border-red-700',
+              },
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setSunatCategoryView(cat.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium transition-colors cursor-pointer ${
+                  sunatCategoryView === cat.id
+                    ? cat.activeClass
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <span>{cat.label}</span>
+                <span
+                  className={`font-mono text-[11px] px-1.5 py-0.2 rounded ${
+                    sunatCategoryView === cat.id ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {cat.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="relative flex-1 min-w-[200px] max-w-xs">
@@ -1926,7 +1981,8 @@ export function CashControlSalesView({
                     className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
                   />
                 </div>
-                {(sunatSearch ||
+                {(sunatCategoryView !== 'all' ||
+                  sunatSearch ||
                   sunatCorrelativeSearch ||
                   sunatDocTypeFilter !== 'all' ||
                   sunatStatusFilter !== 'all' ||
@@ -1935,6 +1991,7 @@ export function CashControlSalesView({
                   <button
                     type="button"
                     onClick={() => {
+                      setSunatCategoryView('all');
                       setSunatSearch('');
                       setSunatCorrelativeSearch('');
                       setSunatDocTypeFilter('all');
@@ -1956,15 +2013,15 @@ export function CashControlSalesView({
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-xs">
+              <table className="w-full divide-y divide-slate-200 text-xs">
                 <thead className="bg-slate-50 text-left font-medium text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Comprobante SUNAT</th>
-                    <th className="px-4 py-3">Cliente</th>
-                    <th className="px-4 py-3">Sede</th>
-                    <th className="px-4 py-3 text-right">IGV · Total</th>
-                    <th className="px-4 py-3">Estado PSE / Hash</th>
-                    <th className="px-4 py-3 text-right">Acciones</th>
+                    <th className="px-3 py-2.5">Comprobante SUNAT</th>
+                    <th className="px-3 py-2.5">Cliente</th>
+                    <th className="px-3 py-2.5">Sede</th>
+                    <th className="px-3 py-2.5 text-right">IGV · Total</th>
+                    <th className="px-3 py-2.5">Estado PSE / Hash</th>
+                    <th className="px-3 py-2.5 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1981,50 +2038,94 @@ export function CashControlSalesView({
                       const relatedSale = allSales.find((s) => s.id === d.saleId) || null;
                       const resolvedDoc = resolveCompanyForBranch(d.branchId, d.branchCode);
                       const effectiveDocRuc = d.emitterRuc || resolvedDoc.company.ruc;
+                      const isCreditNote = d.documentType === 'nota_credito';
+                      const isVoidedDoc = d.pseStatus === 'voided_communicated';
+                      const rowTone = isCreditNote
+                        ? 'bg-rose-50/45 hover:bg-rose-50/80 border-l-4 border-l-rose-500'
+                        : isVoidedDoc
+                          ? 'bg-red-50/35 hover:bg-red-50/65 border-l-4 border-l-red-400'
+                          : 'hover:bg-slate-50/70';
+
                       return (
-                        <tr key={d.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <p className="font-mono font-semibold text-slate-900">{d.fullNumber}</p>
-                            <p className="text-[11px] uppercase text-slate-500">
+                        <tr key={d.id} className={rowTone}>
+                          <td className="px-3 py-2.5 whitespace-nowrap align-top">
+                            <p
+                              className={`font-mono font-semibold ${
+                                isCreditNote
+                                  ? 'text-rose-700'
+                                  : isVoidedDoc
+                                    ? 'text-red-700 line-through'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {d.fullNumber}
+                            </p>
+                            <p
+                              className={`text-[11px] uppercase ${
+                                isCreditNote ? 'text-rose-700 font-semibold' : 'text-slate-500'
+                              }`}
+                            >
                               {d.documentType.replace('_', ' ')}
                               {d.relatedFullNumber ? ` → Ref. ${d.relatedFullNumber}` : ''}
                             </p>
                           </td>
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-slate-900">{d.customerName}</p>
+                          <td className="px-3 py-2.5 align-top max-w-[170px]">
+                            <p className="font-medium text-slate-900 truncate" title={d.customerName}>
+                              {d.customerName}
+                            </p>
                             <p className="font-mono text-[11px] text-slate-500">{d.customerDocNumber}</p>
                           </td>
-                          <td className="px-4 py-3 font-mono text-slate-700 whitespace-nowrap">
+                          <td className="px-3 py-2.5 font-mono text-slate-700 whitespace-nowrap align-top">
                             <p>{d.branchCode}</p>
                             <p className="text-[11px] text-slate-500">RUC {effectiveDocRuc}</p>
                           </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums">
-                            <p className="font-semibold text-slate-900">{formatPEN(d.total)}</p>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums whitespace-nowrap align-top">
+                            <p
+                              className={`font-semibold ${
+                                isCreditNote
+                                  ? 'text-rose-700'
+                                  : isVoidedDoc
+                                    ? 'text-red-700 line-through'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {isCreditNote ? `-${formatPEN(d.total)}` : formatPEN(d.total)}
+                            </p>
                             <p className="text-[11px] text-slate-500">IGV {formatPEN(d.taxTotal)}</p>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="px-3 py-2.5 align-top max-w-[230px]">
                             <p
-                              className={`font-medium ${
-                                d.pseStatus === 'sent_accepted'
-                                  ? 'text-emerald-700'
-                                  : d.pseStatus === 'voided_communicated'
-                                    ? 'text-slate-500'
-                                    : 'text-amber-700'
+                              className={`font-semibold ${
+                                isVoidedDoc
+                                  ? 'text-red-700'
+                                  : isCreditNote && d.pseStatus === 'sent_accepted'
+                                    ? 'text-rose-700'
+                                    : d.pseStatus === 'sent_accepted'
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
                               }`}
                             >
                               {d.pseStatus === 'sent_accepted'
-                                ? 'Aceptado PSE'
+                                ? isCreditNote
+                                  ? 'NC Aceptada PSE'
+                                  : 'Aceptado PSE'
                                 : d.pseStatus === 'voided_communicated'
                                   ? 'Anulado con NC'
                                   : d.pseStatus === 'pending_send'
                                     ? 'Pendiente envío'
                                     : d.pseStatus}
                             </p>
-                            <p className="text-[11px] text-slate-500 truncate max-w-[240px]" title={d.pseMessage}>
+                            <p
+                              className={`text-[11px] break-words leading-snug ${
+                                isVoidedDoc ? 'text-red-600 font-medium' : 'text-slate-500'
+                              }`}
+                              title={d.pseMessage}
+                            >
                               {d.pseMessage}
                             </p>
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                          <td className="px-3 py-2.5 text-right align-top">
+                            <div className="inline-flex flex-wrap justify-end gap-1 max-w-[235px]">
                             {d.pdfUrl && d.pdfUrl.startsWith('https://') ? (
                               <a
                                 href={d.pdfUrl}
@@ -2104,7 +2205,7 @@ export function CashControlSalesView({
                             <button
                               type="button"
                               onClick={() => setInspectJsonDoc(d)}
-                              className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              className="px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                               JSON
                             </button>
@@ -2133,7 +2234,7 @@ export function CashControlSalesView({
                                     setBusy(false);
                                   }
                                 }}
-                                className="px-2.5 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                className="px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                               >
                                 Reenviar
                               </button>
@@ -2145,11 +2246,12 @@ export function CashControlSalesView({
                                 <button
                                   type="button"
                                   onClick={() => openCreditNoteModalForSale(relatedSale)}
-                                  className="px-2.5 py-1 border border-rose-200 bg-rose-50 rounded text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                  className="px-2 py-1 border border-rose-200 bg-rose-50 rounded text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
                                 >
                                   Nota Crédito
                                 </button>
                               )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2929,14 +3031,89 @@ export function CashControlSalesView({
               );
             })()}
 
-            <div className="flex justify-end gap-2 print:hidden">
+            <div className="flex flex-wrap justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  const resolvedSaleCompany = resolveCompanyForBranch(previewSale.branchId, previewSale.branchCode).company;
+                  const saleRuc = previewSale.emitterRuc || resolvedSaleCompany.ruc;
+                  const saleHeaderName =
+                    resolvedSaleCompany.tradeName || previewSale.emitterBusinessName || resolvedSaleCompany.businessName;
+                  const matchedSunat =
+                    previewSale.documentType !== 'ticket'
+                      ? sunatDocuments.find(
+                          (sd) => sd.saleId === previewSale.id && sd.documentType !== 'nota_credito'
+                        )
+                      : undefined;
+                  const qrVal =
+                    previewSale.documentType !== 'ticket'
+                      ? matchedSunat?.qrCodeString ||
+                        buildFallbackSunatQrString({
+                          ruc: saleRuc,
+                          documentType: previewSale.documentType,
+                          series: previewSale.series,
+                          correlative: previewSale.correlative,
+                          taxTotal: previewSale.taxTotal,
+                          total: previewSale.total,
+                          createdAt: previewSale.createdAt,
+                          customerDocType: previewSale.customerDocType,
+                          customerDocNumber: previewSale.customerDocNumber,
+                          hash: matchedSunat?.pseHash,
+                        })
+                      : undefined;
+                  const docTitle =
+                    previewSale.documentType === 'factura'
+                      ? 'Factura Electrónica'
+                      : previewSale.documentType === 'boleta'
+                        ? 'Boleta de Venta Electrónica'
+                        : 'Ticket de Venta';
+                  void downloadReceiptPdf({
+                    companyName: saleHeaderName,
+                    ruc: saleRuc,
+                    fiscalAddress: resolvedSaleCompany.fiscalAddress,
+                    branchCode: previewSale.branchCode,
+                    registerCode: previewSale.registerCode,
+                    documentTitle: docTitle,
+                    fullNumber: previewSale.fullNumber,
+                    dateTimeLabel: formatLimaDateTime(previewSale.createdAt),
+                    customerName: previewSale.customerName,
+                    customerDocNumber: previewSale.customerDocNumber,
+                    cashierName: previewSale.cashierName,
+                    notes: previewSale.notes,
+                    isVoided: previewSale.status === 'voided',
+                    items: previewSale.items.map((item) => ({
+                      name: item.productName,
+                      quantity: item.quantity,
+                      unitPrice: item.unitPrice,
+                      lineTotal: item.lineTotal,
+                    })),
+                    discountTotal: previewSale.discountTotal,
+                    cardSurcharge: previewSale.cardSurcharge,
+                    taxTotal: previewSale.taxTotal,
+                    total: previewSale.total,
+                    payments: previewSale.payments.map((p) => ({
+                      label: PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method,
+                      amount: p.amount,
+                    })),
+                    changeAmount: previewSale.changeAmount,
+                    qrValue: qrVal,
+                    hash: matchedSunat?.pseHash,
+                    pseMessage: matchedSunat?.pseMessage,
+                    filename: `${saleRuc}-${previewSale.fullNumber}`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                Descargar PDF
+              </button>
               <button
                 type="button"
                 onClick={() => window.print()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                Imprimir ticket
+                Imprimir
               </button>
             </div>
           </div>
@@ -3137,11 +3314,96 @@ export function CashControlSalesView({
               )}
               <button
                 type="button"
+                onClick={() => {
+                  const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+                  const resolvedDoc = resolveCompanyForBranch(
+                    previewSunatDoc.branchId,
+                    previewSunatDoc.branchCode
+                  ).company;
+                  const docRuc = previewSunatDoc.emitterRuc || resolvedDoc.ruc;
+                  const docBusinessName = previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
+                  const qrVal =
+                    previewSunatDoc.qrCodeString ||
+                    buildFallbackSunatQrString({
+                      ruc: docRuc,
+                      documentType: previewSunatDoc.documentType,
+                      series: previewSunatDoc.series,
+                      correlative: previewSunatDoc.correlative,
+                      taxTotal: previewSunatDoc.taxTotal,
+                      total: previewSunatDoc.total,
+                      createdAt: previewSunatDoc.createdAt,
+                      customerDocType: previewSunatDoc.customerDocType,
+                      customerDocNumber: previewSunatDoc.customerDocNumber,
+                      hash: previewSunatDoc.pseHash,
+                    });
+                  const docTitle =
+                    previewSunatDoc.documentType === 'factura'
+                      ? 'Factura Electrónica'
+                      : previewSunatDoc.documentType === 'nota_credito'
+                        ? 'Nota de Crédito Electrónica'
+                        : 'Boleta de Venta Electrónica';
+
+                  let pdfItems: Array<{ name: string; quantity: number; unitPrice?: number; lineTotal: number }> = [];
+                  if (linkedSale) {
+                    pdfItems = linkedSale.items.map((item) => ({
+                      name: item.productName,
+                      quantity: item.quantity,
+                      unitPrice: item.unitPrice,
+                      lineTotal: item.lineTotal,
+                    }));
+                  } else {
+                    try {
+                      const parsed = JSON.parse(previewSunatDoc.psePayloadJson) as {
+                        items?: Array<{ descripcion?: string; cantidad?: number; total?: number }>;
+                      };
+                      if (Array.isArray(parsed.items)) {
+                        pdfItems = parsed.items.map((it) => ({
+                          name: String(it.descripcion || 'PRODUCTO'),
+                          quantity: Number(it.cantidad || 1),
+                          lineTotal: Number(it.total || 0),
+                        }));
+                      }
+                    } catch {
+                      pdfItems = [];
+                    }
+                  }
+
+                  void downloadReceiptPdf({
+                    companyName: docBusinessName,
+                    ruc: docRuc,
+                    fiscalAddress: resolvedDoc.fiscalAddress,
+                    branchCode: previewSunatDoc.branchCode,
+                    documentTitle: docTitle,
+                    fullNumber: previewSunatDoc.fullNumber,
+                    dateTimeLabel: formatLimaDateTime(previewSunatDoc.createdAt),
+                    customerName: previewSunatDoc.customerName,
+                    customerDocNumber: previewSunatDoc.customerDocNumber,
+                    notes: linkedSale?.notes,
+                    relatedFullNumber: previewSunatDoc.relatedFullNumber,
+                    creditNoteReason: previewSunatDoc.creditNoteReason,
+                    isVoided: previewSunatDoc.pseStatus === 'voided_communicated',
+                    items: pdfItems,
+                    cardSurcharge: linkedSale?.cardSurcharge,
+                    taxTotal: previewSunatDoc.taxTotal,
+                    total: previewSunatDoc.total,
+                    qrValue: qrVal,
+                    hash: previewSunatDoc.pseHash,
+                    pseMessage: previewSunatDoc.pseMessage,
+                    filename: `${docRuc}-${previewSunatDoc.fullNumber}`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Descargar PDF
+              </button>
+              <button
+                type="button"
                 onClick={() => window.print()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
-                Imprimir / Guardar PDF
+                Imprimir
               </button>
             </div>
           </div>
