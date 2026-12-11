@@ -1,14 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   BarChart3,
   Boxes,
   CheckCircle2,
   Download,
   FileCheck2,
   PackageSearch,
+  Printer,
   ShoppingBag,
   TrendingUp,
+  Users,
+  X,
 } from 'lucide-react';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -53,6 +57,19 @@ function toLimaDateKey(ts?: { toDate?: () => Date } | null): string {
   return parts;
 }
 
+function getShareBarWidthClass(pct: number): string {
+  if (pct >= 92) return 'w-full';
+  if (pct >= 80) return 'w-11/12';
+  if (pct >= 70) return 'w-3/4';
+  if (pct >= 60) return 'w-2/3';
+  if (pct >= 45) return 'w-1/2';
+  if (pct >= 30) return 'w-1/3';
+  if (pct >= 20) return 'w-1/4';
+  if (pct >= 12) return 'w-1/5';
+  if (pct >= 6) return 'w-1/6';
+  return 'w-2';
+}
+
 export function ReportsView({
   branches,
   warehouses,
@@ -65,18 +82,21 @@ export function ReportsView({
   seriesList,
 }: ReportsViewProps) {
   const { profile, can } = useAuth();
-  const { accent, radiusClass } = useUiSettings();
+  const { companySettings, accent, radiusClass } = useUiSettings();
   const isAdmin = Boolean(profile?.isSuperAdmin);
   const canExport = isAdmin || can('reportes', 'exportar');
 
   const [tab, setTab] = useState<ReportTab>('profit');
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
+  const [docTypeFilter, setDocTypeFilter] = useState<'ALL' | 'factura' | 'boleta' | 'ticket'>('ALL');
+  const [cashierFilter, setCashierFilter] = useState<string>('ALL');
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [itemSortBy, setItemSortBy] = useState<'revenue' | 'units' | 'profit'>('revenue');
   const [exporting, setExporting] = useState(false);
+  const [rankingPdfOpen, setRankingPdfOpen] = useState(false);
 
   const authorizedBranches = useMemo(() => {
     const active = branches.filter((b) => b.isActive);
@@ -98,18 +118,20 @@ export function ReportsView({
     return sales.filter((s) => {
       if (s.status !== 'completed') return false;
       if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) return false;
+      if (tab === 'profit' && docTypeFilter !== 'ALL' && s.documentType !== docTypeFilter) return false;
       if (!inDateRange(s.createdAt)) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         return (
           s.fullNumber.toLowerCase().includes(q) ||
           s.customerName.toLowerCase().includes(q) ||
-          s.cashierName.toLowerCase().includes(q)
+          s.cashierName.toLowerCase().includes(q) ||
+          s.documentType.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [sales, branchFilter, fromDate, toDate, searchTerm]);
+  }, [sales, branchFilter, docTypeFilter, tab, fromDate, toDate, searchTerm]);
 
   const profitRows = useMemo(() => {
     return completedSalesFiltered.map((sale) => {
@@ -242,18 +264,142 @@ export function ReportsView({
     });
   }, [purchases, branchFilter, fromDate, toDate, searchTerm]);
 
+  const distinctCashiers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const cs of cashSessions) {
+      if (cs.openedByUid && cs.openedByName && !map.has(cs.openedByUid)) {
+        map.set(cs.openedByUid, cs.openedByName);
+      }
+    }
+    for (const s of sales) {
+      if (s.cashierUid && s.cashierName && !map.has(s.cashierUid)) {
+        map.set(s.cashierUid, s.cashierName);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([uid, name]) => ({ uid, name }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }, [cashSessions, sales]);
+
   const filteredSessions = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return cashSessions.filter((c) => {
       if (branchFilter !== 'ALL' && c.branchCode !== branchFilter) return false;
+      if (cashierFilter !== 'ALL' && c.openedByUid !== cashierFilter) return false;
       if (!inDateRange(c.openedAt)) return false;
       if (!q) return true;
       return (
         c.registerCode.toLowerCase().includes(q) ||
-        c.openedByName.toLowerCase().includes(q)
+        c.openedByName.toLowerCase().includes(q) ||
+        c.branchCode.toLowerCase().includes(q)
       );
     });
-  }, [cashSessions, branchFilter, fromDate, toDate, searchTerm]);
+  }, [cashSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
+
+  const cashierRanking = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const map = new Map<
+      string,
+      {
+        uid: string;
+        name: string;
+        salesCount: number;
+        salesTotal: number;
+        cashTotal: number;
+        digitalTotal: number;
+        cardTotal: number;
+        sessionsCount: number;
+        closedDiffNet: number;
+      }
+    >();
+
+    for (const s of sales) {
+      if (s.status !== 'completed') continue;
+      if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
+      if (cashierFilter !== 'ALL' && s.cashierUid !== cashierFilter) continue;
+      if (!inDateRange(s.createdAt)) continue;
+      if (
+        q &&
+        !s.cashierName.toLowerCase().includes(q) &&
+        !s.registerCode.toLowerCase().includes(q) &&
+        !s.branchCode.toLowerCase().includes(q) &&
+        !s.fullNumber.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+
+      const key = s.cashierUid || s.cashierName;
+      const prev = map.get(key) ?? {
+        uid: key,
+        name: s.cashierName || 'Cajero',
+        salesCount: 0,
+        salesTotal: 0,
+        cashTotal: 0,
+        digitalTotal: 0,
+        cardTotal: 0,
+        sessionsCount: 0,
+        closedDiffNet: 0,
+      };
+
+      prev.salesCount += 1;
+      prev.salesTotal = Math.round((prev.salesTotal + s.total) * 100) / 100;
+      for (const p of s.payments) {
+        if (p.method === 'efectivo') {
+          prev.cashTotal = Math.round((prev.cashTotal + p.amount) * 100) / 100;
+        } else if (p.method === 'tarjeta_debito' || p.method === 'tarjeta_credito') {
+          prev.cardTotal = Math.round((prev.cardTotal + p.amount) * 100) / 100;
+        } else {
+          prev.digitalTotal = Math.round((prev.digitalTotal + p.amount) * 100) / 100;
+        }
+      }
+      map.set(key, prev);
+    }
+
+    for (const cs of filteredSessions) {
+      const key = cs.openedByUid || cs.openedByName;
+      const prev = map.get(key) ?? {
+        uid: key,
+        name: cs.openedByName || 'Cajero',
+        salesCount: 0,
+        salesTotal: 0,
+        cashTotal: 0,
+        digitalTotal: 0,
+        cardTotal: 0,
+        sessionsCount: 0,
+        closedDiffNet: 0,
+      };
+      prev.sessionsCount += 1;
+      if (cs.status === 'closed') {
+        prev.closedDiffNet = Math.round((prev.closedDiffNet + cs.differenceAmount) * 100) / 100;
+      }
+      map.set(key, prev);
+    }
+
+    const totalRevenueAll = Array.from(map.values()).reduce((acc, r) => acc + r.salesTotal, 0);
+    const totalSalesCountAll = Array.from(map.values()).reduce((acc, r) => acc + r.salesCount, 0);
+
+    const rows = Array.from(map.values())
+      .map((r) => ({
+        ...r,
+        avgTicket: r.salesCount > 0 ? Math.round((r.salesTotal / r.salesCount) * 100) / 100 : 0,
+        sharePct: totalRevenueAll > 0 ? Math.round((r.salesTotal / totalRevenueAll) * 1000) / 10 : 0,
+      }))
+      .sort((a, b) =>
+        b.salesTotal !== a.salesTotal
+          ? b.salesTotal - a.salesTotal
+          : b.salesCount !== a.salesCount
+            ? b.salesCount - a.salesCount
+            : a.name.localeCompare(b.name, 'es')
+      );
+
+    return {
+      rows,
+      totalRevenueAll: Math.round(totalRevenueAll * 100) / 100,
+      totalSalesCountAll,
+      avgTicketGlobal:
+        totalSalesCountAll > 0 ? Math.round((totalRevenueAll / totalSalesCountAll) * 100) / 100 : 0,
+    };
+  }, [sales, filteredSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
 
   const purchasesTotals = useMemo(() => {
     const goods = Math.round(filteredPurchases.reduce((a, p) => a + p.subtotalGoodsPen, 0) * 100) / 100;
@@ -331,6 +477,7 @@ export function ReportsView({
         const rows: SheetData = [
           [
             { value: 'Comprobante', fontWeight: 'bold' },
+            { value: 'Tipo', fontWeight: 'bold' },
             { value: 'Fecha (Lima)', fontWeight: 'bold' },
             { value: 'Sede', fontWeight: 'bold' },
             { value: 'Cliente', fontWeight: 'bold' },
@@ -341,6 +488,7 @@ export function ReportsView({
           ],
           ...profitRows.map((r) => [
             r.sale.fullNumber,
+            r.sale.documentType.toUpperCase(),
             formatLimaDateTime(r.sale.createdAt),
             r.sale.branchCode,
             r.sale.customerName,
@@ -439,6 +587,7 @@ export function ReportsView({
 
   return (
     <div className="space-y-6">
+      <div className={rankingPdfOpen ? 'space-y-6 print:hidden' : 'space-y-6'}>
       {/* Encabezado */}
       <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
@@ -447,17 +596,30 @@ export function ReportsView({
             Utilidad Real, Kárdex Valorizado y Consistencia SUNAT
           </h1>
         </div>
-        {canExport && tab !== 'sunat_audit' && (
-          <button
-            type="button"
-            disabled={exporting}
-            onClick={() => void handleExportActiveReport()}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer shrink-0 ${accent.primaryBtn}`}
-          >
-            <Download className="w-4 h-4" />
-            {exporting ? 'Exportando...' : 'Exportar reporte (.xlsx)'}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canExport && tab === 'purchases_cash' && (
+            <button
+              type="button"
+              disabled={cashierRanking.rows.length === 0}
+              onClick={() => setRankingPdfOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              Exportar Ranking PDF
+            </button>
+          )}
+          {canExport && tab !== 'sunat_audit' && (
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportActiveReport()}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer ${accent.primaryBtn}`}
+            >
+              <Download className="w-4 h-4" />
+              {exporting ? 'Exportando...' : 'Exportar reporte (.xlsx)'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Pestañas de reportes */}
@@ -489,7 +651,7 @@ export function ReportsView({
       </div>
 
       {/* Barra de filtros globales */}
-      <div className={`bg-white border border-slate-200 ${radiusClass} p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs`}>
+      <div className={`bg-white border border-slate-200 ${radiusClass} p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs`}>
         <div>
           <label className="block font-medium text-slate-600 mb-1">Sede</label>
           <select
@@ -533,9 +695,45 @@ export function ReportsView({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="SKU, comprobante, cliente..."
+              placeholder={
+                tab === 'purchases_cash'
+                  ? 'Cajero, caja, proveedor...'
+                  : 'SKU, comprobante, cliente...'
+              }
               className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
             />
+          </div>
+        )}
+        {tab === 'profit' && (
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">Tipo comprobante</label>
+            <select
+              value={docTypeFilter}
+              onChange={(e) => setDocTypeFilter(e.target.value as 'ALL' | 'factura' | 'boleta' | 'ticket')}
+              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="ALL">Todos los tipos</option>
+              <option value="factura">Factura</option>
+              <option value="boleta">Boleta</option>
+              <option value="ticket">Ticket de venta</option>
+            </select>
+          </div>
+        )}
+        {tab === 'purchases_cash' && (
+          <div>
+            <label className="block font-medium text-slate-600 mb-1">Cajero</label>
+            <select
+              value={cashierFilter}
+              onChange={(e) => setCashierFilter(e.target.value)}
+              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
+            >
+              <option value="ALL">Todos los cajeros</option>
+              {distinctCashiers.map((c) => (
+                <option key={c.uid} value={c.uid}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </div>
         )}
         <div>
@@ -557,7 +755,7 @@ export function ReportsView({
           />
         </div>
         {tab === 'kardex' ? (
-          <div>
+          <div className="sm:col-span-2">
             <label className="block font-medium text-slate-600 mb-1">Buscar SKU / Producto</label>
             <input
               type="text"
@@ -568,12 +766,14 @@ export function ReportsView({
             />
           </div>
         ) : (
-          <div className="flex items-end">
+          <div className={`flex items-end ${tab !== 'profit' && tab !== 'purchases_cash' ? 'lg:col-span-2' : ''}`}>
             <button
               type="button"
               onClick={() => {
                 setBranchFilter('ALL');
                 setWarehouseFilter('ALL');
+                setDocTypeFilter('ALL');
+                setCashierFilter('ALL');
                 setFromDate('');
                 setToDate('');
                 setSearchTerm('');
@@ -644,7 +844,10 @@ export function ReportsView({
                 ) : (
                   profitRows.slice(0, 150).map(({ sale, realCost, grossProfit, marginPct }) => (
                     <tr key={sale.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">{sale.fullNumber}</td>
+                      <td className="px-4 py-2.5">
+                        <p className="font-mono font-semibold text-slate-900">{sale.fullNumber}</p>
+                        <p className="text-[11px] text-slate-500 uppercase">{sale.documentType}</p>
+                      </td>
                       <td className="px-4 py-2.5 text-slate-500 font-mono">{formatLimaDateTime(sale.createdAt)}</td>
                       <td className="px-4 py-2.5 font-mono text-slate-700">{sale.branchCode}</td>
                       <td className="px-4 py-2.5 text-slate-800 truncate max-w-[200px]">{sale.customerName}</td>
@@ -826,9 +1029,128 @@ export function ReportsView({
             </div>
           </div>
 
+          {/* Ranking de Cajeros por Ventas (Cards modernas) */}
+          <div className={`bg-white border border-slate-200 ${radiusClass} p-5 space-y-4`}>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <Award className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Ranking de Cajeros por Ventas
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {cashierRanking.rows.length} cajeros · {cashierRanking.totalSalesCountAll} ventas · Total {formatPEN(cashierRanking.totalRevenueAll)}
+                  </p>
+                </div>
+              </div>
+              {canExport && (
+                <button
+                  type="button"
+                  disabled={cashierRanking.rows.length === 0}
+                  onClick={() => setRankingPdfOpen(true)}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg cursor-pointer shrink-0 disabled:opacity-45 ${accent.primaryBtn}`}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Exportar Ranking PDF
+                </button>
+              )}
+            </div>
+
+            {cashierRanking.rows.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No hay registros de ventas o turnos para el cajero y filtros seleccionados.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {cashierRanking.rows.map((row, idx) => {
+                  const rankNum = idx + 1;
+                  const isTop = rankNum === 1 && row.salesTotal > 0;
+                  return (
+                    <div
+                      key={row.uid}
+                      className={`rounded-xl border p-4 space-y-3 transition-colors ${
+                        isTop
+                          ? 'bg-slate-50/70 border-slate-900/30'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg font-mono text-xs font-bold flex items-center justify-center shrink-0 ${
+                              rankNum === 1
+                                ? 'bg-slate-900 text-white'
+                                : rankNum === 2
+                                  ? 'bg-slate-700 text-white'
+                                  : rankNum === 3
+                                    ? 'bg-slate-200 text-slate-900'
+                                    : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            #{String(rankNum).padStart(2, '0')}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate">{row.name}</p>
+                            <p className="text-[11px] font-mono text-slate-500">
+                              {row.salesCount} ventas · {row.sessionsCount} {row.sessionsCount === 1 ? 'turno' : 'turnos'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-base font-bold font-mono tabular-nums text-slate-900">
+                            {formatPEN(row.salesTotal)}
+                          </p>
+                          <p className="text-[11px] font-mono tabular-nums text-emerald-700 font-semibold">
+                            {row.sharePct.toFixed(1)}%
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${getShareBarWidthClass(row.sharePct)} ${rankNum === 1 ? 'bg-slate-900' : 'bg-emerald-600'}`}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                        <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
+                          <p className="text-slate-500">Ticket promedio</p>
+                          <p className="font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatPEN(row.avgTicket)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
+                          <p className="text-slate-500">Efectivo</p>
+                          <p className="font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatPEN(row.cashTotal)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
+                          <p className="text-slate-500">Yape / Digital</p>
+                          <p className="font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatPEN(row.digitalTotal)}
+                          </p>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-1.5">
+                          <p className="text-slate-500">Tarjetas</p>
+                          <p className="font-mono font-semibold text-slate-900 tabular-nums">
+                            {formatPEN(row.cardTotal)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
-            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
               <h2 className="text-xs font-semibold text-slate-900">Arqueos y Cierres de Caja</h2>
+              <span className="text-[11px] font-mono text-slate-500">{filteredSessions.length} turnos</span>
             </div>
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -958,6 +1280,159 @@ export function ReportsView({
                   ))}
                 </ul>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+      </div>
+
+      {/* MODAL / INFORME PDF A4 DE RANKING DE CAJEROS */}
+      {rankingPdfOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-6 print:border-0 print:rounded-none print:max-h-none print:max-w-none print:p-0">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200 print:hidden">
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Users className="w-4 h-4 text-slate-700" />
+                Vista previa de Informe PDF · Ranking de Cajeros
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer ${accent.primaryBtn}`}
+                >
+                  <Printer className="w-4 h-4" />
+                  Imprimir / Guardar PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRankingPdfOpen(false)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label="Cerrar vista previa"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Cuerpo A4 */}
+            <div className="space-y-6 text-slate-900">
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-5 border-b border-slate-200">
+                <div>
+                  <p className="text-[11px] font-mono uppercase tracking-wider text-slate-500">
+                    {companySettings.tradeName} · RUC {companySettings.ruc}
+                  </p>
+                  <h2 className="mt-1 text-xl font-bold text-slate-900">
+                    Informe Gerencial · Ranking de Cajeros
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Clasificación por volumen de ventas completadas y desglose de cobranza
+                  </p>
+                </div>
+                <div className="text-left sm:text-right text-xs font-mono text-slate-600 space-y-0.5">
+                  <p>Sede: {branchFilter === 'ALL' ? 'Todas las sedes' : branchFilter}</p>
+                  <p>
+                    Periodo: {fromDate || 'Inicio'} al {toDate || 'Hoy'}
+                  </p>
+                  <p>
+                    Cajero: {cashierFilter === 'ALL' ? 'Todos' : distinctCashiers.find((c) => c.uid === cashierFilter)?.name ?? cashierFilter}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] text-slate-500">Total Vendido</p>
+                  <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                    {formatPEN(cashierRanking.totalRevenueAll)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] text-slate-500">Cajeros Evaluados</p>
+                  <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                    {cashierRanking.rows.length}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] text-slate-500">Operaciones Totales</p>
+                  <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                    {cashierRanking.totalSalesCountAll}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] text-slate-500">Ticket Promedio</p>
+                  <p className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900">
+                    {formatPEN(cashierRanking.avgTicketGlobal)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {cashierRanking.rows.map((row, idx) => {
+                  const rankNum = idx + 1;
+                  return (
+                    <div
+                      key={row.uid}
+                      className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 break-inside-avoid"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded-lg font-mono text-xs font-bold flex items-center justify-center shrink-0 ${
+                              rankNum === 1
+                                ? 'bg-slate-900 text-white'
+                                : rankNum === 2
+                                  ? 'bg-slate-700 text-white'
+                                  : 'bg-slate-100 text-slate-800 border border-slate-200'
+                            }`}
+                          >
+                            #{String(rankNum).padStart(2, '0')}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 truncate">{row.name}</p>
+                            <p className="text-[11px] font-mono text-slate-500">
+                              {row.salesCount} comprobantes · {row.sessionsCount} turnos
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-base font-bold font-mono tabular-nums text-slate-900">
+                            {formatPEN(row.salesTotal)}
+                          </p>
+                          <p className="text-[11px] font-mono font-semibold text-emerald-700">
+                            {row.sharePct.toFixed(1)}% del total
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${getShareBarWidthClass(row.sharePct)} ${rankNum === 1 ? 'bg-slate-900' : 'bg-emerald-600'}`}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2 text-[11px] pt-1 border-t border-slate-100">
+                        <div>
+                          <p className="text-slate-500">Ticket</p>
+                          <p className="font-mono font-semibold text-slate-900">{formatPEN(row.avgTicket)}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Efectivo</p>
+                          <p className="font-mono font-semibold text-slate-900">{formatPEN(row.cashTotal)}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Digital</p>
+                          <p className="font-mono font-semibold text-slate-900">{formatPEN(row.digitalTotal)}</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Tarjeta</p>
+                          <p className="font-mono font-semibold text-slate-900">{formatPEN(row.cardTotal)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

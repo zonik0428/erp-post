@@ -109,6 +109,53 @@ interface CartPackLine {
   availableStock: number;
 }
 
+interface CheckoutPaymentRow {
+  method: PaymentMethodType;
+  baseAmount: number;
+  amount: number;
+  referenceCode: string;
+}
+
+interface PersistedPosCartLine {
+  product: Product;
+  quantity: number;
+  unitPrice: number;
+  useWholesale: boolean;
+  discountAmount: number;
+  availableStock: number;
+}
+
+interface PersistedPosPackLine {
+  pack: ProductPack;
+  quantity: number;
+  useWholesale: boolean;
+  discountAmount: number;
+  availableStock: number;
+}
+
+interface PersistedPosDraft {
+  selectedBranchId: string;
+  selectedRegisterId: string;
+  docType: 'boleta' | 'factura' | 'ticket';
+  selectedCustomerId: string;
+  saleNotes: string;
+  activeHeldOrderId?: string;
+  cart: PersistedPosCartLine[];
+  cartPacks: PersistedPosPackLine[];
+  updatedAt: number;
+}
+
+const round2Pos = (n: number): number => Math.round(n * 100) / 100;
+
+const isCardPaymentMethod = (method: PaymentMethodType): boolean =>
+  method === 'tarjeta_debito' || method === 'tarjeta_credito';
+
+// Recargo 5% por pago con tarjeta redondeado a 10 céntimos (ej. 165.90 -> 174.20)
+const calcCardGrossAmount = (baseAmount: number): number => {
+  if (baseAmount <= 0) return 0;
+  return Math.max(round2Pos(baseAmount), round2Pos(Math.round(baseAmount * 1.05 * 10) / 10));
+};
+
 function PosProductThumb({
   src,
   alt,
@@ -314,12 +361,98 @@ export function PosTerminalView({
   // Modal Pago Mixto (Checkout)
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [idempotencyKey, setIdempotencyKey] = useState('');
-  const [paymentRows, setPaymentRows] = useState<SalePaymentInput[]>([]);
+  const [paymentRows, setPaymentRows] = useState<CheckoutPaymentRow[]>([]);
   const [cashTenderedInput, setCashTenderedInput] = useState('');
 
   // Modal Comprobante Emitido
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
   const [receiptSunatDoc, setReceiptSunatDoc] = useState<SunatDocumentRecord | null>(null);
+
+  // Persistencia local del estado de trabajo POS para evitar perder ventas ante cierres o recargas
+  const draftHydratedUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid) {
+      draftHydratedUidRef.current = null;
+      return;
+    }
+    if (draftHydratedUidRef.current === uid) return;
+
+    try {
+      const raw = window.localStorage.getItem(`erp_pos_draft_v1_${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedPosDraft>;
+        if (typeof parsed.selectedBranchId === 'string') setSelectedBranchId(parsed.selectedBranchId);
+        if (typeof parsed.selectedRegisterId === 'string') setSelectedRegisterId(parsed.selectedRegisterId);
+        if (
+          parsed.docType === 'boleta' ||
+          parsed.docType === 'factura' ||
+          parsed.docType === 'ticket'
+        ) {
+          setDocType(parsed.docType);
+        }
+        if (typeof parsed.selectedCustomerId === 'string' && parsed.selectedCustomerId) {
+          setSelectedCustomerId(parsed.selectedCustomerId);
+        }
+        if (typeof parsed.saleNotes === 'string') setSaleNotes(parsed.saleNotes);
+        if (typeof parsed.activeHeldOrderId === 'string' || parsed.activeHeldOrderId === undefined) {
+          setActiveHeldOrderId(parsed.activeHeldOrderId);
+        }
+        if (Array.isArray(parsed.cart)) {
+          setCart(
+            parsed.cart.filter(
+              (c): c is PersistedPosCartLine =>
+                Boolean(c && c.product && c.product.id && Number(c.quantity) > 0)
+            )
+          );
+        }
+        if (Array.isArray(parsed.cartPacks)) {
+          setCartPacks(
+            parsed.cartPacks.filter(
+              (pl): pl is PersistedPosPackLine =>
+                Boolean(pl && pl.pack && pl.pack.id && Number(pl.quantity) > 0)
+            )
+          );
+        }
+      }
+    } catch {
+      // Ignorar borrador corrupto en localStorage
+    } finally {
+      draftHydratedUidRef.current = uid;
+    }
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid || draftHydratedUidRef.current !== uid) return;
+    try {
+      const draft: PersistedPosDraft = {
+        selectedBranchId,
+        selectedRegisterId,
+        docType,
+        selectedCustomerId,
+        saleNotes,
+        activeHeldOrderId,
+        cart,
+        cartPacks,
+        updatedAt: Date.now(),
+      };
+      window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, JSON.stringify(draft));
+    } catch {
+      // Ignorar errores de cuota de almacenamiento local
+    }
+  }, [
+    profile?.uid,
+    selectedBranchId,
+    selectedRegisterId,
+    docType,
+    selectedCustomerId,
+    saleNotes,
+    activeHeldOrderId,
+    cart,
+    cartPacks,
+  ]);
 
   // Mapas rápidos de tarifas por sede y stock del almacén activo
   const branchConfigByProdId = useMemo(() => {
@@ -498,6 +631,9 @@ export function PosTerminalView({
 
   // Aplicación automática de tarifa mayorista / minorista cuando cambia el tipo de cliente
   useEffect(() => {
+    if (selectedCustomerId !== 'varios' && !customers.some((c) => c.id === selectedCustomerId)) {
+      return;
+    }
     setCart((prev) =>
       prev.map((line) => {
         const cfg = branchConfigByProdId.get(line.product.id);
@@ -517,7 +653,7 @@ export function PosTerminalView({
         useWholesale: isWholesaleCustomer && pl.pack.wholesalePackPrice > 0,
       }))
     );
-  }, [isWholesaleCustomer, branchConfigByProdId]);
+  }, [isWholesaleCustomer, branchConfigByProdId, selectedCustomerId, customers]);
 
   // Cálculos del carrito (productos + packs)
   const cartTotals = useMemo(() => {
@@ -989,6 +1125,22 @@ export function PosTerminalView({
     }
   };
 
+  const recalcLastRowRemaining = (rows: CheckoutPaymentRow[]): CheckoutPaymentRow[] => {
+    if (rows.length <= 1) return rows;
+    const prevBaseSum = round2Pos(
+      rows.slice(0, -1).reduce((acc, r) => acc + (Number(r.baseAmount) || 0), 0)
+    );
+    const remainingBase = Math.max(0, round2Pos(cartTotals.total - prevBaseSum));
+    const last = rows[rows.length - 1];
+    const nextAmount = isCardPaymentMethod(last.method)
+      ? calcCardGrossAmount(remainingBase)
+      : remainingBase;
+    return [
+      ...rows.slice(0, -1),
+      { ...last, baseAmount: remainingBase, amount: nextAmount },
+    ];
+  };
+
   const openCheckoutModal = () => {
     if (!activeSession) {
       setFeedback({ type: 'error', text: 'Primero debes abrir el turno de la caja registradora.' });
@@ -1011,30 +1163,67 @@ export function PosTerminalView({
     }
     const newKey = `sale_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     setIdempotencyKey(newKey);
-    setPaymentRows([{ method: 'efectivo', amount: cartTotals.total, referenceCode: '' }]);
+    setPaymentRows([
+      {
+        method: 'efectivo',
+        baseAmount: cartTotals.total,
+        amount: cartTotals.total,
+        referenceCode: '',
+      },
+    ]);
     setCashTenderedInput(String(cartTotals.total));
     setCheckoutModalOpen(true);
   };
 
   const paymentSum = useMemo(
-    () => Math.round(paymentRows.reduce((acc, p) => acc + (Number(p.amount) || 0), 0) * 100) / 100,
+    () => round2Pos(paymentRows.reduce((acc, p) => acc + (Number(p.amount) || 0), 0)),
     [paymentRows]
+  );
+
+  const hasCardPayment = useMemo(
+    () => paymentRows.some((p) => isCardPaymentMethod(p.method) && (Number(p.amount) || 0) > 0),
+    [paymentRows]
+  );
+
+  const cardSurcharge = useMemo(() => {
+    if (!hasCardPayment) return 0;
+    const fee = round2Pos(
+      paymentRows.reduce((acc, p) => {
+        if (!isCardPaymentMethod(p.method)) return acc;
+        return acc + Math.max(0, round2Pos((Number(p.amount) || 0) - (Number(p.baseAmount) || 0)));
+      }, 0)
+    );
+    return Math.max(0, fee);
+  }, [hasCardPayment, paymentRows]);
+
+  const payableTotal = useMemo(
+    () => round2Pos(cartTotals.total + cardSurcharge),
+    [cartTotals.total, cardSurcharge]
   );
 
   const cashRowAmount = useMemo(
     () =>
-      Math.round(
+      round2Pos(
         paymentRows
           .filter((p) => p.method === 'efectivo')
-          .reduce((acc, p) => acc + (Number(p.amount) || 0), 0) * 100
-      ) / 100,
+          .reduce((acc, p) => acc + (Number(p.amount) || 0), 0)
+      ),
     [paymentRows]
   );
+
+  useEffect(() => {
+    if (!checkoutModalOpen) return;
+    if (cashRowAmount > 0) {
+      setCashTenderedInput(String(cashRowAmount));
+    } else {
+      setCashTenderedInput('');
+    }
+  }, [cashRowAmount, checkoutModalOpen]);
 
   const changePreview = useMemo(() => {
     if (cashRowAmount <= 0) return 0;
     const tendered = Number(cashTenderedInput) || 0;
-    return Math.max(0, Math.round((tendered - cashRowAmount) * 100) / 100);
+    return Math.max(0, round2Pos(tendered - cashRowAmount));
   }, [cashRowAmount, cashTenderedInput]);
 
   const handleConfirmSale = async (e: React.FormEvent) => {
@@ -1070,6 +1259,14 @@ export function PosTerminalView({
         discountAmount: pl.discountAmount,
       }));
 
+      const cleanPayments: SalePaymentInput[] = paymentRows
+        .filter((p) => (Number(p.amount) || 0) > 0)
+        .map((p) => ({
+          method: p.method,
+          amount: round2Pos(Number(p.amount) || 0),
+          referenceCode: p.referenceCode,
+        }));
+
       const res = await createPosSale({
         idempotencyKey,
         actorUid: profile.uid,
@@ -1085,7 +1282,8 @@ export function PosTerminalView({
         customer: selectedCustomer,
         items: itemsInput,
         packLines: packLinesInput,
-        payments: paymentRows,
+        payments: cleanPayments,
+        cardSurcharge,
         cashTenderedTotal: Number(cashTenderedInput) || cashRowAmount,
         discountAuthorizedBy: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.name ?? '') : '',
         discountAuthorizedByUid: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.uid ?? '') : '',
@@ -1587,6 +1785,8 @@ export function PosTerminalView({
                   onClick={() => {
                     setCart([]);
                     setCartPacks([]);
+                    setSaleNotes('');
+                    setSelectedCustomerId('varios');
                     setActiveHeldOrderId(undefined);
                     setVerifiedSupervisor(null);
                   }}
@@ -2188,11 +2388,25 @@ export function PosTerminalView({
             </div>
 
             <form onSubmit={handleConfirmSale} className="p-6 space-y-4 overflow-y-auto text-xs">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <span className="text-slate-600 font-medium">TOTAL A PAGAR</span>
-                <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
-                  {formatPEN(cartTotals.total)}
-                </span>
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 font-medium">
+                    {cardSurcharge > 0 ? 'TOTAL A COBRAR (INC. 5% TARJETA REDONDEADO)' : 'TOTAL A PAGAR'}
+                  </span>
+                  <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                    {formatPEN(payableTotal)}
+                  </span>
+                </div>
+                {cardSurcharge > 0 && (
+                  <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800">
+                    <span>
+                      Subtotal productos: <strong className="font-mono">{formatPEN(cartTotals.total)}</strong>
+                    </span>
+                    <span className="font-mono font-semibold">
+                      Recargo 5% tarjeta (redondeado): +{formatPEN(cardSurcharge)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2.5">
@@ -2202,11 +2416,27 @@ export function PosTerminalView({
                     <button
                       type="button"
                       onClick={() => {
-                        const remaining = Math.max(0, Math.round((cartTotals.total - paymentSum) * 100) / 100);
-                        setPaymentRows((prev) => [
-                          ...prev,
-                          { method: 'yape', amount: remaining, referenceCode: '' },
-                        ]);
+                        setPaymentRows((prev) => {
+                          const baseUsed = round2Pos(
+                            prev.reduce((acc, p) => acc + (Number(p.baseAmount) || 0), 0)
+                          );
+                          const remainingBase = Math.max(0, round2Pos(cartTotals.total - baseUsed));
+                          const nextMethod: PaymentMethodType = prev.some((p) => p.method === 'yape')
+                            ? 'efectivo'
+                            : 'yape';
+                          const nextAmount = isCardPaymentMethod(nextMethod)
+                            ? calcCardGrossAmount(remainingBase)
+                            : remainingBase;
+                          return [
+                            ...prev,
+                            {
+                              method: nextMethod,
+                              baseAmount: remainingBase,
+                              amount: nextAmount,
+                              referenceCode: '',
+                            },
+                          ];
+                        });
                       }}
                       className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
                     >
@@ -2218,62 +2448,108 @@ export function PosTerminalView({
 
                 {paymentRows.map((row, idx) => {
                   const meta = PAYMENT_METHOD_OPTIONS.find((m) => m.id === row.method);
+                  const rowIsCard = isCardPaymentMethod(row.method);
                   return (
-                    <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                      <select
-                        value={row.method}
-                        onChange={(e) => {
-                          const nextMethod = e.target.value as PaymentMethodType;
-                          setPaymentRows((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, method: nextMethod } : r))
-                          );
-                        }}
-                        className="col-span-5 px-2.5 py-2 bg-white text-slate-900 border border-slate-300 rounded-md"
-                      >
-                        {PAYMENT_METHOD_OPTIONS.map((m) => (
-                          <option key={m.id} value={m.id}>{m.label}</option>
-                        ))}
-                      </select>
-
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        required
-                        value={row.amount}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value) || 0);
-                          setPaymentRows((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, amount: val } : r))
-                          );
-                        }}
-                        className="col-span-3 px-2.5 py-2 text-right font-mono bg-white text-slate-900 border border-slate-300 rounded-md"
-                      />
-
-                      <input
-                        type="text"
-                        value={row.referenceCode}
-                        onChange={(e) =>
-                          setPaymentRows((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, referenceCode: e.target.value } : r))
-                          )
-                        }
-                        placeholder={meta?.requiresReference ? 'N° operación' : 'Nota opcional'}
-                        className="col-span-3 px-2.5 py-2 bg-white text-slate-900 border border-slate-300 rounded-md"
-                      />
-
-                      {paymentRows.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setPaymentRows((prev) => prev.filter((_, i) => i !== idx))}
-                          className="col-span-1 flex justify-center text-red-600 hover:text-red-700 cursor-pointer"
+                    <div key={idx} className="space-y-1.5 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                      <div className="grid grid-cols-12 gap-2 items-center">
+                        <select
+                          value={row.method}
+                          onChange={(e) => {
+                            const nextMethod = e.target.value as PaymentMethodType;
+                            setPaymentRows((prev) => {
+                              const next = prev.map((r, i) => {
+                                if (i !== idx) return r;
+                                const nextAmount = isCardPaymentMethod(nextMethod)
+                                  ? calcCardGrossAmount(r.baseAmount)
+                                  : round2Pos(r.baseAmount);
+                                return { ...r, method: nextMethod, amount: nextAmount };
+                              });
+                              return next;
+                            });
+                          }}
+                          className="col-span-5 px-2.5 py-2 bg-white text-slate-900 border border-slate-300 rounded-md"
                         >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          {PAYMENT_METHOD_OPTIONS.map((m) => (
+                            <option key={m.id} value={m.id}>{m.label}</option>
+                          ))}
+                        </select>
+
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          value={row.amount}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            setPaymentRows((prev) => {
+                              const updated = prev.map((r, i) => {
+                                if (i !== idx) return r;
+                                const nextBase = isCardPaymentMethod(r.method)
+                                  ? round2Pos(val / 1.05)
+                                  : round2Pos(val);
+                                return { ...r, baseAmount: nextBase, amount: round2Pos(val) };
+                              });
+                              if (updated.length > 1 && idx < updated.length - 1) {
+                                return recalcLastRowRemaining(updated);
+                              }
+                              return updated;
+                            });
+                          }}
+                          className="col-span-3 px-2.5 py-2 text-right font-mono bg-white text-slate-900 border border-slate-300 rounded-md"
+                        />
+
+                        <input
+                          type="text"
+                          value={row.referenceCode}
+                          onChange={(e) =>
+                            setPaymentRows((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, referenceCode: e.target.value } : r))
+                            )
+                          }
+                          placeholder={meta?.requiresReference ? 'N° operación' : 'Nota opcional'}
+                          className="col-span-3 px-2.5 py-2 bg-white text-slate-900 border border-slate-300 rounded-md"
+                        />
+
+                        {paymentRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPaymentRows((prev) => {
+                                const filtered = prev.filter((_, i) => i !== idx);
+                                return recalcLastRowRemaining(filtered);
+                              })
+                            }
+                            className="col-span-1 flex justify-center text-red-600 hover:text-red-700 cursor-pointer"
+                            title="Quitar medio de pago"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                      {rowIsCard && row.amount > 0 && (
+                        <p className="text-[11px] text-amber-800 px-1">
+                          Base {formatPEN(row.baseAmount)} + recargo 5% tarjeta (redondeado):{' '}
+                          <strong className="font-mono">+{formatPEN(Math.max(0, round2Pos(row.amount - row.baseAmount)))}</strong>
+                        </p>
                       )}
                     </div>
                   );
                 })}
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Referencia / Nota para la boleta (opcional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={240}
+                  value={saleNotes}
+                  onChange={(e) => setSaleNotes(e.target.value)}
+                  placeholder="Ej. Pedido WhatsApp, entrega en tienda, orden #145..."
+                  className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
+                />
               </div>
 
               {cashRowAmount > 0 && (
@@ -2319,10 +2595,10 @@ export function PosTerminalView({
                 <span className="text-slate-500">Suma de pagos aplicados:</span>
                 <span
                   className={`font-mono font-semibold tabular-nums ${
-                    Math.abs(paymentSum - cartTotals.total) <= 0.02 ? 'text-emerald-700' : 'text-red-600'
+                    Math.abs(paymentSum - payableTotal) <= 0.05 ? 'text-emerald-700' : 'text-red-600'
                   }`}
                 >
-                  {formatPEN(paymentSum)} / {formatPEN(cartTotals.total)}
+                  {formatPEN(paymentSum)} / {formatPEN(payableTotal)}
                 </span>
               </div>
 
@@ -2336,7 +2612,7 @@ export function PosTerminalView({
                 </button>
                 <button
                   type="submit"
-                  disabled={processing || Math.abs(paymentSum - cartTotals.total) > 0.02 || !isOnline}
+                  disabled={processing || Math.abs(paymentSum - payableTotal) > 0.05 || !isOnline}
                   className="px-5 py-2.5 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                 >
                   {processing ? 'Registrando venta...' : 'Confirmar y emitir comprobante'}
@@ -2663,6 +2939,7 @@ export function PosTerminalView({
                 <p>Cliente: {receiptSale.customerName}</p>
                 <p>Doc.: {receiptSale.customerDocNumber}</p>
                 <p>Cajero: {receiptSale.cashierName}</p>
+                {receiptSale.notes && <p className="mt-0.5 font-semibold">Ref.: {receiptSale.notes}</p>}
               </div>
 
               <div className="border-b border-dashed border-slate-300 pb-2 space-y-1.5">
@@ -2691,6 +2968,12 @@ export function PosTerminalView({
                     <span>-{formatPEN(receiptSale.discountTotal)}</span>
                   </div>
                 )}
+                {(receiptSale.cardSurcharge ?? 0) > 0 && (
+                  <div className="flex justify-between">
+                    <span>Recargo 5% pago con tarjeta</span>
+                    <span>+{formatPEN(receiptSale.cardSurcharge ?? 0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>IGV (18% incl.)</span>
                   <span>{formatPEN(receiptSale.taxTotal)}</span>
@@ -2699,13 +2982,18 @@ export function PosTerminalView({
                   <span>TOTAL</span>
                   <span>{formatPEN(receiptSale.total)}</span>
                 </div>
+                {(receiptSale.cardSurcharge ?? 0) > 0 && (
+                  <p className="text-[10px] text-slate-600 font-sans pt-0.5">
+                    * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
+                  </p>
+                )}
               </div>
 
               <div className="border-t border-dashed border-slate-300 pt-2 text-[11px] space-y-0.5">
                 {receiptSale.payments.map((p, i) => (
                   <div key={i} className="flex justify-between">
                     <span>
-                      Pago ({p.method}
+                      Pago ({PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}
                       {p.referenceCode ? ` · ${p.referenceCode}` : ''})
                     </span>
                     <span>{formatPEN(p.amount)}</span>

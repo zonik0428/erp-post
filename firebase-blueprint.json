@@ -468,6 +468,7 @@
         "payments": { "type": "array" },
         "subtotal": { "type": "number" },
         "discountTotal": { "type": "number" },
+        "cardSurcharge": { "type": "number" },
         "taxTotal": { "type": "number" },
         "total": { "type": "number" },
         "cashReceived": { "type": "number" },

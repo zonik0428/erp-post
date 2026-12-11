@@ -639,6 +639,7 @@ export async function createPosSale(params: {
   packLines?: CartPackSaleLineInput[];
   payments: SalePaymentInput[];
   cashTenderedTotal: number;
+  cardSurcharge?: number;
   discountAuthorizedBy: string;
   discountAuthorizedByUid?: string;
   notes: string;
@@ -917,14 +918,12 @@ export async function createPosSale(params: {
         throw new Error('Toda venta con descuento requiere autorización de supervisor verificada.');
       }
 
-      const total = round2(subtotal - discountTotal);
-      if (total <= 0) {
+      const baseTotal = round2(subtotal - discountTotal);
+      if (baseTotal <= 0) {
         throw new Error('El total de la venta debe ser mayor a S/ 0.00.');
       }
-      // IGV 18% desglosado conforme a normativa tributaria peruana
-      const taxTotal = round2(total - total / 1.18);
 
-      // 7. Validar desglose de pagos multi-método contra el total autoritativo
+      // 7. Validar desglose de pagos multi-método y recargo 5% por tarjeta
       const cleanPayments: SalePayment[] = params.payments
         .filter((p) => p.amount > 0)
         .slice(0, 6)
@@ -938,8 +937,25 @@ export async function createPosSale(params: {
         throw new Error('Registra al menos un medio de pago válido.');
       }
 
+      const cardPaymentTotal = round2(
+        cleanPayments
+          .filter((p) => p.method === 'tarjeta_debito' || p.method === 'tarjeta_credito')
+          .reduce((acc, p) => acc + p.amount, 0)
+      );
+      const cardSurcharge = round2(Math.max(0, Number(params.cardSurcharge) || 0));
+      if (cardSurcharge > 0 && cardPaymentTotal <= 0) {
+        throw new Error('El recargo del 5% solo aplica cuando existe un pago con tarjeta.');
+      }
+      if (cardSurcharge > round2(baseTotal * 0.1 + 1)) {
+        throw new Error('El recargo por tarjeta excede el límite permitido (5% redondeado).');
+      }
+
+      const total = round2(baseTotal + cardSurcharge);
+      // IGV 18% desglosado conforme a normativa tributaria peruana
+      const taxTotal = round2(total - total / 1.18);
+
       const sumPayments = round2(cleanPayments.reduce((acc, p) => acc + p.amount, 0));
-      if (Math.abs(sumPayments - total) > 0.02) {
+      if (Math.abs(sumPayments - total) > 0.05) {
         throw new Error(
           `La suma de los pagos aplicados (S/ ${sumPayments.toFixed(2)}) no coincide con el total autorizado en catálogo (S/ ${total.toFixed(2)}).`
         );
@@ -1039,6 +1055,7 @@ export async function createPosSale(params: {
         payments: cleanPayments,
         subtotal,
         discountTotal,
+        cardSurcharge,
         taxTotal,
         total,
         cashReceived,

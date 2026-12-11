@@ -82,6 +82,51 @@ interface CashControlSalesViewProps {
 
 type SubTab = 'turnos' | 'ventas' | 'sunat' | 'movimientos' | 'clientes';
 
+function toLimaDateKey(ts?: { toDate?: () => Date } | null): string {
+  if (!ts?.toDate) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(ts.toDate());
+}
+
+function isWithinLimaDateRange(
+  ts: { toDate?: () => Date } | null | undefined,
+  fromDate: string,
+  toDate: string
+): boolean {
+  if (!fromDate && !toDate) return true;
+  const key = toLimaDateKey(ts);
+  if (!key) return true;
+  if (fromDate && key < fromDate) return false;
+  if (toDate && key > toDate) return false;
+  return true;
+}
+
+function matchesCorrelativeFilter(
+  fullNumber: string,
+  series: string,
+  correlative: number,
+  rawQuery: string
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return true;
+  const full = (fullNumber || '').toLowerCase();
+  const plain = String(correlative);
+  const padded = plain.padStart(8, '0');
+  const shortCode = `${(series || '').toLowerCase()}-${plain}`;
+  const stripped = q.replace(/^0+/, '');
+  return (
+    full.includes(q) ||
+    shortCode.includes(q) ||
+    padded.includes(q) ||
+    plain === q ||
+    (stripped ? plain.includes(stripped) : false)
+  );
+}
+
 export function CashControlSalesView({
   branches,
   registers,
@@ -123,6 +168,10 @@ export function CashControlSalesView({
   const [sessionBranchFilter, setSessionBranchFilter] = useState<string>('ALL');
   const [sessionCashierFilter, setSessionCashierFilter] = useState<string>('ALL');
   const [sessionStatusFilter, setSessionStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
+  const [sessionFromDate, setSessionFromDate] = useState('');
+  const [sessionToDate, setSessionToDate] = useState('');
+  const [sessionDocTypeFilter, setSessionDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'ticket'>('all');
+  const [sessionCorrelativeSearch, setSessionCorrelativeSearch] = useState('');
 
   // Reportes por turno (Ticket 80mm / 58mm, A4, Efectivo, Productos, Excel)
   const [reportMenuAnchor, setReportMenuAnchor] = useState<{
@@ -141,6 +190,18 @@ export function CashControlSalesView({
   const [saleBranchFilter, setSaleBranchFilter] = useState<string>('ALL');
   const [saleRegisterFilter, setSaleRegisterFilter] = useState<string>('ALL');
   const [saleStatusFilter, setSaleStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
+  const [saleDocTypeFilter, setSaleDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'ticket'>('all');
+  const [saleCorrelativeSearch, setSaleCorrelativeSearch] = useState('');
+  const [saleFromDate, setSaleFromDate] = useState('');
+  const [saleToDate, setSaleToDate] = useState('');
+
+  // Filtros de facturación SUNAT
+  const [sunatSearch, setSunatSearch] = useState('');
+  const [sunatCorrelativeSearch, setSunatCorrelativeSearch] = useState('');
+  const [sunatDocTypeFilter, setSunatDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'nota_credito'>('all');
+  const [sunatStatusFilter, setSunatStatusFilter] = useState<string>('all');
+  const [sunatFromDate, setSunatFromDate] = useState('');
+  const [sunatToDate, setSunatToDate] = useState('');
 
   // Filtros de movimientos
   const [movSearch, setMovSearch] = useState('');
@@ -344,12 +405,30 @@ export function CashControlSalesView({
   // Turnos filtrados
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
+    const needsSaleMatch = sessionDocTypeFilter !== 'all' || Boolean(sessionCorrelativeSearch.trim());
+    let matchingSessionIds: Set<string> | null = null;
+    if (needsSaleMatch) {
+      matchingSessionIds = new Set<string>();
+      for (const sale of allSales) {
+        if (sessionDocTypeFilter !== 'all' && sale.documentType !== sessionDocTypeFilter) continue;
+        if (
+          sessionCorrelativeSearch.trim() &&
+          !matchesCorrelativeFilter(sale.fullNumber, sale.series, sale.correlative, sessionCorrelativeSearch)
+        ) {
+          continue;
+        }
+        matchingSessionIds.add(sale.sessionId);
+      }
+    }
+
     return scopedCashSessions.filter((s) => {
       if (sessionBranchFilter !== 'ALL' && s.branchCode !== sessionBranchFilter) return false;
       if (canViewAllCash && sessionCashierFilter !== 'ALL' && s.openedByUid !== sessionCashierFilter) {
         return false;
       }
       if (sessionStatusFilter !== 'all' && s.status !== sessionStatusFilter) return false;
+      if (!isWithinLimaDateRange(s.openedAt, sessionFromDate, sessionToDate)) return false;
+      if (matchingSessionIds && !matchingSessionIds.has(s.id)) return false;
       if (!q) return true;
       return (
         s.openedByName.toLowerCase().includes(q) ||
@@ -360,10 +439,15 @@ export function CashControlSalesView({
     });
   }, [
     scopedCashSessions,
+    allSales,
     sessionBranchFilter,
     canViewAllCash,
     sessionCashierFilter,
     sessionStatusFilter,
+    sessionFromDate,
+    sessionToDate,
+    sessionDocTypeFilter,
+    sessionCorrelativeSearch,
     sessionSearch,
   ]);
 
@@ -393,16 +477,66 @@ export function CashControlSalesView({
       if (saleBranchFilter !== 'ALL' && s.branchCode !== saleBranchFilter) return false;
       if (saleRegisterFilter !== 'ALL' && s.registerCode !== saleRegisterFilter) return false;
       if (saleStatusFilter !== 'all' && s.status !== saleStatusFilter) return false;
+      if (saleDocTypeFilter !== 'all' && s.documentType !== saleDocTypeFilter) return false;
+      if (!isWithinLimaDateRange(s.createdAt, saleFromDate, saleToDate)) return false;
+      if (
+        saleCorrelativeSearch.trim() &&
+        !matchesCorrelativeFilter(s.fullNumber, s.series, s.correlative, saleCorrelativeSearch)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         s.fullNumber.toLowerCase().includes(q) ||
         s.customerName.toLowerCase().includes(q) ||
         s.customerDocNumber.toLowerCase().includes(q) ||
         s.cashierName.toLowerCase().includes(q) ||
-        s.sellerName.toLowerCase().includes(q)
+        s.sellerName.toLowerCase().includes(q) ||
+        (s.notes || '').toLowerCase().includes(q)
       );
     });
-  }, [scopedSales, saleSearch, saleBranchFilter, saleRegisterFilter, saleStatusFilter]);
+  }, [
+    scopedSales,
+    saleSearch,
+    saleBranchFilter,
+    saleRegisterFilter,
+    saleStatusFilter,
+    saleDocTypeFilter,
+    saleFromDate,
+    saleToDate,
+    saleCorrelativeSearch,
+  ]);
+
+  const filteredSunatDocuments = useMemo(() => {
+    const q = sunatSearch.trim().toLowerCase();
+    return sunatDocuments.filter((d) => {
+      if (sunatDocTypeFilter !== 'all' && d.documentType !== sunatDocTypeFilter) return false;
+      if (sunatStatusFilter !== 'all' && d.pseStatus !== sunatStatusFilter) return false;
+      if (!isWithinLimaDateRange(d.createdAt, sunatFromDate, sunatToDate)) return false;
+      if (
+        sunatCorrelativeSearch.trim() &&
+        !matchesCorrelativeFilter(d.fullNumber, d.series, d.correlative, sunatCorrelativeSearch)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        d.fullNumber.toLowerCase().includes(q) ||
+        d.customerName.toLowerCase().includes(q) ||
+        d.customerDocNumber.toLowerCase().includes(q) ||
+        d.branchCode.toLowerCase().includes(q) ||
+        (d.relatedFullNumber || '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    sunatDocuments,
+    sunatSearch,
+    sunatCorrelativeSearch,
+    sunatDocTypeFilter,
+    sunatStatusFilter,
+    sunatFromDate,
+    sunatToDate,
+  ]);
 
   const salesMetrics = useMemo(() => {
     let completedTotal = 0;
@@ -864,59 +998,124 @@ export function CashControlSalesView({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-[210px] max-w-sm">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={sessionSearch}
-                onChange={(e) => setSessionSearch(e.target.value)}
-                placeholder={
-                  canViewAllCash
-                    ? 'Buscar cajero, caja o sede...'
-                    : 'Buscar por caja o sede...'
-                }
-                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-              />
-            </div>
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={sessionSearch}
+                  onChange={(e) => setSessionSearch(e.target.value)}
+                  placeholder={
+                    canViewAllCash
+                      ? 'Buscar cajero, caja o sede...'
+                      : 'Buscar por caja o sede...'
+                  }
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
 
-            <select
-              value={sessionBranchFilter}
-              onChange={(e) => setSessionBranchFilter(e.target.value)}
-              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
-            >
-              <option value="ALL">Todas las sedes autorizadas</option>
-              {authorizedBranches.map((b) => (
-                <option key={b.id} value={b.code}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
-
-            {canViewAllCash && (
               <select
-                value={sessionCashierFilter}
-                onChange={(e) => setSessionCashierFilter(e.target.value)}
-                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+                value={sessionBranchFilter}
+                onChange={(e) => setSessionBranchFilter(e.target.value)}
+                className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
               >
-                <option value="ALL">Todos los cajeros</option>
-                {distinctSessionCashiers.map((c) => (
-                  <option key={c.uid} value={c.uid}>
-                    {c.name}
+                <option value="ALL">Todas las sedes</option>
+                {authorizedBranches.map((b) => (
+                  <option key={b.id} value={b.code}>
+                    {b.code} — {b.name}
                   </option>
                 ))}
               </select>
-            )}
 
-            <select
-              value={sessionStatusFilter}
-              onChange={(e) => setSessionStatusFilter(e.target.value as 'all' | 'open' | 'closed')}
-              className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
-            >
-              <option value="all">Todos los estados</option>
-              <option value="open">Turnos abiertos</option>
-              <option value="closed">Turnos cerrados</option>
-            </select>
+              {canViewAllCash && (
+                <select
+                  value={sessionCashierFilter}
+                  onChange={(e) => setSessionCashierFilter(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
+                >
+                  <option value="ALL">Todos los cajeros</option>
+                  {distinctSessionCashiers.map((c) => (
+                    <option key={c.uid} value={c.uid}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                value={sessionStatusFilter}
+                onChange={(e) => setSessionStatusFilter(e.target.value as 'all' | 'open' | 'closed')}
+                className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Todos los estados</option>
+                <option value="open">Turnos abiertos</option>
+                <option value="closed">Turnos cerrados</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Desde:</span>
+                <input
+                  type="date"
+                  value={sessionFromDate}
+                  onChange={(e) => setSessionFromDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Hasta:</span>
+                <input
+                  type="date"
+                  value={sessionToDate}
+                  onChange={(e) => setSessionToDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                />
+              </div>
+              <select
+                value={sessionDocTypeFilter}
+                onChange={(e) => setSessionDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'ticket')}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Tipo comprobante: Todos</option>
+                <option value="factura">Con Factura</option>
+                <option value="boleta">Con Boleta</option>
+                <option value="ticket">Con Ticket de venta</option>
+              </select>
+              <input
+                type="text"
+                value={sessionCorrelativeSearch}
+                onChange={(e) => setSessionCorrelativeSearch(e.target.value)}
+                placeholder="Correlativo / código (ej. B001-12 o 12)"
+                className="px-3 py-1.5 min-w-[220px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
+              />
+              {(sessionSearch ||
+                sessionBranchFilter !== 'ALL' ||
+                sessionCashierFilter !== 'ALL' ||
+                sessionStatusFilter !== 'all' ||
+                sessionFromDate ||
+                sessionToDate ||
+                sessionDocTypeFilter !== 'all' ||
+                sessionCorrelativeSearch) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionSearch('');
+                    setSessionBranchFilter('ALL');
+                    setSessionCashierFilter('ALL');
+                    setSessionStatusFilter('all');
+                    setSessionFromDate('');
+                    setSessionToDate('');
+                    setSessionDocTypeFilter('all');
+                    setSessionCorrelativeSearch('');
+                  }}
+                  className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1131,64 +1330,129 @@ export function CashControlSalesView({
             </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 flex-1">
-              <div className="relative flex-1 min-w-[220px] max-w-sm">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative flex-1 min-w-[200px] max-w-xs">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={saleSearch}
+                    onChange={(e) => setSaleSearch(e.target.value)}
+                    placeholder="Buscar cliente, RUC/DNI, cajero o ref..."
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                  />
+                </div>
+                <select
+                  value={saleBranchFilter}
+                  onChange={(e) => setSaleBranchFilter(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
+                >
+                  <option value="ALL">Todas las sedes</option>
+                  {authorizedBranches.map((b) => (
+                    <option key={b.id} value={b.code}>
+                      {b.code}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={saleRegisterFilter}
+                  onChange={(e) => setSaleRegisterFilter(e.target.value)}
+                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
+                >
+                  <option value="ALL">Todas las cajas</option>
+                  {authorizedRegisters.map((r) => (
+                    <option key={r.id} value={r.code}>
+                      {r.code}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={saleStatusFilter}
+                  onChange={(e) => setSaleStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
+                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
+                >
+                  <option value="all">Estado: Todos</option>
+                  <option value="completed">Completadas</option>
+                  <option value="voided">Anuladas</option>
+                </select>
+              </div>
+
+              {canExport && (
+                <button
+                  type="button"
+                  onClick={() => void handleExportSalesExcel()}
+                  disabled={filteredSales.length === 0}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  Exportar Excel
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Desde:</span>
                 <input
-                  type="text"
-                  value={saleSearch}
-                  onChange={(e) => setSaleSearch(e.target.value)}
-                  placeholder="Buscar comprobante, cliente, RUC/DNI o cajero..."
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                  type="date"
+                  value={saleFromDate}
+                  onChange={(e) => setSaleFromDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Hasta:</span>
+                <input
+                  type="date"
+                  value={saleToDate}
+                  onChange={(e) => setSaleToDate(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
                 />
               </div>
               <select
-                value={saleBranchFilter}
-                onChange={(e) => setSaleBranchFilter(e.target.value)}
-                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
+                value={saleDocTypeFilter}
+                onChange={(e) => setSaleDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'ticket')}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800"
               >
-                <option value="ALL">Todas las sedes</option>
-                {authorizedBranches.map((b) => (
-                  <option key={b.id} value={b.code}>
-                    {b.code}
-                  </option>
-                ))}
+                <option value="all">Comprobante: Todos</option>
+                <option value="factura">Factura</option>
+                <option value="boleta">Boleta</option>
+                <option value="ticket">Ticket de venta</option>
               </select>
-              <select
-                value={saleRegisterFilter}
-                onChange={(e) => setSaleRegisterFilter(e.target.value)}
-                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
-              >
-                <option value="ALL">Todas las cajas</option>
-                {authorizedRegisters.map((r) => (
-                  <option key={r.id} value={r.code}>
-                    {r.code}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={saleStatusFilter}
-                onChange={(e) => setSaleStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
-                className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-800"
-              >
-                <option value="all">Todos</option>
-                <option value="completed">Completadas</option>
-                <option value="voided">Anuladas</option>
-              </select>
+              <input
+                type="text"
+                value={saleCorrelativeSearch}
+                onChange={(e) => setSaleCorrelativeSearch(e.target.value)}
+                placeholder="Código / Correlativo (ej. F001-5 o 00000012)"
+                className="px-3 py-1.5 min-w-[240px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
+              />
+              {(saleSearch ||
+                saleBranchFilter !== 'ALL' ||
+                saleRegisterFilter !== 'ALL' ||
+                saleStatusFilter !== 'all' ||
+                saleDocTypeFilter !== 'all' ||
+                saleCorrelativeSearch ||
+                saleFromDate ||
+                saleToDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaleSearch('');
+                    setSaleBranchFilter('ALL');
+                    setSaleRegisterFilter('ALL');
+                    setSaleStatusFilter('all');
+                    setSaleDocTypeFilter('all');
+                    setSaleCorrelativeSearch('');
+                    setSaleFromDate('');
+                    setSaleToDate('');
+                  }}
+                  className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+              )}
             </div>
-
-            {canExport && (
-              <button
-                type="button"
-                onClick={() => void handleExportSalesExcel()}
-                disabled={filteredSales.length === 0}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-4 h-4" />
-                Exportar Excel
-              </button>
-            )}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1522,6 +1786,98 @@ export function CashControlSalesView({
             );
           })()}
 
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={sunatSearch}
+                  onChange={(e) => setSunatSearch(e.target.value)}
+                  placeholder="Buscar cliente, RUC/DNI o sede..."
+                  className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+              </div>
+              <input
+                type="text"
+                value={sunatCorrelativeSearch}
+                onChange={(e) => setSunatCorrelativeSearch(e.target.value)}
+                placeholder="Correlativo / código (ej. F001-2 o 12)"
+                className="px-3 py-2 min-w-[220px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
+              />
+              <select
+                value={sunatDocTypeFilter}
+                onChange={(e) =>
+                  setSunatDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'nota_credito')
+                }
+                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Tipo comprobante: Todos</option>
+                <option value="factura">Factura</option>
+                <option value="boleta">Boleta</option>
+                <option value="nota_credito">Nota de Crédito</option>
+              </select>
+              <select
+                value={sunatStatusFilter}
+                onChange={(e) => setSunatStatusFilter(e.target.value)}
+                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Estado PSE: Todos</option>
+                <option value="sent_accepted">Aceptado PSE</option>
+                <option value="pending_send">Pendiente envío</option>
+                <option value="observed">Observado</option>
+                <option value="rejected">Rechazado</option>
+                <option value="voided_communicated">Anulado con NC</option>
+              </select>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500">Desde:</span>
+                  <input
+                    type="date"
+                    value={sunatFromDate}
+                    onChange={(e) => setSunatFromDate(e.target.value)}
+                    className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-500">Hasta:</span>
+                  <input
+                    type="date"
+                    value={sunatToDate}
+                    onChange={(e) => setSunatToDate(e.target.value)}
+                    className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                  />
+                </div>
+                {(sunatSearch ||
+                  sunatCorrelativeSearch ||
+                  sunatDocTypeFilter !== 'all' ||
+                  sunatStatusFilter !== 'all' ||
+                  sunatFromDate ||
+                  sunatToDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSunatSearch('');
+                      setSunatCorrelativeSearch('');
+                      setSunatDocTypeFilter('all');
+                      setSunatStatusFilter('all');
+                      setSunatFromDate('');
+                      setSunatToDate('');
+                    }}
+                    className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  >
+                    Limpiar
+                  </button>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">
+                Mostrando {filteredSunatDocuments.length} de {sunatDocuments.length} comprobantes
+              </span>
+            </div>
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-200 text-xs">
@@ -1536,14 +1892,16 @@ export function CashControlSalesView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {sunatDocuments.length === 0 ? (
+                  {filteredSunatDocuments.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                        Las boletas, facturas y notas de crédito emitidas desde POS aparecerán aquí automáticamente.
+                        {sunatDocuments.length === 0
+                          ? 'Las boletas, facturas y notas de crédito emitidas desde POS aparecerán aquí automáticamente.'
+                          : 'No se encontraron comprobantes SUNAT con los filtros seleccionados.'}
                       </td>
                     </tr>
                   ) : (
-                    sunatDocuments.map((d) => {
+                    filteredSunatDocuments.map((d) => {
                       const relatedSale = allSales.find((s) => s.id === d.saleId) || null;
                       return (
                         <tr key={d.id} className="hover:bg-slate-50/70">
@@ -2385,6 +2743,7 @@ export function CashControlSalesView({
                 <p>Cliente: {previewSale.customerName}</p>
                 <p>Doc: {previewSale.customerDocNumber}</p>
                 <p>Cajero: {previewSale.cashierName}</p>
+                {previewSale.notes && <p className="font-semibold">Ref.: {previewSale.notes}</p>}
               </div>
 
               <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5">
@@ -2417,10 +2776,21 @@ export function CashControlSalesView({
                     <span>-{formatPEN(previewSale.discountTotal)}</span>
                   </div>
                 )}
+                {(previewSale.cardSurcharge ?? 0) > 0 && (
+                  <div className="flex justify-between text-amber-800">
+                    <span>Recargo 5% tarjeta:</span>
+                    <span>+{formatPEN(previewSale.cardSurcharge ?? 0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
                   <span>TOTAL:</span>
                   <span>{formatPEN(previewSale.total)}</span>
                 </div>
+                {(previewSale.cardSurcharge ?? 0) > 0 && (
+                  <p className="text-[10px] text-slate-600 font-sans pt-0.5">
+                    * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
+                  </p>
+                )}
               </div>
 
               <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-[11px]">
@@ -2565,6 +2935,7 @@ export function CashControlSalesView({
                     <p>Sede: {previewSunatDoc.branchCode}</p>
                     <p>Cliente: {previewSunatDoc.customerName}</p>
                     <p>Doc.: {previewSunatDoc.customerDocNumber}</p>
+                    {linkedSale?.notes && <p className="font-semibold">Ref.: {linkedSale.notes}</p>}
                     {previewSunatDoc.relatedFullNumber && (
                       <p>Ref.: {previewSunatDoc.relatedFullNumber}</p>
                     )}
@@ -2606,10 +2977,21 @@ export function CashControlSalesView({
                       <span>IGV (18%):</span>
                       <span>{formatPEN(previewSunatDoc.taxTotal)}</span>
                     </div>
+                    {(linkedSale?.cardSurcharge ?? 0) > 0 && (
+                      <div className="flex justify-between text-amber-800">
+                        <span>Recargo 5% pago con tarjeta:</span>
+                        <span>+{formatPEN(linkedSale?.cardSurcharge ?? 0)}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
                       <span>IMPORTE TOTAL:</span>
                       <span>{formatPEN(previewSunatDoc.total)}</span>
                     </div>
+                    {(linkedSale?.cardSurcharge ?? 0) > 0 && (
+                      <p className="text-[10px] text-slate-600 font-sans pt-0.5">
+                        * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
+                      </p>
+                    )}
                   </div>
 
                   <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">

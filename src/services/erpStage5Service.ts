@@ -1083,6 +1083,7 @@ export function buildNubefactPayload(params: {
   items: SaleRecord['items'];
   total: number;
   taxTotal: number;
+  notes?: string;
   relatedDoc?: { documentType: 'boleta' | 'factura'; series: string; correlative: number; reason: string };
 }): Record<string, unknown> {
   const tipoDeComprobante =
@@ -1153,6 +1154,7 @@ export function buildNubefactPayload(params: {
     enviar_automaticamente_a_la_sunat: true,
     enviar_automaticamente_al_cliente: false,
     formato_de_pdf: 'TICKET',
+    ...(params.notes?.trim() ? { observaciones: truncate(params.notes, 240) } : {}),
     items: builtItems,
   };
 
@@ -1454,6 +1456,25 @@ export async function emitSunatDocumentForSale(params: {
   if (params.sale.documentType === 'ticket') return null;
 
   const docType = params.sale.documentType as 'boleta' | 'factura';
+  const cardFee = round2(params.sale.cardSurcharge || 0);
+  const sunatItems: SaleRecord['items'] =
+    cardFee > 0
+      ? [
+          ...params.sale.items,
+          {
+            productId: 'recargo_tarjeta_5',
+            productCode: 'REC-TARJ-5',
+            productName: 'Recargo 5% por pago con tarjeta (redondeado)',
+            unitOfMeasure: 'UND',
+            quantity: 1,
+            unitPrice: cardFee,
+            unitCostSnapshot: 0,
+            discountAmount: 0,
+            lineTotal: cardFee,
+          },
+        ]
+      : params.sale.items;
+
   const payloadObj = buildNubefactPayload({
     company: params.company,
     documentType: docType,
@@ -1462,9 +1483,10 @@ export async function emitSunatDocumentForSale(params: {
     customerDocType: params.sale.customerDocType,
     customerDocNumber: params.sale.customerDocNumber,
     customerName: params.sale.customerName,
-    items: params.sale.items,
+    items: sunatItems,
     total: params.sale.total,
     taxTotal: params.sale.taxTotal,
+    notes: params.sale.notes,
   });
 
   const directPayload = buildSunatDirectPayload({
@@ -1475,7 +1497,7 @@ export async function emitSunatDocumentForSale(params: {
     customerDocType: params.sale.customerDocType,
     customerDocNumber: params.sale.customerDocNumber,
     customerName: params.sale.customerName,
-    items: params.sale.items,
+    items: sunatItems,
   });
 
   const payloadJson = JSON.stringify(payloadObj, null, 2).slice(0, 19800);

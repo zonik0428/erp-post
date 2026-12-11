@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Boxes,
@@ -10,6 +10,8 @@ import {
   Menu,
   Monitor,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   ReceiptText,
   Settings,
   ShoppingBag,
@@ -148,6 +150,18 @@ interface WorkspaceData {
   syncError: string | null;
 }
 
+const VALID_WORKSPACE_TABS: WorkspaceTab[] = [
+  'overview',
+  'pos',
+  'sales_cash',
+  'catalog',
+  'inventory',
+  'compras',
+  'reports',
+  'admin_hub',
+  'settings',
+];
+
 function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
   const { profile, role, logout, can, changeOwnPassword, hasPasswordAuth } = useAuth();
   const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass } =
@@ -156,6 +170,58 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
   const [adminSubTab, setAdminSubTab] = useState<AdminHubSubTab | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Barra lateral moderna con tarjetas y auto-expansión
+  const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('erp_sidebar_pinned') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const hydratedTabUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid) {
+      hydratedTabUidRef.current = null;
+      return;
+    }
+    if (hydratedTabUidRef.current === uid) return;
+    try {
+      const saved = window.localStorage.getItem(`erp_active_tab_v1_${uid}`) as WorkspaceTab | null;
+      if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
+        setActiveTab(saved);
+      }
+    } catch {
+      // Ignorar errores de almacenamiento local
+    } finally {
+      hydratedTabUidRef.current = uid;
+    }
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid || hydratedTabUidRef.current !== uid) return;
+    try {
+      window.localStorage.setItem(`erp_active_tab_v1_${uid}`, activeTab);
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+  }, [profile?.uid, activeTab]);
+
+  const toggleSidebarPinned = () => {
+    setSidebarPinned((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('erp_sidebar_pinned', String(next));
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+      return next;
+    });
+  };
 
   // Modales propios en sidebar (cambiar contraseña y Mi PIN Supervisor)
   const [ownPassModalOpen, setOwnPassModalOpen] = useState(false);
@@ -179,6 +245,7 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
     setAdminSubTab(preferredAdminSubTab);
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    if (!sidebarPinned) setSidebarHovered(false);
   };
 
   const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
@@ -251,140 +318,273 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
     );
   }
 
-  // Arquitectura limpia de 9 módulos bien organizados
-  const navItems: { id: WorkspaceTab; label: string; icon: React.ReactNode; visible: boolean }[] = [
+  // Arquitectura limpia de 9 módulos bien organizados con tarjetas
+  const navItems: {
+    id: WorkspaceTab;
+    label: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    visible: boolean;
+  }[] = [
     {
       id: 'overview',
       label: 'Resumen Ejecutivo',
+      subtitle: 'KPIs y estado general',
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
       visible: true,
     },
     {
       id: 'pos',
       label: 'Terminal POS',
+      subtitle: 'Punto de venta y cobro',
       icon: <Monitor className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('pos_ventas', 'crear'),
     },
     {
       id: 'sales_cash',
       label: 'Ventas, Caja y SUNAT',
+      subtitle: 'Turnos, historial y PSE',
       icon: <ReceiptText className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('pos_ventas', 'ver') || can('facturacion_sunat', 'ver'),
     },
     {
       id: 'catalog',
       label: 'Productos, Precios y Packs',
+      subtitle: 'Catálogo y promociones',
       icon: <Package className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('productos', 'ver'),
     },
     {
       id: 'inventory',
       label: 'Inventario y Kárdex',
+      subtitle: 'Stock y movimientos',
       icon: <Boxes className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('inventario', 'ver'),
     },
     {
       id: 'compras',
       label: 'Compras',
+      subtitle: 'Órdenes e ingresos',
       icon: <ShoppingBag className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('compras', 'ver'),
     },
     {
       id: 'reports',
       label: 'Reportes Gerenciales',
+      subtitle: 'Utilidad y ranking',
       icon: <BarChart3 className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('reportes', 'ver'),
     },
     {
       id: 'admin_hub',
       label: 'Sedes, Usuarios y Auditoría',
+      subtitle: 'Permisos y cajas',
       icon: <Building2 className="w-4 h-4 shrink-0" />,
       visible: true,
     },
     {
       id: 'settings',
       label: 'Configuración e Interfaz',
+      subtitle: 'Empresa, SUNAT y tema',
       icon: <Settings className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('panel_admin', 'ver'),
     },
   ];
 
   const visibleNav = navItems.filter((item) => item.visible);
+  const isDarkSidebar = uiPreferences.sidebarTheme === 'dark_slate';
+  const isDesktopExpanded = sidebarPinned || sidebarHovered;
 
-  const sidebarContent = (
+  const renderSidebarInner = (expanded: boolean, showPinToggle: boolean) => (
     <div className={`flex flex-col h-full border-r ${sidebarTokens.aside} ${sidebarTokens.border}`}>
-      <div className={`px-5 py-5 border-b ${sidebarTokens.border}`}>
-        <p className={`text-xs font-medium ${sidebarTokens.subtext}`}>
-          {uiPreferences.brandSubtitle || 'ERP Empresarial'}
-        </p>
-        <p className={`text-sm font-semibold mt-0.5 leading-snug ${sidebarTokens.titleText}`}>
-          {companySettings.tradeName}
-        </p>
+      {/* Cabecera de marca + botón Fijar / Auto-ocultar */}
+      <div
+        className={`px-3.5 py-4 border-b ${sidebarTokens.border} flex items-center ${
+          expanded ? 'justify-between gap-2' : 'justify-center'
+        }`}
+      >
+        {expanded ? (
+          <div className="min-w-0">
+            <p className={`text-[11px] font-medium truncate ${sidebarTokens.subtext}`}>
+              {uiPreferences.brandSubtitle || 'ERP Empresarial'}
+            </p>
+            <p className={`text-sm font-semibold mt-0.5 leading-snug truncate ${sidebarTokens.titleText}`}>
+              {companySettings.tradeName}
+            </p>
+          </div>
+        ) : (
+          <div
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center font-mono text-xs font-bold ${
+              isDarkSidebar
+                ? 'bg-slate-800 border-slate-700 text-white'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+            title={companySettings.tradeName}
+          >
+            {(companySettings.tradeName || 'ERP').slice(0, 2).toUpperCase()}
+          </div>
+        )}
+
+        {showPinToggle && expanded && (
+          <button
+            type="button"
+            onClick={toggleSidebarPinned}
+            title={sidebarPinned ? 'Activar auto-ocultar (modo compacto)' : 'Fijar barra lateral'}
+            className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+              isDarkSidebar
+                ? 'border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+            }`}
+          >
+            {sidebarPinned ? (
+              <PanelLeftClose className="w-4 h-4" />
+            ) : (
+              <PanelLeftOpen className="w-4 h-4" />
+            )}
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+      {/* Navegación moderna en cards */}
+      <nav className={`flex-1 overflow-y-auto ${expanded ? 'p-3 space-y-2' : 'p-2.5 space-y-2'}`}>
         {visibleNav.map((item) => {
           const active = activeTab === item.id;
+          if (!expanded) {
+            return (
+              <button
+                key={item.id}
+                type="button"
+                title={`${item.label} — ${item.subtitle}`}
+                onClick={() => handleNavigate(item.id)}
+                className={`w-12 h-12 mx-auto rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                  active
+                    ? `${accent.navActive} border-transparent shadow-sm`
+                    : isDarkSidebar
+                      ? 'bg-slate-800/75 border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                }`}
+              >
+                {item.icon}
+              </button>
+            );
+          }
+
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className={`w-full flex items-center gap-2.5 px-3 ${densityTokens.navPy} text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                active ? accent.navActive : sidebarTokens.itemIdle
+              className={`group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                active
+                  ? `${accent.navActive} border-transparent shadow-sm`
+                  : isDarkSidebar
+                    ? 'bg-slate-800/75 border-slate-700/80 text-slate-200 hover:bg-slate-800 hover:border-slate-600'
+                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-slate-300 hover:bg-slate-50'
               }`}
             >
-              {item.icon}
-              <span className="truncate">{item.label}</span>
+              <span
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  active
+                    ? 'bg-white/15 text-white'
+                    : isDarkSidebar
+                      ? 'bg-slate-900/70 text-slate-300 group-hover:text-white'
+                      : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200/70 group-hover:text-slate-900'
+                }`}
+              >
+                {item.icon}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold leading-tight truncate">
+                  {item.label}
+                </span>
+                <span
+                  className={`block text-[11px] leading-tight mt-0.5 truncate ${
+                    active
+                      ? 'text-white/80'
+                      : isDarkSidebar
+                        ? 'text-slate-400'
+                        : 'text-slate-500'
+                  }`}
+                >
+                  {item.subtitle}
+                </span>
+              </span>
             </button>
           );
         })}
       </nav>
 
-      <div className={`p-4 border-t ${sidebarTokens.footerBg} space-y-2.5`}>
-        <div>
-          <p className={`text-sm font-medium truncate ${sidebarTokens.titleText}`}>{profile.fullName}</p>
-          <p className={`text-xs truncate font-mono ${sidebarTokens.subtext}`}>
-            @{profile.username} · {role?.name ?? profile.roleName}
-          </p>
-        </div>
+      {/* Pie de usuario y seguridad */}
+      <div className={`p-3 border-t ${sidebarTokens.footerBg} space-y-2`}>
+        {expanded ? (
+          <>
+            <div className="px-1">
+              <p className={`text-sm font-medium truncate ${sidebarTokens.titleText}`}>{profile.fullName}</p>
+              <p className={`text-xs truncate font-mono ${sidebarTokens.subtext}`}>
+                @{profile.username} · {role?.name ?? profile.roleName}
+              </p>
+            </div>
 
-        <div className="grid grid-cols-1 gap-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              setPassMsg(null);
-              setOwnPassModalOpen(true);
-            }}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            {hasPasswordAuth ? 'Cambiar mi contraseña' : 'Crear contraseña de acceso'}
-          </button>
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setPassMsg(null);
+                  setOwnPassModalOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                {hasPasswordAuth ? 'Cambiar mi contraseña' : 'Crear contraseña de acceso'}
+              </button>
 
-          {canManageOwnPin && (
+              {canManageOwnPin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinMsg(null);
+                    setOwnPinModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Mi PIN Supervisor
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void logout()}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Cerrar sesión
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
+              title="Cambiar contraseña"
               onClick={() => {
-                setPinMsg(null);
-                setOwnPinModalOpen(true);
+                setPassMsg(null);
+                setOwnPassModalOpen(true);
               }}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+              className="w-11 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              Mi PIN Supervisor
+              <Lock className="w-4 h-4" />
             </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void logout()}
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Cerrar sesión
-          </button>
-        </div>
+            <button
+              type="button"
+              title="Cerrar sesión"
+              onClick={() => void logout()}
+              className="w-11 h-9 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -393,9 +593,26 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
 
   return (
     <div className={`min-h-screen bg-slate-50 flex ${fontScaleClass} print:bg-white`}>
-      {/* Barra lateral desktop */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen print:hidden">
-        {sidebarContent}
+      {/* Espaciador del rail lateral desktop para evitar saltos en el contenido al expandir */}
+      <div
+        className={`hidden lg:block shrink-0 transition-[width] duration-200 print:hidden ${
+          sidebarPinned ? 'w-72' : 'w-[84px]'
+        }`}
+      />
+
+      {/* Barra lateral desktop auto-expandible en tarjetas */}
+      <aside
+        onMouseEnter={() => setSidebarHovered(true)}
+        onMouseLeave={() => setSidebarHovered(false)}
+        className={`hidden lg:block fixed inset-y-0 left-0 z-40 transition-all duration-200 print:hidden ${
+          isDesktopExpanded
+            ? sidebarPinned
+              ? 'w-72'
+              : 'w-72 shadow-2xl shadow-slate-900/15'
+            : 'w-[84px]'
+        }`}
+      >
+        {renderSidebarInner(isDesktopExpanded, true)}
       </aside>
 
       {/* Drawer móvil */}
@@ -406,12 +623,12 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="absolute right-3 top-4 p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="absolute right-3 top-4 p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer z-20"
               aria-label="Cerrar menú"
             >
               <X className="w-5 h-5" />
             </button>
-            {sidebarContent}
+            {renderSidebarInner(true, false)}
           </div>
         </div>
       )}

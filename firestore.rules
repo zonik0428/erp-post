@@ -467,7 +467,7 @@ service cloud.firestore {
 
     function isValidSale(data) {
       return data.keys().hasAll(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'cardSurcharge', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
         data.idempotencyKey is string && data.idempotencyKey.size() >= 8 && data.idempotencyKey.size() <= 64 &&
         isValidId(data.branchId) &&
         data.branchCode is string && data.branchCode.size() >= 2 && data.branchCode.size() <= 32 &&
@@ -493,6 +493,7 @@ service cloud.firestore {
         data.payments is list && data.payments.size() >= 1 && data.payments.size() <= 6 && data.payments[0] is map &&
         data.subtotal is number && data.subtotal >= 0 &&
         data.discountTotal is number && data.discountTotal >= 0 &&
+        (!('cardSurcharge' in data) || (data.cardSurcharge is number && data.cardSurcharge >= 0)) &&
         data.taxTotal is number && data.taxTotal >= 0 &&
         data.total is number && data.total > 0 &&
         data.cashReceived is number && data.cashReceived >= 0 &&

@@ -496,6 +496,7 @@ export interface SaleRecord {
   payments: SalePayment[];
   subtotal: number;
   discountTotal: number;
+  cardSurcharge?: number;
   taxTotal: number;
   total: number;
   cashReceived: number;
