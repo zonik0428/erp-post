@@ -316,6 +316,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!auth.currentUser) return;
     setAuthError(null);
     await auth.currentUser.reload();
+    await auth.currentUser.getIdToken(true).catch(() => undefined);
     setFirebaseUser(auth.currentUser);
     await hydrateUser(auth.currentUser);
   }, [hydrateUser]);

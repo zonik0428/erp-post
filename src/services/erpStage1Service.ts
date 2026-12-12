@@ -17,6 +17,7 @@ import {
   doc,
   getDoc,
   getDocFromCache,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -188,11 +189,13 @@ export async function recordAuditLog(params: {
 export async function ensureInitialRolesSeeded(actorUid: string, actorName: string): Promise<void> {
   const rolesPath = 'roles';
   try {
-    const existingSnap = await getDocs(query(collection(db, rolesPath), limit(1)));
-    if (!existingSnap.empty) return;
+    const existingSnap = await getDocs(collection(db, rolesPath));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const missingRoles = INITIAL_ROLES_SEED.filter((roleSeed) => !existingIds.has(roleSeed.id));
+    if (missingRoles.length === 0) return;
 
     const batch = writeBatch(db);
-    for (const roleSeed of INITIAL_ROLES_SEED) {
+    for (const roleSeed of missingRoles) {
       batch.set(doc(db, rolesPath, roleSeed.id), {
         name: roleSeed.name,
         description: roleSeed.description,
@@ -213,9 +216,9 @@ export async function ensureInitialRolesSeeded(actorUid: string, actorName: stri
       entityType: 'role_catalog',
       entityId: 'initial_7_roles',
       previousValues: {},
-      newValues: { count: INITIAL_ROLES_SEED.length },
+      newValues: { count: missingRoles.length },
       result: 'success',
-      summary: 'Inicialización de los 7 roles base del sistema ERP.',
+      summary: 'Inicialización de los roles base del sistema ERP.',
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, rolesPath);
@@ -285,13 +288,15 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
   const userPath = `users/${uid}`;
 
   let profile: UserProfile | null = null;
+  const userDocRef = doc(db, 'users', uid);
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
   try {
-    const userSnap = await getDoc(doc(db, 'users', uid));
+    const userSnap = isOnline ? await getDocFromServer(userDocRef) : await getDoc(userDocRef);
     profile = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
       try {
-        const cachedSnap = await getDocFromCache(doc(db, 'users', uid));
+        const cachedSnap = await getDocFromCache(userDocRef);
         if (cachedSnap.exists()) {
           profile = cachedSnap.data() as UserProfile;
         }
@@ -306,7 +311,7 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     }
   }
 
-  if (!profile && typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (!profile && !isOnline) {
     profile = getCachedUserProfile(uid);
   }
 
@@ -320,8 +325,23 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     }
 
     if (isVerifiedOwner || isInternalAdminEmail) {
-      const bootstrapSnap = await getDoc(doc(db, 'system', 'bootstrap')).catch(() => null);
-      const bootstrapClaimed = Boolean(bootstrapSnap && bootstrapSnap.exists());
+      if (isVerifiedOwner) {
+        const tokenResult = await firebaseUser.getIdTokenResult().catch(() => null);
+        if (tokenResult && tokenResult.claims?.email_verified !== true) {
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+        }
+      }
+
+      let bootstrapClaimed = false;
+      try {
+        const bootstrapSnap = isOnline
+          ? await getDocFromServer(doc(db, 'system', 'bootstrap'))
+          : await getDoc(doc(db, 'system', 'bootstrap'));
+        bootstrapClaimed = bootstrapSnap.exists();
+      } catch {
+        const cachedBootstrap = await getDoc(doc(db, 'system', 'bootstrap')).catch(() => null);
+        bootstrapClaimed = Boolean(cachedBootstrap && cachedBootstrap.exists());
+      }
 
       if (isInternalAdminEmail && bootstrapClaimed) {
         return { profile: null, sessionId: null, deniedReason: 'no_account' };
@@ -347,15 +367,31 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
         }
       }
 
+      const adminRef = doc(db, 'admins', uid);
+      let adminExists = false;
       try {
-        await setDoc(doc(db, 'admins', uid), {
-          uid,
-          email: email || BOOTSTRAPPED_ADMIN_EMAIL,
-          grantedBy: uid,
-          createdAt: serverTimestamp(),
-        });
+        const adminSnap = isOnline ? await getDocFromServer(adminRef) : await getDoc(adminRef);
+        adminExists = adminSnap.exists();
+      } catch {
+        const cachedAdmin = await getDoc(adminRef).catch(() => null);
+        adminExists = Boolean(cachedAdmin && cachedAdmin.exists());
+      }
 
-        await setDoc(doc(db, 'users', uid), {
+      if (!adminExists) {
+        try {
+          await setDoc(adminRef, {
+            uid,
+            email: email || BOOTSTRAPPED_ADMIN_EMAIL,
+            grantedBy: uid,
+            createdAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `admins/${uid}`);
+        }
+      }
+
+      try {
+        await setDoc(userDocRef, {
           uid,
           username: chosenUsername,
           fullName: displayName,
@@ -370,7 +406,12 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, userPath);
+      }
 
+      const piiPath = `users/${uid}/private/pii`;
+      try {
         await setDoc(doc(db, 'users', uid, 'private', 'pii'), {
           email: email || BOOTSTRAPPED_ADMIN_EMAIL,
           dni: '',
@@ -380,33 +421,41 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
             : 'Administrador General inicial del sistema.',
           updatedAt: serverTimestamp(),
         });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, piiPath);
+      }
 
-        await ensureInitialRolesSeeded(uid, displayName);
+      await ensureInitialRolesSeeded(uid, displayName);
 
-        await recordAuditLog({
-          actorUid: uid,
-          actorName: displayName,
-          module: 'usuarios_roles',
-          action: 'BOOTSTRAP_ADMIN',
-          entityType: 'user',
-          entityId: uid,
-          previousValues: {},
-          newValues: { username: chosenUsername, roleId: 'admin_general', isSuperAdmin: true },
-          result: 'success',
-          summary: `Inicialización de Administrador General (${chosenUsername}).`,
-        });
+      await recordAuditLog({
+        actorUid: uid,
+        actorName: displayName,
+        module: 'usuarios_roles',
+        action: 'BOOTSTRAP_ADMIN',
+        entityType: 'user',
+        entityId: uid,
+        previousValues: {},
+        newValues: { username: chosenUsername, roleId: 'admin_general', isSuperAdmin: true },
+        result: 'success',
+        summary: `Inicialización de Administrador General (${chosenUsername}).`,
+      });
 
-        if (!bootstrapClaimed) {
+      if (!bootstrapClaimed) {
+        try {
           await setDoc(doc(db, 'system', 'bootstrap'), {
             adminUid: uid,
             claimedAt: serverTimestamp(),
           });
+        } catch {
+          // Si otro administrador ya reclamó system/bootstrap concurrentemente, continuar normalmente.
         }
+      }
 
-        const freshSnap = await getDoc(doc(db, 'users', uid));
-        profile = freshSnap.data() as UserProfile;
+      try {
+        const freshSnap = await getDoc(userDocRef);
+        profile = freshSnap.exists() ? (freshSnap.data() as UserProfile) : null;
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, userPath);
+        handleFirestoreError(error, OperationType.GET, userPath);
       }
     } else {
       return { profile: null, sessionId: null, deniedReason: 'no_account' };
