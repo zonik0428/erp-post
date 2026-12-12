@@ -43,6 +43,8 @@ import {
   type SupplierDocType,
   type SupplierReturn,
   type SupplierReturnItem,
+  type TicketPaperSize,
+  type TicketTemplateId,
   type UiPreferences,
   type Warehouse,
 } from '../types/erp.ts';
@@ -2113,6 +2115,8 @@ export async function saveCompanySettings(params: {
       email: truncate(params.settings.email, 160),
       ticketFooter: truncate(params.settings.ticketFooter, 300),
       logoUrl: truncate(params.settings.logoUrl, 400),
+      ticketTemplate: params.settings.ticketTemplate || 'classic',
+      ticketPaperSize: params.settings.ticketPaperSize || '80mm',
       pseProvider: params.settings.pseProvider,
       pseMode: params.settings.pseMode,
       pseEndpointUrl: truncate(params.settings.pseEndpointUrl, 300),
@@ -2133,12 +2137,109 @@ export async function saveCompanySettings(params: {
         ruc: cleanRuc,
         pseProvider: params.settings.pseProvider,
         pseMode: params.settings.pseMode,
+        ticketTemplate: params.settings.ticketTemplate || 'classic',
+        ticketPaperSize: params.settings.ticketPaperSize || '80mm',
       },
       result: 'success',
       summary: `Configuración fiscal y PSE actualizada (RUC ${cleanRuc}, ${params.settings.pseProvider}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/main');
+  }
+}
+
+export async function saveBranchCompanyAndTicket(params: {
+  actorUid: string;
+  actorName: string;
+  branch: Branch;
+  ruc: string;
+  businessName: string;
+  tradeName: string;
+  fiscalAddress: string;
+  phone: string;
+  email: string;
+  sunatEstablishmentCode: string;
+  ticketFooter: string;
+  ticketTemplate: TicketTemplateId;
+  ticketPaperSize: TicketPaperSize;
+  globalCompanyForMainSync?: CompanySettings;
+}): Promise<void> {
+  const cleanRuc = params.ruc.replace(/\D/g, '');
+  if (!/^\d{11}$/.test(cleanRuc)) {
+    throw new Error('El RUC de la sede debe tener exactamente 11 dígitos numéricos.');
+  }
+  if (params.businessName.trim().length < 2) {
+    throw new Error('Ingresa la Razón Social de la sede.');
+  }
+
+  const cleanBusinessName = truncate(params.businessName, 160);
+  const cleanTradeName = truncate(params.tradeName || params.businessName, 160);
+  const cleanFiscalAddress = truncate(params.fiscalAddress, 240);
+  const cleanPhone = truncate(params.phone, 30);
+  const cleanEmail = truncate(params.email, 160);
+  const cleanEstCode = (params.sunatEstablishmentCode || '0000').replace(/\D/g, '').slice(0, 8) || '0000';
+  const cleanFooter = truncate(params.ticketFooter, 300);
+
+  try {
+    await updateDoc(doc(db, 'branches', params.branch.id), {
+      ruc: cleanRuc,
+      businessName: cleanBusinessName,
+      tradeName: cleanTradeName,
+      fiscalAddress: cleanFiscalAddress,
+      address: cleanFiscalAddress || params.branch.address,
+      phone: cleanPhone,
+      email: cleanEmail,
+      sunatEstablishmentCode: cleanEstCode,
+      ticketFooter: cleanFooter,
+      ticketTemplate: params.ticketTemplate,
+      ticketPaperSize: params.ticketPaperSize,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (params.branch.isMain && params.globalCompanyForMainSync) {
+      await setDoc(doc(db, 'company_settings', 'main'), {
+        ruc: cleanRuc,
+        businessName: cleanBusinessName,
+        tradeName: cleanTradeName,
+        fiscalAddress: cleanFiscalAddress,
+        phone: cleanPhone,
+        email: cleanEmail,
+        ticketFooter: cleanFooter,
+        logoUrl: truncate(params.globalCompanyForMainSync.logoUrl || '', 400),
+        ticketTemplate: params.ticketTemplate,
+        ticketPaperSize: params.ticketPaperSize,
+        pseProvider: params.globalCompanyForMainSync.pseProvider,
+        pseMode: params.globalCompanyForMainSync.pseMode,
+        pseEndpointUrl: truncate(params.globalCompanyForMainSync.pseEndpointUrl || '', 300),
+        updatedByUid: params.actorUid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'panel_admin',
+      action: 'UPDATE_BRANCH_COMPANY_TICKET',
+      entityType: 'branch',
+      entityId: params.branch.id,
+      branchCode: params.branch.code,
+      previousValues: {
+        ruc: params.branch.ruc || '',
+        ticketTemplate: params.branch.ticketTemplate || 'classic',
+        ticketPaperSize: params.branch.ticketPaperSize || '80mm',
+      },
+      newValues: {
+        ruc: cleanRuc,
+        businessName: cleanBusinessName,
+        ticketTemplate: params.ticketTemplate,
+        ticketPaperSize: params.ticketPaperSize,
+      },
+      result: 'success',
+      summary: `Empresa y formato de ticket actualizados para sede ${params.branch.code} (RUC ${cleanRuc}, ${params.ticketTemplate}, ${params.ticketPaperSize}).`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `branches/${params.branch.id}`);
   }
 }
 

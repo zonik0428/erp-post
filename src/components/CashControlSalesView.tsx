@@ -37,7 +37,7 @@ import {
 } from '../lib/sunatDownloads.ts';
 import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
 import { CashSessionReportModal } from './CashSessionReportModal.tsx';
-import { SunatQrCode } from './SunatQrCode.tsx';
+import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
 import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import {
   closeCashSession,
@@ -933,7 +933,7 @@ export function CashControlSalesView({
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Monitor className="w-4 h-4" />
-              Ir al Terminal POS
+              Ir al Punto de Venta
             </button>
           )}
         </div>
@@ -1497,18 +1497,18 @@ export function CashControlSalesView({
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <table className="w-full divide-y divide-slate-200 text-sm">
                 <thead className="bg-slate-50 text-left text-xs font-medium text-slate-500">
                   <tr>
-                    <th className="px-4 py-3">Comprobante</th>
-                    <th className="px-4 py-3">Fecha / Hora</th>
-                    <th className="px-4 py-3">Sede / Caja</th>
-                    <th className="px-4 py-3">Cliente</th>
-                    <th className="px-4 py-3">Medios de Pago</th>
-                    <th className="px-4 py-3 text-right">Total</th>
-                    <th className="px-4 py-3 text-right">Margen</th>
-                    <th className="px-4 py-3">Estado</th>
-                    <th className="px-4 py-3 text-right">Acciones</th>
+                    <th className="px-2.5 py-2.5">Comprobante</th>
+                    <th className="px-2.5 py-2.5">Fecha / Hora</th>
+                    <th className="px-2.5 py-2.5">Sede / Caja</th>
+                    <th className="px-2.5 py-2.5">Cliente</th>
+                    <th className="px-2.5 py-2.5">Medios de Pago</th>
+                    <th className="px-2.5 py-2.5 text-right">Total</th>
+                    <th className="px-2.5 py-2.5 text-right">Margen</th>
+                    <th className="px-2.5 py-2.5">Estado</th>
+                    <th className="px-2.5 py-2.5 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1534,35 +1534,35 @@ export function CashControlSalesView({
 
                       return (
                         <tr key={s.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
                             <p className="font-mono font-semibold text-slate-900">{s.fullNumber}</p>
                             <p className="text-xs text-slate-500 uppercase">
                               {s.documentType} · {s.items.length} ítem(s)
                             </p>
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-600 tabular-nums">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap font-mono text-xs text-slate-600 tabular-nums">
                             {formatLimaDateTime(s.createdAt)}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
                             <p className="font-mono text-xs font-medium text-slate-900">
                               {s.branchCode} · {s.registerCode}
                             </p>
                             <p className="text-xs text-slate-500">{s.cashierName}</p>
                           </td>
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-slate-900 max-w-[190px] truncate">{s.customerName}</p>
+                          <td className="px-2.5 py-2.5">
+                            <p className="font-medium text-slate-900 max-w-[155px] truncate">{s.customerName}</p>
                             <p className="text-xs font-mono text-slate-500">{s.customerDocNumber}</p>
                           </td>
-                          <td className="px-4 py-3 text-xs text-slate-700 max-w-[220px]">
+                          <td className="px-2.5 py-2.5 text-xs text-slate-700 max-w-[175px]">
                             <span className="line-clamp-2">{paymentsSummary}</span>
                           </td>
-                          <td className="px-4 py-3 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                             {formatPEN(s.total)}
                           </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs text-emerald-700 tabular-nums whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono text-xs text-emerald-700 tabular-nums whitespace-nowrap">
                             {s.status === 'completed' ? formatPEN(margin) : '—'}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
                             <span
                               className={`text-xs font-medium ${
                                 s.status === 'completed' ? 'text-emerald-700' : 'text-red-700'
@@ -1571,12 +1571,12 @@ export function CashControlSalesView({
                               {s.status === 'completed' ? 'Completada' : 'Anulada'}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
+                          <td className="px-2.5 py-2.5 text-right align-middle">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5 min-w-[155px]">
                               <button
                                 type="button"
                                 onClick={() => setPreviewSale(s)}
-                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
                                 title="Ver comprobante"
                               >
                                 <ReceiptText className="w-3.5 h-3.5" />
@@ -1599,7 +1599,7 @@ export function CashControlSalesView({
                                       <button
                                         type="button"
                                         onClick={() => openCreditNoteModalForSale(s)}
-                                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 cursor-pointer"
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded hover:bg-rose-100 cursor-pointer whitespace-nowrap shrink-0"
                                         title="Emitir Nota de Crédito SUNAT, anular venta y reponer stock/caja"
                                       >
                                         <Ban className="w-3.5 h-3.5" />
@@ -1615,7 +1615,7 @@ export function CashControlSalesView({
                                         setVoidModalSale(s);
                                         setVoidReason('');
                                       }}
-                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 bg-white border border-red-200 rounded hover:bg-red-50 cursor-pointer whitespace-nowrap shrink-0"
                                       title="Anular venta"
                                     >
                                       <Ban className="w-3.5 h-3.5" />
@@ -2885,7 +2885,7 @@ export function CashControlSalesView({
       {/* MODAL: VISTA E IMPRESIÓN DE TICKET */}
       {previewSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-sm w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto print:border-0 print:shadow-none print:max-h-none print:p-0">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="flex items-center justify-between print:hidden">
               <h3 className="text-sm font-semibold text-slate-900">Vista de Comprobante</h3>
               <button
@@ -2902,106 +2902,15 @@ export function CashControlSalesView({
               const saleRuc = previewSale.emitterRuc || resolvedSaleCompany.ruc;
               const saleHeaderName =
                 resolvedSaleCompany.tradeName || previewSale.emitterBusinessName || resolvedSaleCompany.businessName;
-              return (
-                <>
-                  <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
-                    <div className="text-center border-b border-dashed border-slate-300 pb-2.5">
-                      <p className="font-bold text-sm uppercase">{saleHeaderName}</p>
-                      <p className="text-[11px] font-semibold text-slate-700">RUC: {saleRuc}</p>
-                      {resolvedSaleCompany.fiscalAddress && (
-                        <p className="text-[10px] text-slate-500">{resolvedSaleCompany.fiscalAddress}</p>
-                      )}
-                      <p className="text-slate-600 mt-0.5">
-                        {previewSale.branchCode} · Caja {previewSale.registerCode}
-                      </p>
-                      <p className="font-bold text-sm mt-1 uppercase">
-                        {previewSale.documentType} DE VENTA {previewSale.fullNumber}
-                      </p>
-                      {previewSale.status === 'voided' && (
-                        <p className="text-red-700 font-bold mt-1">*** COMPROBANTE ANULADO ***</p>
-                      )}
-                    </div>
-
-              <div className="space-y-0.5 text-[11px]">
-                <p>Fecha: {formatLimaDateTime(previewSale.createdAt)}</p>
-                <p>Cliente: {previewSale.customerName}</p>
-                <p>Doc: {previewSale.customerDocNumber}</p>
-                <p>Cajero: {previewSale.cashierName}</p>
-                {previewSale.notes && <p className="font-semibold">Ref.: {previewSale.notes}</p>}
-              </div>
-
-              <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5">
-                {previewSale.items.map((item, idx) => (
-                  <div key={`${item.productId}_${idx}`} className="flex justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold">{item.productName}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {item.quantity} x {formatPEN(item.unitPrice)}
-                        {item.discountAmount > 0 ? ` (-${formatPEN(item.discountAmount)})` : ''}
-                      </p>
-                    </div>
-                    <span className="shrink-0 font-semibold">{formatPEN(item.lineTotal)}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-1 text-[11px]">
-                <div className="flex justify-between">
-                  <span>Op. Gravada:</span>
-                  <span>{formatPEN(previewSale.total - previewSale.taxTotal)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>IGV (18%):</span>
-                  <span>{formatPEN(previewSale.taxTotal)}</span>
-                </div>
-                {previewSale.discountTotal > 0 && (
-                  <div className="flex justify-between text-emerald-700">
-                    <span>Descuento aplicado:</span>
-                    <span>-{formatPEN(previewSale.discountTotal)}</span>
-                  </div>
-                )}
-                {(previewSale.cardSurcharge ?? 0) > 0 && (
-                  <div className="flex justify-between text-amber-800">
-                    <span>Recargo 5% tarjeta:</span>
-                    <span>+{formatPEN(previewSale.cardSurcharge ?? 0)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
-                  <span>TOTAL:</span>
-                  <span>{formatPEN(previewSale.total)}</span>
-                </div>
-                {(previewSale.cardSurcharge ?? 0) > 0 && (
-                  <p className="text-[10px] text-slate-600 font-sans pt-0.5">
-                    * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
-                  </p>
-                )}
-              </div>
-
-              <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-[11px]">
-                {previewSale.payments.map((p, idx) => (
-                  <div key={idx} className="flex justify-between">
-                    <span>
-                      {PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}
-                      {p.referenceCode ? ` (${p.referenceCode})` : ''}
-                    </span>
-                    <span>{formatPEN(p.amount)}</span>
-                  </div>
-                ))}
-                {previewSale.changeAmount > 0 && (
-                  <div className="flex justify-between font-semibold">
-                    <span>Vuelto entregado:</span>
-                    <span>{formatPEN(previewSale.changeAmount)}</span>
-                  </div>
-                )}
-              </div>
-
-              {previewSale.documentType !== 'ticket' &&
-                (() => {
-                  const matchedSunat = sunatDocuments.find(
-                    (sd) => sd.saleId === previewSale.id && sd.documentType !== 'nota_credito'
-                  );
-                  const qrVal =
-                    matchedSunat?.qrCodeString ||
+              const matchedSunat =
+                previewSale.documentType !== 'ticket'
+                  ? sunatDocuments.find(
+                      (sd) => sd.saleId === previewSale.id && sd.documentType !== 'nota_credito'
+                    )
+                  : undefined;
+              const qrVal =
+                previewSale.documentType !== 'ticket'
+                  ? matchedSunat?.qrCodeString ||
                     buildFallbackSunatQrString({
                       ruc: saleRuc,
                       documentType: previewSale.documentType,
@@ -3013,21 +2922,57 @@ export function CashControlSalesView({
                       customerDocType: previewSale.customerDocType,
                       customerDocNumber: previewSale.customerDocNumber,
                       hash: matchedSunat?.pseHash,
-                    });
-                  return (
-                    <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
-                      <SunatQrCode value={qrVal} size={104} />
-                      {matchedSunat?.pseHash && (
-                        <p className="text-[9px] text-slate-500 break-all">Hash: {matchedSunat.pseHash}</p>
-                      )}
-                      <p className="text-[10px] text-slate-600 font-sans">
-                        Representación impresa de la {previewSale.documentType === 'factura' ? 'Factura' : 'Boleta de Venta'} Electrónica
-                      </p>
-                    </div>
-                  );
-                })()}
-                  </div>
-                </>
+                    })
+                  : undefined;
+              const docTitle =
+                previewSale.documentType === 'factura'
+                  ? 'Factura Electrónica'
+                  : previewSale.documentType === 'boleta'
+                    ? 'Boleta de Venta Electrónica'
+                    : 'Ticket de Venta';
+
+              return (
+                <PrintableReceiptDocument
+                  enablePrintPageRule
+                  template={resolvedSaleCompany.ticketTemplate}
+                  paperSize={resolvedSaleCompany.ticketPaperSize}
+                  companyName={saleHeaderName}
+                  legalBusinessName={previewSale.emitterBusinessName || resolvedSaleCompany.businessName}
+                  ruc={saleRuc}
+                  fiscalAddress={resolvedSaleCompany.fiscalAddress}
+                  phone={resolvedSaleCompany.phone}
+                  email={resolvedSaleCompany.email}
+                  branchCode={previewSale.branchCode}
+                  registerCode={previewSale.registerCode}
+                  documentTitle={docTitle}
+                  fullNumber={previewSale.fullNumber}
+                  dateTimeLabel={formatLimaDateTime(previewSale.createdAt)}
+                  customerName={previewSale.customerName}
+                  customerDocNumber={previewSale.customerDocNumber}
+                  cashierName={previewSale.cashierName}
+                  notes={previewSale.notes}
+                  isVoided={previewSale.status === 'voided'}
+                  items={previewSale.items.map((item) => ({
+                    name: item.productName,
+                    quantity: item.quantity,
+                    unitPrice: item.unitPrice,
+                    discountAmount: item.discountAmount,
+                    lineTotal: item.lineTotal,
+                  }))}
+                  discountTotal={previewSale.discountTotal}
+                  cardSurcharge={previewSale.cardSurcharge}
+                  taxTotal={previewSale.taxTotal}
+                  total={previewSale.total}
+                  payments={previewSale.payments.map((p) => ({
+                    label: `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` (${p.referenceCode})` : ''}`,
+                    amount: p.amount,
+                  }))}
+                  changeAmount={previewSale.changeAmount}
+                  qrValue={qrVal}
+                  hash={matchedSunat?.pseHash}
+                  pseMessage={matchedSunat?.pseMessage}
+                  footer={resolvedSaleCompany.ticketFooter}
+                />
               );
             })()}
 
@@ -3069,8 +3014,11 @@ export function CashControlSalesView({
                         : 'Ticket de Venta';
                   void downloadReceiptPdf({
                     companyName: saleHeaderName,
+                    legalBusinessName: previewSale.emitterBusinessName || resolvedSaleCompany.businessName,
                     ruc: saleRuc,
                     fiscalAddress: resolvedSaleCompany.fiscalAddress,
+                    phone: resolvedSaleCompany.phone,
+                    email: resolvedSaleCompany.email,
                     branchCode: previewSale.branchCode,
                     registerCode: previewSale.registerCode,
                     documentTitle: docTitle,
@@ -3081,6 +3029,8 @@ export function CashControlSalesView({
                     cashierName: previewSale.cashierName,
                     notes: previewSale.notes,
                     isVoided: previewSale.status === 'voided',
+                    paperSize: resolvedSaleCompany.ticketPaperSize,
+                    template: resolvedSaleCompany.ticketTemplate,
                     items: previewSale.items.map((item) => ({
                       name: item.productName,
                       quantity: item.quantity,
@@ -3099,6 +3049,7 @@ export function CashControlSalesView({
                     qrValue: qrVal,
                     hash: matchedSunat?.pseHash,
                     pseMessage: matchedSunat?.pseMessage,
+                    footer: resolvedSaleCompany.ticketFooter,
                     filename: `${saleRuc}-${previewSale.fullNumber}`,
                   });
                 }}
@@ -3123,7 +3074,7 @@ export function CashControlSalesView({
       {/* MODAL: REPRESENTACIÓN IMPRESA / PDF CON QR SUNAT */}
       {previewSunatDoc && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4 max-h-[92vh] overflow-y-auto print:border-0 print:shadow-none print:max-h-none print:p-0">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[92vh] overflow-y-auto print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="flex items-center justify-between print:hidden">
               <h3 className="text-sm font-semibold text-slate-900">
                 Representación Impresa SUNAT · {previewSunatDoc.fullNumber}
@@ -3141,7 +3092,9 @@ export function CashControlSalesView({
               const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
               const resolvedDoc = resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company;
               const docRuc = previewSunatDoc.emitterRuc || resolvedDoc.ruc;
-              const docBusinessName = previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
+              const docDisplayName =
+                resolvedDoc.tradeName || previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
+              const docLegalName = previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
               const qrVal =
                 previewSunatDoc.qrCodeString ||
                 buildFallbackSunatQrString({
@@ -3163,115 +3116,78 @@ export function CashControlSalesView({
                     ? 'NOTA DE CRÉDITO ELECTRÓNICA'
                     : 'BOLETA DE VENTA ELECTRÓNICA';
 
-              let fallbackItems: { name: string; qty: number; total: number }[] = [];
-              if (!linkedSale) {
+              let itemsToRender: Array<{
+                name: string;
+                quantity: number;
+                unitPrice?: number;
+                discountAmount?: number;
+                lineTotal: number;
+              }> = [];
+              if (linkedSale) {
+                itemsToRender = linkedSale.items.map((item) => ({
+                  name: item.productName,
+                  quantity: item.quantity,
+                  unitPrice: item.unitPrice,
+                  discountAmount: item.discountAmount,
+                  lineTotal: item.lineTotal,
+                }));
+              } else {
                 try {
                   const parsed = JSON.parse(previewSunatDoc.psePayloadJson) as {
                     items?: Array<{ descripcion?: string; cantidad?: number; total?: number }>;
                   };
                   if (Array.isArray(parsed.items)) {
-                    fallbackItems = parsed.items.map((it) => ({
+                    itemsToRender = parsed.items.map((it) => ({
                       name: String(it.descripcion || 'PRODUCTO'),
-                      qty: Number(it.cantidad || 1),
-                      total: Number(it.total || 0),
+                      quantity: Number(it.cantidad || 1),
+                      lineTotal: Number(it.total || 0),
                     }));
                   }
                 } catch {
-                  fallbackItems = [];
+                  itemsToRender = [];
                 }
               }
 
               return (
-                <div className="border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-900 space-y-3">
-                  <div className="text-center border-b border-dashed border-slate-300 pb-2.5 space-y-0.5">
-                    <p className="font-bold text-sm uppercase">{docBusinessName}</p>
-                    <p className="text-[11px] font-semibold text-slate-700">RUC: {docRuc}</p>
-                    {resolvedDoc.fiscalAddress && (
-                      <p className="text-[10px] text-slate-500">{resolvedDoc.fiscalAddress}</p>
-                    )}
-                    <div className="pt-2">
-                      <p className="font-bold text-xs uppercase">{docTitle}</p>
-                      <p className="font-bold text-sm">{previewSunatDoc.fullNumber}</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-0.5 text-[11px]">
-                    <p>Fecha: {formatLimaDateTime(previewSunatDoc.createdAt)}</p>
-                    <p>Sede: {previewSunatDoc.branchCode}</p>
-                    <p>Cliente: {previewSunatDoc.customerName}</p>
-                    <p>Doc.: {previewSunatDoc.customerDocNumber}</p>
-                    {linkedSale?.notes && <p className="font-semibold">Ref.: {linkedSale.notes}</p>}
-                    {previewSunatDoc.relatedFullNumber && (
-                      <p>Ref.: {previewSunatDoc.relatedFullNumber}</p>
-                    )}
-                    {previewSunatDoc.creditNoteReason && (
-                      <p>Motivo: {previewSunatDoc.creditNoteReason}</p>
-                    )}
-                  </div>
-
-                  <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5 text-[11px]">
-                    {linkedSale
-                      ? linkedSale.items.map((item, idx) => (
-                          <div key={`${item.productId}_${idx}`} className="flex justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold">{item.productName}</p>
-                              <p className="text-slate-500">
-                                {item.quantity} x {formatPEN(item.unitPrice)}
-                              </p>
-                            </div>
-                            <span className="shrink-0 font-semibold">{formatPEN(item.lineTotal)}</span>
-                          </div>
-                        ))
-                      : fallbackItems.map((it, idx) => (
-                          <div key={idx} className="flex justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold">{it.name}</p>
-                              <p className="text-slate-500">Cant: {it.qty}</p>
-                            </div>
-                            <span className="shrink-0 font-semibold">{formatPEN(it.total)}</span>
-                          </div>
-                        ))}
-                  </div>
-
-                  <div className="space-y-1 text-[11px]">
-                    <div className="flex justify-between">
-                      <span>Op. Gravada:</span>
-                      <span>{formatPEN(previewSunatDoc.total - previewSunatDoc.taxTotal)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>IGV (18%):</span>
-                      <span>{formatPEN(previewSunatDoc.taxTotal)}</span>
-                    </div>
-                    {(linkedSale?.cardSurcharge ?? 0) > 0 && (
-                      <div className="flex justify-between text-amber-800">
-                        <span>Recargo 5% pago con tarjeta:</span>
-                        <span>+{formatPEN(linkedSale?.cardSurcharge ?? 0)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between text-sm font-bold pt-1 border-t border-slate-200">
-                      <span>IMPORTE TOTAL:</span>
-                      <span>{formatPEN(previewSunatDoc.total)}</span>
-                    </div>
-                    {(linkedSale?.cardSurcharge ?? 0) > 0 && (
-                      <p className="text-[10px] text-slate-600 font-sans pt-0.5">
-                        * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
-                    <SunatQrCode value={qrVal} size={116} />
-                    {previewSunatDoc.pseHash && (
-                      <p className="text-[9px] text-slate-500 break-all">Resumen: {previewSunatDoc.pseHash}</p>
-                    )}
-                    <p className="text-[10px] text-slate-600 font-sans">
-                      Representación impresa de la {docTitle.toLowerCase()}
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-sans">
-                      {previewSunatDoc.pseMessage}
-                    </p>
-                  </div>
-                </div>
+                <PrintableReceiptDocument
+                  enablePrintPageRule
+                  template={resolvedDoc.ticketTemplate}
+                  paperSize={resolvedDoc.ticketPaperSize}
+                  companyName={docDisplayName}
+                  legalBusinessName={docLegalName}
+                  ruc={docRuc}
+                  fiscalAddress={resolvedDoc.fiscalAddress}
+                  phone={resolvedDoc.phone}
+                  email={resolvedDoc.email}
+                  branchCode={previewSunatDoc.branchCode}
+                  registerCode={linkedSale?.registerCode}
+                  documentTitle={docTitle}
+                  fullNumber={previewSunatDoc.fullNumber}
+                  dateTimeLabel={formatLimaDateTime(previewSunatDoc.createdAt)}
+                  customerName={previewSunatDoc.customerName}
+                  customerDocNumber={previewSunatDoc.customerDocNumber}
+                  cashierName={linkedSale?.cashierName}
+                  notes={linkedSale?.notes}
+                  relatedFullNumber={previewSunatDoc.relatedFullNumber}
+                  creditNoteReason={previewSunatDoc.creditNoteReason}
+                  isVoided={previewSunatDoc.pseStatus === 'voided_communicated'}
+                  items={itemsToRender}
+                  discountTotal={linkedSale?.discountTotal}
+                  cardSurcharge={linkedSale?.cardSurcharge}
+                  taxTotal={previewSunatDoc.taxTotal}
+                  total={previewSunatDoc.total}
+                  payments={
+                    linkedSale?.payments.map((p) => ({
+                      label: `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` (${p.referenceCode})` : ''}`,
+                      amount: p.amount,
+                    })) ?? []
+                  }
+                  changeAmount={linkedSale?.changeAmount}
+                  qrValue={qrVal}
+                  hash={previewSunatDoc.pseHash}
+                  pseMessage={previewSunatDoc.pseMessage}
+                  footer={resolvedDoc.ticketFooter}
+                />
               );
             })()}
 
@@ -3321,7 +3237,8 @@ export function CashControlSalesView({
                     previewSunatDoc.branchCode
                   ).company;
                   const docRuc = previewSunatDoc.emitterRuc || resolvedDoc.ruc;
-                  const docBusinessName = previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
+                  const docBusinessName =
+                    resolvedDoc.tradeName || previewSunatDoc.emitterBusinessName || resolvedDoc.businessName;
                   const qrVal =
                     previewSunatDoc.qrCodeString ||
                     buildFallbackSunatQrString({
@@ -3370,25 +3287,34 @@ export function CashControlSalesView({
 
                   void downloadReceiptPdf({
                     companyName: docBusinessName,
+                    legalBusinessName: previewSunatDoc.emitterBusinessName || resolvedDoc.businessName,
                     ruc: docRuc,
                     fiscalAddress: resolvedDoc.fiscalAddress,
+                    phone: resolvedDoc.phone,
+                    email: resolvedDoc.email,
                     branchCode: previewSunatDoc.branchCode,
+                    registerCode: linkedSale?.registerCode,
                     documentTitle: docTitle,
                     fullNumber: previewSunatDoc.fullNumber,
                     dateTimeLabel: formatLimaDateTime(previewSunatDoc.createdAt),
                     customerName: previewSunatDoc.customerName,
                     customerDocNumber: previewSunatDoc.customerDocNumber,
+                    cashierName: linkedSale?.cashierName,
                     notes: linkedSale?.notes,
                     relatedFullNumber: previewSunatDoc.relatedFullNumber,
                     creditNoteReason: previewSunatDoc.creditNoteReason,
                     isVoided: previewSunatDoc.pseStatus === 'voided_communicated',
+                    paperSize: resolvedDoc.ticketPaperSize,
+                    template: resolvedDoc.ticketTemplate,
                     items: pdfItems,
+                    discountTotal: linkedSale?.discountTotal,
                     cardSurcharge: linkedSale?.cardSurcharge,
                     taxTotal: previewSunatDoc.taxTotal,
                     total: previewSunatDoc.total,
                     qrValue: qrVal,
                     hash: previewSunatDoc.pseHash,
                     pseMessage: previewSunatDoc.pseMessage,
+                    footer: resolvedDoc.ticketFooter,
                     filename: `${docRuc}-${previewSunatDoc.fullNumber}`,
                   });
                 }}

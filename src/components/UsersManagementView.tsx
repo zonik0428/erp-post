@@ -819,7 +819,7 @@ export function UsersManagementView({
                   onChange={(e) => setPinActive(e.target.checked)}
                   className="rounded border-slate-300 text-slate-900"
                 />
-                <span>PIN activo para autorizar descuentos en Terminal POS</span>
+                <span>PIN activo para autorizar descuentos en Punto de Venta</span>
               </label>
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button

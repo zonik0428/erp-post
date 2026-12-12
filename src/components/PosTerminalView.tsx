@@ -32,7 +32,7 @@ import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/fire
 import { isDisplayableProductImage } from '../lib/imageUtils.ts';
 import { buildFallbackSunatQrString } from '../lib/sunatDownloads.ts';
 import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
-import { SunatQrCode } from './SunatQrCode.tsx';
+import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
 import {
   cancelHeldOrder,
@@ -143,6 +143,13 @@ interface PersistedPosDraft {
   selectedCustomerId: string;
   saleNotes: string;
   activeHeldOrderId?: string;
+  searchQuery?: string;
+  selectedCategoryId?: string;
+  checkoutModalOpen?: boolean;
+  paymentRows?: CheckoutPaymentRow[];
+  cashTenderedInput?: string;
+  idempotencyKey?: string;
+  verifiedSupervisor?: { uid: string; name: string } | null;
   cart: PersistedPosCartLine[];
   cartPacks: PersistedPosPackLine[];
   updatedAt: number;
@@ -380,8 +387,10 @@ export function PosTerminalView({
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
   const [receiptSunatDoc, setReceiptSunatDoc] = useState<SunatDocumentRecord | null>(null);
 
-  // Persistencia local del estado de trabajo POS para evitar perder ventas ante cierres o recargas
+  // Persistencia local del estado de trabajo en Punto de Venta para evitar perder ventas ante cortes de red, recargas o cierres
   const draftHydratedUidRef = useRef<string | null>(null);
+  const skipNextCashSyncRef = useRef(false);
+  const latestDraftJsonRef = useRef<string>('');
 
   useEffect(() => {
     const uid = profile?.uid;
@@ -411,21 +420,45 @@ export function PosTerminalView({
         if (typeof parsed.activeHeldOrderId === 'string' || parsed.activeHeldOrderId === undefined) {
           setActiveHeldOrderId(parsed.activeHeldOrderId);
         }
-        if (Array.isArray(parsed.cart)) {
-          setCart(
-            parsed.cart.filter(
+        if (typeof parsed.searchQuery === 'string') setSearchQuery(parsed.searchQuery);
+        if (typeof parsed.selectedCategoryId === 'string' && parsed.selectedCategoryId) {
+          setSelectedCategoryId(parsed.selectedCategoryId);
+        }
+        if (
+          parsed.verifiedSupervisor &&
+          typeof parsed.verifiedSupervisor.uid === 'string' &&
+          typeof parsed.verifiedSupervisor.name === 'string'
+        ) {
+          setVerifiedSupervisor(parsed.verifiedSupervisor);
+        }
+        const restoredCart = Array.isArray(parsed.cart)
+          ? parsed.cart.filter(
               (c): c is PersistedPosCartLine =>
                 Boolean(c && c.product && c.product.id && Number(c.quantity) > 0)
             )
-          );
-        }
-        if (Array.isArray(parsed.cartPacks)) {
-          setCartPacks(
-            parsed.cartPacks.filter(
+          : [];
+        const restoredPacks = Array.isArray(parsed.cartPacks)
+          ? parsed.cartPacks.filter(
               (pl): pl is PersistedPosPackLine =>
                 Boolean(pl && pl.pack && pl.pack.id && Number(pl.quantity) > 0)
             )
-          );
+          : [];
+        if (Array.isArray(parsed.cart)) setCart(restoredCart);
+        if (Array.isArray(parsed.cartPacks)) setCartPacks(restoredPacks);
+
+        const hasItemsInDraft = restoredCart.length > 0 || restoredPacks.length > 0;
+        if (Array.isArray(parsed.paymentRows) && parsed.paymentRows.length > 0) {
+          setPaymentRows(parsed.paymentRows);
+        }
+        if (typeof parsed.idempotencyKey === 'string') {
+          setIdempotencyKey(parsed.idempotencyKey);
+        }
+        if (typeof parsed.cashTenderedInput === 'string') {
+          setCashTenderedInput(parsed.cashTenderedInput);
+        }
+        if (parsed.checkoutModalOpen && hasItemsInDraft) {
+          skipNextCashSyncRef.current = true;
+          setCheckoutModalOpen(true);
         }
       }
     } catch {
@@ -446,11 +479,20 @@ export function PosTerminalView({
         selectedCustomerId,
         saleNotes,
         activeHeldOrderId,
+        searchQuery,
+        selectedCategoryId,
+        checkoutModalOpen,
+        paymentRows,
+        cashTenderedInput,
+        idempotencyKey,
+        verifiedSupervisor,
         cart,
         cartPacks,
         updatedAt: Date.now(),
       };
-      window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, JSON.stringify(draft));
+      const serialized = JSON.stringify(draft);
+      latestDraftJsonRef.current = serialized;
+      window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, serialized);
     } catch {
       // Ignorar errores de cuota de almacenamiento local
     }
@@ -462,9 +504,40 @@ export function PosTerminalView({
     selectedCustomerId,
     saleNotes,
     activeHeldOrderId,
+    searchQuery,
+    selectedCategoryId,
+    checkoutModalOpen,
+    paymentRows,
+    cashTenderedInput,
+    idempotencyKey,
+    verifiedSupervisor,
     cart,
     cartPacks,
   ]);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid) return;
+    const flushDraft = () => {
+      if (draftHydratedUidRef.current !== uid || !latestDraftJsonRef.current) return;
+      try {
+        window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, latestDraftJsonRef.current);
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushDraft();
+    };
+    window.addEventListener('pagehide', flushDraft);
+    window.addEventListener('beforeunload', flushDraft);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      window.removeEventListener('beforeunload', flushDraft);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [profile?.uid]);
 
   // Mapas rápidos de tarifas por sede y stock del almacén activo
   const branchConfigByProdId = useMemo(() => {
@@ -1225,6 +1298,10 @@ export function PosTerminalView({
 
   useEffect(() => {
     if (!checkoutModalOpen) return;
+    if (skipNextCashSyncRef.current) {
+      skipNextCashSyncRef.current = false;
+      return;
+    }
     if (cashRowAmount > 0) {
       setCashTenderedInput(String(cashRowAmount));
     } else {
@@ -1324,6 +1401,9 @@ export function PosTerminalView({
       }
 
       setCheckoutModalOpen(false);
+      setPaymentRows([]);
+      setCashTenderedInput('');
+      setIdempotencyKey('');
       setCart([]);
       setCartPacks([]);
       setSaleNotes('');
@@ -1347,7 +1427,7 @@ export function PosTerminalView({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-      {/* Barra superior clara del Terminal POS */}
+      {/* Barra superior clara del Punto de Venta */}
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden sticky top-0 z-30">
         <div className="flex items-center gap-3 min-w-0">
           <button
@@ -1360,7 +1440,7 @@ export function PosTerminalView({
           </button>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-900 truncate">
-              Terminal POS · {activeFiscalCompany.tradeName}
+              Punto de Venta · {activeFiscalCompany.tradeName}
             </p>
             <p className="text-xs text-slate-500 truncate">
               RUC {activeFiscalCompany.ruc} · {profile?.fullName} · {activeWarehouse ? `Almacén ${activeWarehouse.code}` : 'Sin almacén'} · F2 Buscar · F4 Cobrar · F8 Espera
@@ -1374,6 +1454,11 @@ export function PosTerminalView({
             onChange={(e) => {
               setSelectedBranchId(e.target.value);
               setSelectedRegisterId('');
+              setCheckoutModalOpen(false);
+              setPaymentRows([]);
+              setCashTenderedInput('');
+              setIdempotencyKey('');
+              setVerifiedSupervisor(null);
               setCart([]);
               setCartPacks([]);
             }}
@@ -1796,6 +1881,10 @@ export function PosTerminalView({
                 <button
                   type="button"
                   onClick={() => {
+                    setCheckoutModalOpen(false);
+                    setPaymentRows([]);
+                    setCashTenderedInput('');
+                    setIdempotencyKey('');
                     setCart([]);
                     setCartPacks([]);
                     setSaleNotes('');
@@ -2913,8 +3002,8 @@ export function PosTerminalView({
 
       {/* MODAL COMPROBANTE / TICKET IMPRIMIBLE */}
       {receiptSale && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="bg-white text-slate-900 rounded-xl max-w-md w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
+          <div className="bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
@@ -2939,138 +3028,75 @@ export function PosTerminalView({
                 updatedByUid: profile?.uid || '',
               });
               const receiptRuc = receiptSale.emitterRuc || receiptCompany.ruc;
-              const receiptName = receiptCompany.tradeName || receiptSale.emitterBusinessName || receiptCompany.businessName;
+              const receiptName =
+                receiptCompany.tradeName || receiptSale.emitterBusinessName || receiptCompany.businessName;
+              const docTitle =
+                receiptSale.documentType === 'factura'
+                  ? 'Factura Electrónica'
+                  : receiptSale.documentType === 'boleta'
+                    ? 'Boleta de Venta Electrónica'
+                    : 'Ticket de Venta';
+              const qrVal =
+                receiptSale.documentType !== 'ticket'
+                  ? receiptSunatDoc?.qrCodeString ||
+                    buildFallbackSunatQrString({
+                      ruc: receiptRuc,
+                      documentType: receiptSale.documentType,
+                      series: receiptSale.series,
+                      correlative: receiptSale.correlative,
+                      taxTotal: receiptSale.taxTotal,
+                      total: receiptSale.total,
+                      createdAt: receiptSale.createdAt,
+                      customerDocType: receiptSale.customerDocType,
+                      customerDocNumber: receiptSale.customerDocNumber,
+                      hash: receiptSunatDoc?.pseHash,
+                    })
+                  : undefined;
+
               return (
-            <div className="p-6 overflow-y-auto font-mono text-xs space-y-3">
-              <div className="text-center border-b border-dashed border-slate-300 pb-3">
-                <p className="font-bold text-sm uppercase">{receiptName}</p>
-                <p className="text-[11px] text-slate-600">RUC: {receiptRuc}</p>
-                {receiptCompany.fiscalAddress && (
-                  <p className="text-[10px] text-slate-500">{receiptCompany.fiscalAddress}</p>
-                )}
-                <p className="text-[11px] text-slate-600 mt-0.5">
-                  Sede {receiptSale.branchCode} · Caja {receiptSale.registerCode}
-                </p>
-                <p className="font-semibold text-sm mt-1 uppercase">
-                  {receiptSale.documentType} {receiptSale.fullNumber}
-                </p>
-                <p className="text-[11px] text-slate-500">{formatLimaDateTime(receiptSale.createdAt)}</p>
-              </div>
-
-              <div className="border-b border-dashed border-slate-300 pb-2 text-[11px]">
-                <p>Cliente: {receiptSale.customerName}</p>
-                <p>Doc.: {receiptSale.customerDocNumber}</p>
-                <p>Cajero: {receiptSale.cashierName}</p>
-                {receiptSale.notes && <p className="mt-0.5 font-semibold">Ref.: {receiptSale.notes}</p>}
-              </div>
-
-              <div className="border-b border-dashed border-slate-300 pb-2 space-y-1.5">
-                {receiptSale.items.map((item, idx) => (
-                  <div key={`${item.productId}_${idx}`} className="flex justify-between gap-2 text-[11px]">
-                    <div className="min-w-0">
-                      <p className="truncate font-sans font-medium">{item.productName}</p>
-                      <p className="text-slate-500">
-                        {item.quantity} x {formatPEN(item.unitPrice)}
-                        {item.discountAmount > 0 ? ` (-${formatPEN(item.discountAmount)})` : ''}
-                      </p>
-                    </div>
-                    <span className="font-semibold shrink-0">{formatPEN(item.lineTotal)}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-1 text-[11px]">
-                <div className="flex justify-between">
-                  <span>Subtotal</span>
-                  <span>{formatPEN(receiptSale.subtotal)}</span>
-                </div>
-                {receiptSale.discountTotal > 0 && (
-                  <div className="flex justify-between">
-                    <span>Descuentos</span>
-                    <span>-{formatPEN(receiptSale.discountTotal)}</span>
-                  </div>
-                )}
-                {(receiptSale.cardSurcharge ?? 0) > 0 && (
-                  <div className="flex justify-between">
-                    <span>Recargo 5% pago con tarjeta</span>
-                    <span>+{formatPEN(receiptSale.cardSurcharge ?? 0)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span>IGV (18% incl.)</span>
-                  <span>{formatPEN(receiptSale.taxTotal)}</span>
-                </div>
-                <div className="flex justify-between font-bold text-sm pt-1 border-t border-slate-200">
-                  <span>TOTAL</span>
-                  <span>{formatPEN(receiptSale.total)}</span>
-                </div>
-                {(receiptSale.cardSurcharge ?? 0) > 0 && (
-                  <p className="text-[10px] text-slate-600 font-sans pt-0.5">
-                    * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
-                  </p>
-                )}
-              </div>
-
-              <div className="border-t border-dashed border-slate-300 pt-2 text-[11px] space-y-0.5">
-                {receiptSale.payments.map((p, i) => (
-                  <div key={i} className="flex justify-between">
-                    <span>
-                      Pago ({PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}
-                      {p.referenceCode ? ` · ${p.referenceCode}` : ''})
-                    </span>
-                    <span>{formatPEN(p.amount)}</span>
-                  </div>
-                ))}
-                {receiptSale.changeAmount > 0 && (
-                  <div className="flex justify-between font-semibold">
-                    <span>Vuelto entregado</span>
-                    <span>{formatPEN(receiptSale.changeAmount)}</span>
-                  </div>
-                )}
-              </div>
-
-              {receiptSale.documentType !== 'ticket' && (
-                <div className="border-t border-dashed border-slate-300 pt-2.5 text-center space-y-1.5">
-                  <SunatQrCode
-                    value={
-                      receiptSunatDoc?.qrCodeString ||
-                      buildFallbackSunatQrString({
-                        ruc: receiptRuc,
-                        documentType: receiptSale.documentType,
-                        series: receiptSale.series,
-                        correlative: receiptSale.correlative,
-                        taxTotal: receiptSale.taxTotal,
-                        total: receiptSale.total,
-                        createdAt: receiptSale.createdAt,
-                        customerDocType: receiptSale.customerDocType,
-                        customerDocNumber: receiptSale.customerDocNumber,
-                        hash: receiptSunatDoc?.pseHash,
-                      })
-                    }
-                    size={108}
+                <div className="p-4 sm:p-6 overflow-y-auto print:overflow-visible print:p-0">
+                  <PrintableReceiptDocument
+                    enablePrintPageRule
+                    template={receiptCompany.ticketTemplate}
+                    paperSize={receiptCompany.ticketPaperSize}
+                    companyName={receiptName}
+                    legalBusinessName={receiptSale.emitterBusinessName || receiptCompany.businessName}
+                    ruc={receiptRuc}
+                    fiscalAddress={receiptCompany.fiscalAddress}
+                    phone={receiptCompany.phone}
+                    email={receiptCompany.email}
+                    branchCode={receiptSale.branchCode}
+                    registerCode={receiptSale.registerCode}
+                    documentTitle={docTitle}
+                    fullNumber={receiptSale.fullNumber}
+                    dateTimeLabel={formatLimaDateTime(receiptSale.createdAt)}
+                    customerName={receiptSale.customerName}
+                    customerDocNumber={receiptSale.customerDocNumber}
+                    cashierName={receiptSale.cashierName}
+                    notes={receiptSale.notes}
+                    isVoided={receiptSale.status === 'voided'}
+                    items={receiptSale.items.map((item) => ({
+                      name: item.productName,
+                      quantity: item.quantity,
+                      unitPrice: item.unitPrice,
+                      discountAmount: item.discountAmount,
+                      lineTotal: item.lineTotal,
+                    }))}
+                    discountTotal={receiptSale.discountTotal}
+                    cardSurcharge={receiptSale.cardSurcharge}
+                    taxTotal={receiptSale.taxTotal}
+                    total={receiptSale.total}
+                    payments={receiptSale.payments.map((p) => ({
+                      label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
+                      amount: p.amount,
+                    }))}
+                    changeAmount={receiptSale.changeAmount}
+                    qrValue={qrVal}
+                    hash={receiptSunatDoc?.pseHash}
+                    pseMessage={receiptSunatDoc?.pseMessage}
+                    footer={receiptCompany.ticketFooter}
                   />
-                  {receiptSunatDoc?.pseHash && (
-                    <p className="text-[9px] text-slate-500 break-all">
-                      Resumen: {receiptSunatDoc.pseHash}
-                    </p>
-                  )}
-                  <p className="text-[10px] text-slate-600 font-sans">
-                    Representación impresa de la {receiptSale.documentType === 'factura' ? 'Factura' : 'Boleta de Venta'} Electrónica
-                  </p>
-                  {receiptSunatDoc?.pseMessage && (
-                    <p className="text-[10px] text-slate-500 font-sans">
-                      {receiptSunatDoc.pseMessage}
-                    </p>
-                  )}
                 </div>
-              )}
-
-              {receiptCompany.ticketFooter && (
-                <p className="text-center text-[10px] text-slate-500 border-t border-dashed border-slate-300 pt-2">
-                  {receiptCompany.ticketFooter}
-                </p>
-              )}
-            </div>
               );
             })()}
 
@@ -3110,8 +3136,11 @@ export function PosTerminalView({
                         : 'Ticket de Venta';
                   void downloadReceiptPdf({
                     companyName: receiptName,
+                    legalBusinessName: receiptSale.emitterBusinessName || receiptCompany.businessName,
                     ruc: receiptRuc,
                     fiscalAddress: receiptCompany.fiscalAddress,
+                    phone: receiptCompany.phone,
+                    email: receiptCompany.email,
                     branchCode: receiptSale.branchCode,
                     registerCode: receiptSale.registerCode,
                     documentTitle: docTitle,
@@ -3122,6 +3151,8 @@ export function PosTerminalView({
                     cashierName: receiptSale.cashierName,
                     notes: receiptSale.notes,
                     isVoided: receiptSale.status === 'voided',
+                    paperSize: receiptCompany.ticketPaperSize,
+                    template: receiptCompany.ticketTemplate,
                     items: receiptSale.items.map((item) => ({
                       name: item.productName,
                       quantity: item.quantity,

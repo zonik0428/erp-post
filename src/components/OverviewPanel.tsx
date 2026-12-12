@@ -107,7 +107,7 @@ export function OverviewPanel({
               className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${accent.primaryBtn}`}
             >
               <Monitor className="w-4 h-4" />
-              Abrir Terminal POS
+              Abrir Punto de Venta
             </button>
           )}
           {(profile?.isSuperAdmin || can('pos_ventas', 'ver')) && (

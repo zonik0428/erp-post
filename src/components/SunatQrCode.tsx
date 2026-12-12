@@ -17,11 +17,11 @@ export function SunatQrCode({ value, size = 112, className = '' }: SunatQrCodePr
       return;
     }
     QRCode.toDataURL(value, {
-      width: size * 2,
+      width: Math.max(240, size * 4),
       margin: 1,
       errorCorrectionLevel: 'M',
       color: {
-        dark: '#0f172a',
+        dark: '#000000',
         light: '#ffffff',
       },
     })
@@ -47,7 +47,7 @@ export function SunatQrCode({ value, size = 112, className = '' }: SunatQrCodePr
       width={size}
       height={size}
       alt="Código QR comprobante SUNAT"
-      className={`inline-block bg-white border border-slate-200 rounded p-1 ${className}`}
+      className={`thermal-qr-img inline-block bg-white border border-slate-200 print:border-black print:rounded-none rounded p-1 print:p-0.5 ${className}`}
     />
   );
 }

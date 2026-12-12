@@ -318,6 +318,11 @@ export async function saveBranch(params: {
   department?: string;
   province?: string;
   district?: string;
+  email?: string;
+  ticketFooter?: string;
+  logoUrl?: string;
+  ticketTemplate?: Branch['ticketTemplate'];
+  ticketPaperSize?: Branch['ticketPaperSize'];
   isMain: boolean;
   isActive: boolean;
 }): Promise<void> {
@@ -330,7 +335,17 @@ export async function saveBranch(params: {
   }
   const cleanUbigeo = (params.ubigeo ?? '').replace(/\D/g, '').slice(0, 6);
 
-  const fiscalFields = {
+  const resolvedEmail = params.email !== undefined ? params.email : (params.existing?.email ?? '');
+  const resolvedFooter =
+    params.ticketFooter !== undefined ? params.ticketFooter : (params.existing?.ticketFooter ?? '');
+  const resolvedLogoUrl =
+    params.logoUrl !== undefined ? params.logoUrl : (params.existing?.logoUrl ?? '');
+  const resolvedTemplate =
+    params.ticketTemplate ?? params.existing?.ticketTemplate;
+  const resolvedPaperSize =
+    params.ticketPaperSize ?? params.existing?.ticketPaperSize;
+
+  const fiscalFields: Record<string, unknown> = {
     ruc: cleanRuc,
     businessName: truncate(params.businessName ?? '', 160),
     tradeName: truncate(params.tradeName ?? '', 160),
@@ -339,6 +354,11 @@ export async function saveBranch(params: {
     department: truncate((params.department ?? 'LIMA').toUpperCase(), 60),
     province: truncate((params.province ?? 'HUAURA').toUpperCase(), 60),
     district: truncate((params.district ?? 'HUACHO').toUpperCase(), 60),
+    email: truncate(resolvedEmail, 160),
+    ticketFooter: truncate(resolvedFooter, 300),
+    logoUrl: truncate(resolvedLogoUrl, 400),
+    ...(resolvedTemplate ? { ticketTemplate: resolvedTemplate } : {}),
+    ...(resolvedPaperSize ? { ticketPaperSize: resolvedPaperSize } : {}),
   };
 
   try {

@@ -3,10 +3,15 @@ import QRCode from 'qrcode';
 import { formatLimaDateTime, formatPEN } from './firestoreErrors.ts';
 import type { CashReportFormat, CashSessionReportData } from './cashSessionReports.ts';
 
+import type { TicketPaperSize, TicketTemplateId } from '../types/erp.ts';
+
 export interface ReceiptPdfParams {
   companyName: string;
+  legalBusinessName?: string;
   ruc: string;
   fiscalAddress?: string;
+  phone?: string;
+  email?: string;
   branchCode: string;
   registerCode?: string;
   documentTitle: string;
@@ -19,6 +24,8 @@ export interface ReceiptPdfParams {
   relatedFullNumber?: string;
   creditNoteReason?: string;
   isVoided?: boolean;
+  paperSize?: TicketPaperSize;
+  template?: TicketTemplateId;
   items: Array<{
     name: string;
     quantity: number;
@@ -47,126 +54,186 @@ function safePdfFilename(raw: string): string {
 }
 
 export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void> {
-  const widthMm = 80;
-  const margin = 5;
+  const paperSize: TicketPaperSize = params.paperSize || '80mm';
+  const template: TicketTemplateId = params.template || 'classic';
+  const widthMm = paperSize === '58mm' ? 58 : paperSize === 'a4' ? 210 : 80;
+  const margin = paperSize === 'a4' ? 14 : paperSize === '58mm' ? 2.5 : 3.5;
   const contentWidth = widthMm - margin * 2;
-  const measureDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, 260] });
+  const is58 = paperSize === '58mm';
+  const isA4 = paperSize === 'a4';
+  const isCompact = template === 'compact';
+  const isModern = template === 'modern';
+  const isDetailed = template === 'detailed';
+  const fontScale = is58 ? 0.86 : isA4 ? 1.15 : 1;
+
+  const measureDoc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: isA4 ? 'a4' : [widthMm, 260],
+  });
 
   const qrDataUrl = params.qrValue
     ? await QRCode.toDataURL(params.qrValue, {
-        width: 240,
+        width: 360,
         margin: 1,
         errorCorrectionLevel: 'M',
-        color: { dark: '#0f172a', light: '#ffffff' },
+        color: { dark: '#000000', light: '#ffffff' },
       })
     : '';
 
   const renderIntoDoc = (doc: jsPDF, draw: boolean): number => {
-    let y = 7;
+    let y = isA4 ? 14 : 6;
+    const rightColWidth = isA4 ? 42 : is58 ? 16 : 22;
 
     const addCentered = (text: string, fontSize: number, bold = false, gap = 3.8) => {
       if (!text.trim()) return;
       doc.setFont('helvetica', bold ? 'bold' : 'normal');
-      doc.setFontSize(fontSize);
+      doc.setFontSize(fontSize * fontScale);
       const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
       for (const line of lines) {
         if (draw) doc.text(line, widthMm / 2, y, { align: 'center' });
-        y += gap;
+        y += gap * fontScale;
       }
     };
 
     const addLeft = (text: string, fontSize = 8, bold = false, gap = 3.5) => {
       if (!text.trim()) return;
       doc.setFont('helvetica', bold ? 'bold' : 'normal');
-      doc.setFontSize(fontSize);
+      doc.setFontSize(fontSize * fontScale);
       const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
       for (const line of lines) {
         if (draw) doc.text(line, margin, y);
-        y += gap;
+        y += gap * fontScale;
       }
     };
 
     const addRow = (left: string, right: string, fontSize = 8, bold = false, gap = 3.8) => {
       doc.setFont('helvetica', bold ? 'bold' : 'normal');
-      doc.setFontSize(fontSize);
-      const maxLeftWidth = contentWidth - 22;
+      doc.setFontSize(fontSize * fontScale);
+      const maxLeftWidth = contentWidth - rightColWidth;
       const lines = doc.splitTextToSize(left, maxLeftWidth) as string[];
       if (draw) {
         doc.text(lines[0] || '', margin, y);
         doc.text(right, widthMm - margin, y, { align: 'right' });
       }
-      y += gap;
+      y += gap * fontScale;
       for (let i = 1; i < lines.length; i += 1) {
         if (draw) doc.text(lines[i], margin, y);
-        y += gap - 0.4;
+        y += (gap - 0.4) * fontScale;
       }
     };
 
-    const addDivider = () => {
+    const addDivider = (solid = false) => {
       y += 1;
       if (draw) {
-        doc.setDrawColor(148, 163, 184);
-        doc.setLineDashPattern([1, 1], 0);
+        doc.setDrawColor(0, 0, 0);
+        if (!solid && !isModern && !isDetailed) {
+          doc.setLineDashPattern([1, 1], 0);
+        }
         doc.line(margin, y, widthMm - margin, y);
         doc.setLineDashPattern([], 0);
       }
-      y += 3.2;
+      y += 3.0;
     };
 
-    if (draw) doc.setTextColor(15, 23, 42);
+    if (draw) doc.setTextColor(0, 0, 0);
+
     addCentered(params.companyName.toUpperCase(), 9.5, true, 4.0);
+    if (
+      params.legalBusinessName &&
+      params.legalBusinessName.trim().toUpperCase() !== params.companyName.trim().toUpperCase() &&
+      !isCompact
+    ) {
+      addCentered(params.legalBusinessName.toUpperCase(), 7.5, true, 3.2);
+    }
     addCentered(`RUC: ${params.ruc}`, 8.5, true, 3.6);
     if (params.fiscalAddress) {
-      addCentered(params.fiscalAddress, 7.2, false, 3.2);
+      addCentered(params.fiscalAddress, 7.2, false, 3.1);
+    }
+    if (!isCompact && (params.phone || params.email)) {
+      addCentered(
+        [params.phone ? `Tel: ${params.phone}` : '', params.email || ''].filter(Boolean).join(' · '),
+        7.0,
+        false,
+        3.0
+      );
     }
     addCentered(
       params.registerCode ? `Sede ${params.branchCode} · Caja ${params.registerCode}` : `Sede ${params.branchCode}`,
-      7.5,
+      7.4,
       false,
-      3.5
+      3.4
     );
+
     y += 1;
-    addCentered(params.documentTitle.toUpperCase(), 9, true, 3.8);
-    addCentered(params.fullNumber, 10, true, 4.4);
+    if (isModern) {
+      const boxH = 10.5 * fontScale;
+      if (draw) {
+        doc.setFillColor(0, 0, 0);
+        doc.rect(margin, y - 3, contentWidth, boxH, 'F');
+        doc.setTextColor(255, 255, 255);
+      }
+      addCentered(params.documentTitle.toUpperCase(), 8.5, true, 3.8);
+      addCentered(params.fullNumber, 9.8, true, 4.2);
+      if (draw) doc.setTextColor(0, 0, 0);
+      y += 1.5;
+    } else if (isDetailed) {
+      const boxStart = y - 2.5;
+      addCentered(params.documentTitle.toUpperCase(), 9, true, 3.8);
+      addCentered(params.fullNumber, 10, true, 4.2);
+      if (draw) {
+        doc.setDrawColor(0, 0, 0);
+        doc.rect(margin, boxStart, contentWidth, y - boxStart);
+      }
+      y += 1.5;
+    } else {
+      addCentered(params.documentTitle.toUpperCase(), 9, true, 3.8);
+      addCentered(params.fullNumber, 10, true, 4.4);
+    }
+
     if (params.isVoided) {
       if (draw) doc.setTextColor(185, 28, 28);
       addCentered('*** COMPROBANTE ANULADO ***', 8.5, true, 4.0);
-      if (draw) doc.setTextColor(15, 23, 42);
+      if (draw) doc.setTextColor(0, 0, 0);
     }
 
     addDivider();
 
-    addLeft(`Fecha: ${params.dateTimeLabel}`, 7.8, false, 3.4);
-    addLeft(`Cliente: ${params.customerName}`, 7.8, false, 3.4);
-    addLeft(`Doc.: ${params.customerDocNumber}`, 7.8, false, 3.4);
-    if (params.cashierName) addLeft(`Cajero: ${params.cashierName}`, 7.8, false, 3.4);
-    if (params.notes) addLeft(`Ref.: ${params.notes}`, 7.8, true, 3.4);
-    if (params.relatedFullNumber) addLeft(`Comprobante ref.: ${params.relatedFullNumber}`, 7.8, true, 3.4);
-    if (params.creditNoteReason) addLeft(`Motivo: ${params.creditNoteReason}`, 7.8, false, 3.4);
+    addLeft(`Fecha: ${params.dateTimeLabel}`, 7.8, false, 3.3);
+    addLeft(`Cliente: ${params.customerName}`, 7.8, false, 3.3);
+    addLeft(`Doc.: ${params.customerDocNumber}`, 7.8, false, 3.3);
+    if (params.cashierName) addLeft(`Cajero: ${params.cashierName}`, 7.8, false, 3.3);
+    if (params.notes) addLeft(`Ref.: ${params.notes}`, 7.8, true, 3.3);
+    if (params.relatedFullNumber) addLeft(`Comprobante ref.: ${params.relatedFullNumber}`, 7.8, true, 3.3);
+    if (params.creditNoteReason) addLeft(`Motivo: ${params.creditNoteReason}`, 7.8, false, 3.3);
 
     addDivider();
 
     for (const item of params.items) {
-      const subLabel =
-        typeof item.unitPrice === 'number'
-          ? `${item.quantity} x ${formatPEN(item.unitPrice)}`
-          : `Cant: ${item.quantity}`;
-      addRow(item.name, formatPEN(item.lineTotal), 7.8, true, 3.4);
-      addLeft(`  ${subLabel}`, 7.2, false, 3.2);
+      if (isCompact) {
+        addRow(`${item.quantity}x ${item.name}`, formatPEN(item.lineTotal), 7.6, true, 3.2);
+      } else {
+        const subLabel =
+          typeof item.unitPrice === 'number'
+            ? `${item.quantity} x ${formatPEN(item.unitPrice)}`
+            : `Cant: ${item.quantity}`;
+        addRow(item.name, formatPEN(item.lineTotal), 7.8, true, 3.3);
+        addLeft(`  ${subLabel}`, 7.2, false, 3.0);
+      }
     }
 
     addDivider();
 
-    addRow('Op. Gravada:', formatPEN(params.total - params.taxTotal), 7.8, false, 3.5);
-    addRow('IGV (18%):', formatPEN(params.taxTotal), 7.8, false, 3.5);
+    addRow('Op. Gravada:', formatPEN(params.total - params.taxTotal), 7.8, false, 3.4);
+    addRow('IGV (18%):', formatPEN(params.taxTotal), 7.8, false, 3.4);
     if ((params.discountTotal ?? 0) > 0) {
-      addRow('Descuento:', `-${formatPEN(params.discountTotal ?? 0)}`, 7.8, false, 3.5);
+      addRow('Descuento:', `-${formatPEN(params.discountTotal ?? 0)}`, 7.8, false, 3.4);
     }
     if ((params.cardSurcharge ?? 0) > 0) {
-      addRow('Recargo 5% tarjeta:', `+${formatPEN(params.cardSurcharge ?? 0)}`, 7.8, false, 3.5);
+      addRow('Recargo 5% tarjeta:', `+${formatPEN(params.cardSurcharge ?? 0)}`, 7.8, false, 3.4);
     }
     y += 0.5;
-    addRow('IMPORTE TOTAL:', formatPEN(params.total), 9.5, true, 4.5);
+    addRow('IMPORTE TOTAL:', formatPEN(params.total), 9.4, true, 4.4);
 
     if ((params.cardSurcharge ?? 0) > 0) {
       addLeft('* Incluye recargo del 5% por pago con tarjeta (redondeado).', 6.8, false, 3.0);
@@ -175,16 +242,16 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
     if (params.payments && params.payments.length > 0) {
       addDivider();
       for (const p of params.payments) {
-        addRow(p.label, formatPEN(p.amount), 7.5, false, 3.4);
+        addRow(p.label, formatPEN(p.amount), 7.5, false, 3.3);
       }
       if ((params.changeAmount ?? 0) > 0) {
-        addRow('Vuelto entregado:', formatPEN(params.changeAmount ?? 0), 7.5, true, 3.4);
+        addRow('Vuelto entregado:', formatPEN(params.changeAmount ?? 0), 7.5, true, 3.3);
       }
     }
 
     if (qrDataUrl) {
       addDivider();
-      const qrSize = 26;
+      const qrSize = is58 ? 22 : isA4 ? 32 : 27;
       if (draw) {
         doc.addImage(qrDataUrl, 'PNG', (widthMm - qrSize) / 2, y, qrSize, qrSize);
       }
@@ -206,7 +273,18 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
     return y + 5;
   };
 
-  const finalHeight = Math.max(100, Math.ceil(renderIntoDoc(measureDoc, false)));
+  if (isA4) {
+    const finalDoc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+    renderIntoDoc(finalDoc, true);
+    finalDoc.save(safePdfFilename(params.filename));
+    return;
+  }
+
+  const finalHeight = Math.max(95, Math.ceil(renderIntoDoc(measureDoc, false)));
   const finalDoc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

@@ -167,7 +167,17 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
   const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass } =
     useUiSettings();
 
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
+    try {
+      const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
+      if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+    return 'overview';
+  });
   const [adminSubTab, setAdminSubTab] = useState<AdminHubSubTab | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -193,6 +203,7 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
       const saved = window.localStorage.getItem(`erp_active_tab_v1_${uid}`) as WorkspaceTab | null;
       if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
         setActiveTab(saved);
+        window.localStorage.setItem('erp_last_active_tab_v1', saved);
       }
     } catch {
       // Ignorar errores de almacenamiento local
@@ -206,6 +217,7 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
     if (!uid || hydratedTabUidRef.current !== uid) return;
     try {
       window.localStorage.setItem(`erp_active_tab_v1_${uid}`, activeTab);
+      window.localStorage.setItem('erp_last_active_tab_v1', activeTab);
     } catch {
       // Ignorar errores de almacenamiento local
     }
@@ -335,8 +347,8 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
     },
     {
       id: 'pos',
-      label: 'Terminal POS',
-      subtitle: 'Punto de venta y cobro',
+      label: 'Punto de Venta',
+      subtitle: 'Cobro rápido y comprobantes',
       icon: <Monitor className="w-4 h-4 shrink-0" />,
       visible: isAdmin || can('pos_ventas', 'crear'),
     },

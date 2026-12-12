@@ -10,15 +10,24 @@ import {
 import { doc, onSnapshot } from 'firebase/firestore';
 import { resolveLoginIdentifier } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
-import { extractReadableError, handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
+import {
+  extractReadableError,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../lib/firestoreErrors.ts';
 import {
   bootstrapOrLoadSession,
+  clearCachedAuthData,
   completeOwnPasswordChange,
   endSessionCleanly,
   evaluatePermission,
+  getCachedUserRole,
   provisionInitialAdmin,
   resendOwnerVerificationEmail,
   sendResetPasswordToEmail,
+  setCachedUserProfile,
+  setCachedUserRole,
 } from '../services/erpStage1Service.ts';
 import type { ErpActionId, ErpModuleId, ErpRole, UserProfile, UserSession } from '../types/erp.ts';
 
@@ -86,6 +95,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const hydrateUser = useCallback(async (fbUser: FirebaseUser) => {
     setScreenState('loading');
     setAuthError(null);
+    const cachedRole = getCachedUserRole(fbUser.uid);
+    if (cachedRole) {
+      setRole(cachedRole);
+    }
     try {
       const result = await bootstrapOrLoadSession(fbUser);
       if (result.deniedReason) {
@@ -132,6 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!snap.exists()) return;
         const nextProfile = snap.data() as UserProfile;
         setProfile(nextProfile);
+        setCachedUserProfile(firebaseUser.uid, nextProfile);
         if (nextProfile.status === 'blocked') {
           setAuthError('Tu acceso ha sido bloqueado por un Administrador General.');
           setScreenState('blocked');
@@ -145,6 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.GET, path);
       }
     );
@@ -153,25 +168,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Suscripción en tiempo real al rol asignado
   useEffect(() => {
-    if (screenState !== 'ready' || !profile?.roleId) return;
+    if (screenState !== 'ready' || !profile?.roleId || !firebaseUser?.uid) return;
     const path = `roles/${profile.roleId}`;
     const unsub = onSnapshot(
       doc(db, 'roles', profile.roleId),
       (snap) => {
         if (snap.exists()) {
-          setRole({ id: snap.id, ...(snap.data() as Omit<ErpRole, 'id'>) });
+          const nextRole = { id: snap.id, ...(snap.data() as Omit<ErpRole, 'id'>) };
+          setRole(nextRole);
+          setCachedUserRole(firebaseUser.uid, nextRole);
         }
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.GET, path);
       }
     );
     return unsub;
-  }, [screenState, profile?.roleId]);
+  }, [screenState, profile?.roleId, firebaseUser?.uid]);
 
   // Suscripción en tiempo real a la sesión actual para expulsión remota inmediata
   useEffect(() => {
-    if (screenState !== 'ready' || !sessionId) return;
+    if (screenState !== 'ready' || !sessionId || sessionId.startsWith('offline_')) return;
     const path = `sessions/${sessionId}`;
     const unsub = onSnapshot(
       doc(db, 'sessions', sessionId),
@@ -186,6 +204,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       },
       (error) => {
+        if (isFirestoreOfflineError(error)) return;
         handleFirestoreError(error, OperationType.GET, path);
       }
     );
@@ -359,6 +378,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const activeProfile = profileRef.current;
     if (activeSessionId && activeProfile) {
       await endSessionCleanly(activeSessionId, activeProfile.uid, activeProfile.fullName);
+    }
+    if (activeProfile?.uid) {
+      clearCachedAuthData(activeProfile.uid);
     }
     setSessionId(null);
     setProfile(null);

@@ -16,6 +16,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   onSnapshot,
@@ -39,7 +40,7 @@ import {
   verifySupervisorPinHash,
 } from '../lib/authUtils.ts';
 import { auth, db, getSecondaryProvisioningApp } from '../lib/firebase.ts';
-import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
+import { handleFirestoreError, isFirestoreOfflineError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   INITIAL_ADMIN_USERNAME,
@@ -59,6 +60,57 @@ import {
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+}
+
+const CACHED_PROFILE_PREFIX = 'erp_cached_profile_v1_';
+const CACHED_ROLE_PREFIX = 'erp_cached_role_v1_';
+
+export function getCachedUserProfile(uid: string): UserProfile | null {
+  if (!uid || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_PROFILE_PREFIX}${uid}`);
+    return raw ? (JSON.parse(raw) as UserProfile) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedUserProfile(uid: string, profile: UserProfile): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${CACHED_PROFILE_PREFIX}${uid}`, JSON.stringify(profile));
+  } catch {
+    // Ignorar error de cuota de almacenamiento local
+  }
+}
+
+export function getCachedUserRole(uid: string): ErpRole | null {
+  if (!uid || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_ROLE_PREFIX}${uid}`);
+    return raw ? (JSON.parse(raw) as ErpRole) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedUserRole(uid: string, role: ErpRole): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${CACHED_ROLE_PREFIX}${uid}`, JSON.stringify(role));
+  } catch {
+    // Ignorar error de cuota de almacenamiento local
+  }
+}
+
+export function clearCachedAuthData(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`${CACHED_PROFILE_PREFIX}${uid}`);
+    window.localStorage.removeItem(`${CACHED_ROLE_PREFIX}${uid}`);
+  } catch {
+    // Ignorar error de almacenamiento local
+  }
 }
 
 function generateLogId(prefix = 'log'): string {
@@ -232,14 +284,31 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
   const email = (firebaseUser.email ?? '').trim().toLowerCase();
   const userPath = `users/${uid}`;
 
-  let userSnap;
+  let profile: UserProfile | null = null;
   try {
-    userSnap = await getDoc(doc(db, 'users', uid));
+    const userSnap = await getDoc(doc(db, 'users', uid));
+    profile = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, userPath);
+    if (isFirestoreOfflineError(error)) {
+      try {
+        const cachedSnap = await getDocFromCache(doc(db, 'users', uid));
+        if (cachedSnap.exists()) {
+          profile = cachedSnap.data() as UserProfile;
+        }
+      } catch {
+        // Usar respaldo de localStorage si la caché aún no tiene el documento
+      }
+      if (!profile) {
+        profile = getCachedUserProfile(uid);
+      }
+    } else {
+      handleFirestoreError(error, OperationType.GET, userPath);
+    }
   }
 
-  let profile: UserProfile | null = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
+  if (!profile && typeof navigator !== 'undefined' && !navigator.onLine) {
+    profile = getCachedUserProfile(uid);
+  }
 
   if (!profile) {
     const isOwnerEmail = email === OWNER_ADMIN_EMAIL.toLowerCase();
@@ -366,12 +435,22 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     return { profile, sessionId: null, deniedReason: 'must_change_password' };
   }
 
+  setCachedUserProfile(uid, profile);
+
+  const offlineBoot = typeof navigator !== 'undefined' && !navigator.onLine;
+  if (offlineBoot) {
+    return { profile, sessionId: `offline_${uid}` };
+  }
+
   try {
     await updateDoc(doc(db, 'users', uid), {
       lastLoginAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      return { profile, sessionId: `offline_${uid}` };
+    }
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 
@@ -402,6 +481,9 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
       summary: `Inicio de sesión de ${profile.fullName} (@${profile.username}, ${profile.roleName}).`,
     });
   } catch (error) {
+    if (isFirestoreOfflineError(error)) {
+      return { profile, sessionId: `offline_${uid}` };
+    }
     handleFirestoreError(error, OperationType.CREATE, `sessions/${sessionId}`);
   }
 
@@ -409,6 +491,7 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
 }
 
 export async function endSessionCleanly(sessionId: string, uid: string, actorName: string): Promise<void> {
+  if (!sessionId || sessionId.startsWith('offline_')) return;
   try {
     await updateDoc(doc(db, 'sessions', sessionId), {
       status: 'ended',

@@ -116,6 +116,11 @@ export interface Branch {
   department?: string;
   province?: string;
   district?: string;
+  email?: string;
+  ticketFooter?: string;
+  logoUrl?: string;
+  ticketTemplate?: TicketTemplateId;
+  ticketPaperSize?: TicketPaperSize;
   isMain: boolean;
   isActive: boolean;
   createdAt?: Timestamp | null;
@@ -903,6 +908,9 @@ export interface SunatDocumentRecord {
   updatedAt?: Timestamp | null;
 }
 
+export type TicketTemplateId = 'classic' | 'modern' | 'compact' | 'detailed';
+export type TicketPaperSize = '80mm' | '58mm' | 'a4';
+
 export interface CompanySettings {
   ruc: string;
   businessName: string;
@@ -912,6 +920,8 @@ export interface CompanySettings {
   email: string;
   ticketFooter: string;
   logoUrl: string;
+  ticketTemplate?: TicketTemplateId;
+  ticketPaperSize?: TicketPaperSize;
   pseProvider: SunatPseProvider;
   pseMode: 'sandbox' | 'produccion';
   pseEndpointUrl: string;
@@ -962,6 +972,8 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   email: 'ventas@importacionesvalladares.pe',
   ticketFooter: 'Gracias por su compra. Conserve su comprobante para cambios dentro de 7 días.',
   logoUrl: '',
+  ticketTemplate: 'classic',
+  ticketPaperSize: '80mm',
   pseProvider: 'sunat_beta',
   pseMode: 'sandbox',
   pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
@@ -1016,6 +1028,8 @@ export interface ResolvedFiscalCompany extends CompanySettings {
   province: string;
   district: string;
   establishmentCode: string;
+  ticketTemplate: TicketTemplateId;
+  ticketPaperSize: TicketPaperSize;
 }
 
 export function resolveBranchFiscalCompany(
@@ -1042,6 +1056,12 @@ export function resolveBranchFiscalCompany(
     tradeName,
     fiscalAddress,
     phone: (branch?.phone || '').trim() || globalCompany.phone,
+    email: (branch?.email || '').trim() || globalCompany.email,
+    ticketFooter:
+      branch?.ticketFooter !== undefined ? branch.ticketFooter : globalCompany.ticketFooter,
+    logoUrl: branch?.logoUrl !== undefined ? branch.logoUrl : globalCompany.logoUrl,
+    ticketTemplate: branch?.ticketTemplate || globalCompany.ticketTemplate || 'classic',
+    ticketPaperSize: branch?.ticketPaperSize || globalCompany.ticketPaperSize || '80mm',
     ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
     department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
     province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',

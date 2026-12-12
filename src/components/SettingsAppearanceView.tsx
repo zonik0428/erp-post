@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -7,24 +7,28 @@ import {
   LayoutGrid,
   Package,
   Palette,
+  Printer,
   RefreshCw,
   Save,
-  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
 import {
   fetchSunatServerStatus,
+  saveBranchCompanyAndTicket,
   saveCompanySettings,
   saveUiPreferences,
   type SunatServerStatus,
 } from '../services/erpStage5Service.ts';
 import {
   MULTI_RUC_BRANCH_PRESETS,
+  resolveBranchFiscalCompany,
   type Branch,
   type CompanySettings,
   type SunatPseProvider,
+  type TicketPaperSize,
+  type TicketTemplateId,
   type UiAccentColor,
   type UiBorderRadius,
   type UiDensity,
@@ -34,6 +38,11 @@ import {
   type UiPreferences,
   type UiSidebarTheme,
 } from '../types/erp.ts';
+import {
+  PrintableReceiptDocument,
+  TICKET_PAPER_SIZE_OPTIONS,
+  TICKET_TEMPLATE_OPTIONS,
+} from './PrintableReceiptDocument.tsx';
 
 type SettingsTab = 'company' | 'pse' | 'appearance';
 
@@ -61,6 +70,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
 
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+  const selectedBranch = useMemo(
+    () =>
+      branches.find((b) => b.id === selectedBranchId) ??
+      branches.find((b) => b.isMain) ??
+      branches[0] ??
+      null,
+    [branches, selectedBranchId]
+  );
+
   const [companyForm, setCompanyForm] = useState<Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>>({
     ruc: companySettings.ruc,
     businessName: companySettings.businessName,
@@ -70,9 +89,35 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     email: companySettings.email,
     ticketFooter: companySettings.ticketFooter,
     logoUrl: companySettings.logoUrl,
+    ticketTemplate: companySettings.ticketTemplate || 'classic',
+    ticketPaperSize: companySettings.ticketPaperSize || '80mm',
     pseProvider: companySettings.pseProvider,
     pseMode: companySettings.pseMode,
     pseEndpointUrl: companySettings.pseEndpointUrl,
+  });
+
+  const [branchTicketForm, setBranchTicketForm] = useState<{
+    ruc: string;
+    businessName: string;
+    tradeName: string;
+    fiscalAddress: string;
+    phone: string;
+    email: string;
+    sunatEstablishmentCode: string;
+    ticketFooter: string;
+    ticketTemplate: TicketTemplateId;
+    ticketPaperSize: TicketPaperSize;
+  }>({
+    ruc: companySettings.ruc,
+    businessName: companySettings.businessName,
+    tradeName: companySettings.tradeName,
+    fiscalAddress: companySettings.fiscalAddress,
+    phone: companySettings.phone,
+    email: companySettings.email,
+    sunatEstablishmentCode: '0000',
+    ticketFooter: companySettings.ticketFooter,
+    ticketTemplate: companySettings.ticketTemplate || 'classic',
+    ticketPaperSize: companySettings.ticketPaperSize || '80mm',
   });
 
   const [uiForm, setUiForm] = useState<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>({
@@ -97,11 +142,29 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       email: companySettings.email,
       ticketFooter: companySettings.ticketFooter,
       logoUrl: companySettings.logoUrl,
+      ticketTemplate: companySettings.ticketTemplate || 'classic',
+      ticketPaperSize: companySettings.ticketPaperSize || '80mm',
       pseProvider: companySettings.pseProvider,
       pseMode: companySettings.pseMode,
       pseEndpointUrl: companySettings.pseEndpointUrl,
     });
   }, [companySettings]);
+
+  useEffect(() => {
+    const resolved = resolveBranchFiscalCompany(selectedBranch, companySettings);
+    setBranchTicketForm({
+      ruc: resolved.ruc,
+      businessName: resolved.businessName,
+      tradeName: resolved.tradeName,
+      fiscalAddress: resolved.fiscalAddress,
+      phone: resolved.phone,
+      email: resolved.email,
+      sunatEstablishmentCode: resolved.establishmentCode || '0000',
+      ticketFooter: resolved.ticketFooter,
+      ticketTemplate: resolved.ticketTemplate || 'classic',
+      ticketPaperSize: resolved.ticketPaperSize || '80mm',
+    });
+  }, [selectedBranch, companySettings]);
 
   useEffect(() => {
     setUiForm({
@@ -133,6 +196,50 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     }
   }, [tab]);
 
+  const handleSaveBranchCompanyTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !canEdit) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      if (selectedBranch) {
+        await saveBranchCompanyAndTicket({
+          actorUid: profile.uid,
+          actorName: profile.fullName,
+          branch: selectedBranch,
+          ...branchTicketForm,
+          globalCompanyForMainSync: companySettings,
+        });
+        setFeedback({
+          type: 'ok',
+          text: `Datos fiscales y diseño de ticket guardados para ${selectedBranch.code} (${selectedBranch.name}).`,
+        });
+      } else {
+        await saveCompanySettings({
+          actorUid: profile.uid,
+          actorName: profile.fullName,
+          settings: {
+            ...companyForm,
+            ruc: branchTicketForm.ruc,
+            businessName: branchTicketForm.businessName,
+            tradeName: branchTicketForm.tradeName,
+            fiscalAddress: branchTicketForm.fiscalAddress,
+            phone: branchTicketForm.phone,
+            email: branchTicketForm.email,
+            ticketFooter: branchTicketForm.ticketFooter,
+            ticketTemplate: branchTicketForm.ticketTemplate,
+            ticketPaperSize: branchTicketForm.ticketPaperSize,
+          },
+        });
+        setFeedback({ type: 'ok', text: 'Datos de empresa y diseño de ticket guardados en tiempo real.' });
+      }
+    } catch (err) {
+      setFeedback({ type: 'err', text: extractReadableError(err) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSaveCompany = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile || !canEdit) return;
@@ -144,7 +251,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         actorName: profile.fullName,
         settings: companyForm,
       });
-      setFeedback({ type: 'ok', text: 'Datos de empresa, ticket y PSE guardados en tiempo real.' });
+      setFeedback({ type: 'ok', text: 'Configuración SUNAT guardada en tiempo real.' });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
     } finally {
@@ -284,7 +391,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 ))}
               </div>
               <p className="text-[11px] text-slate-500 mt-1.5">
-                El Terminal POS se mantiene siempre en modo claro de alto contraste para lectura rápida en caja.
+                El Punto de Venta se mantiene siempre en modo claro de alto contraste para lectura rápida en caja.
               </p>
             </div>
 
@@ -367,7 +474,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             <div className="flex items-center gap-2">
               <LayoutGrid className="w-4 h-4 text-slate-700" />
               <div>
-                <h2 className="text-sm font-semibold text-slate-900">Catálogo visual del Terminal POS</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Catálogo visual del Punto de Venta</h2>
                 <p className="text-slate-500">
                   Ajusta cuántas columnas de productos se muestran por fila y el tamaño de imagen de cada tarjeta en caja.
                 </p>
@@ -437,7 +544,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             {/* Vista previa en vivo del Grid POS */}
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
               <p className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
-                Vista previa en Terminal POS ({uiForm.posGridColumns === 'auto' ? 'Automático 4 col.' : `${uiForm.posGridColumns} columnas`} · Tarjeta {uiForm.posCardSize === 'compact' ? 'Compacta' : uiForm.posCardSize === 'standard' ? 'Estándar' : 'Grande'})
+                Vista previa en Punto de Venta ({uiForm.posGridColumns === 'auto' ? 'Automático 4 col.' : `${uiForm.posGridColumns} columnas`} · Tarjeta {uiForm.posCardSize === 'compact' ? 'Compacta' : uiForm.posCardSize === 'standard' ? 'Estándar' : 'Grande'})
               </p>
               <div
                 className={`grid gap-2.5 ${
@@ -535,11 +642,47 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
       {/* TAB 2: EMPRESA Y TICKET */}
       {tab === 'company' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <form
-            onSubmit={handleSaveCompany}
-            className={`lg:col-span-8 bg-white border border-slate-200 ${radiusClass} p-6 space-y-4 text-xs`}
+            onSubmit={handleSaveBranchCompanyTicket}
+            className={`xl:col-span-7 bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs`}
           >
+            {/* Selector de Sede */}
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-slate-700" />
+                  Sede a configurar
+                </label>
+                {selectedBranch && (
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                    {selectedBranch.code}
+                    {selectedBranch.isMain ? ' · Sede principal' : ''}
+                  </span>
+                )}
+              </div>
+              {branches.length > 0 ? (
+                <select
+                  value={selectedBranch?.id ?? ''}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-900"
+                >
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} · {b.name} {b.ruc ? `(RUC ${b.ruc})` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  Aún no hay sedes registradas; editando configuración general de la empresa.
+                </p>
+              )}
+              <p className="text-[11px] text-slate-500">
+                Cada sede conserva su propio RUC, razón social, dirección, pie de ticket, tamaño de papel y diseño de impresión.
+              </p>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">RUC (11 dígitos) *</label>
@@ -548,8 +691,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   required
                   disabled={!canEdit}
                   maxLength={11}
-                  value={companyForm.ruc}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, ruc: e.target.value.replace(/\D/g, '').slice(0, 11) }))}
+                  value={branchTicketForm.ruc}
+                  onChange={(e) =>
+                    setBranchTicketForm((p) => ({ ...p, ruc: e.target.value.replace(/\D/g, '').slice(0, 11) }))
+                  }
                   className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
                 />
               </div>
@@ -559,8 +704,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   type="text"
                   required
                   disabled={!canEdit}
-                  value={companyForm.businessName}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, businessName: e.target.value }))}
+                  value={branchTicketForm.businessName}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, businessName: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 />
               </div>
@@ -572,8 +717,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 <input
                   type="text"
                   disabled={!canEdit}
-                  value={companyForm.tradeName}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, tradeName: e.target.value }))}
+                  value={branchTicketForm.tradeName}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, tradeName: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 />
               </div>
@@ -582,8 +727,38 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 <input
                   type="text"
                   disabled={!canEdit}
-                  value={companyForm.phone}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, phone: e.target.value }))}
+                  value={branchTicketForm.phone}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, phone: e.target.value }))}
+                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="sm:col-span-2">
+                <label className="block font-medium text-slate-700 mb-1">Dirección Fiscal</label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={branchTicketForm.fiscalAddress}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, fiscalAddress: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Cód. Anexo SUNAT</label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  maxLength={8}
+                  value={branchTicketForm.sunatEstablishmentCode}
+                  onChange={(e) =>
+                    setBranchTicketForm((p) => ({
+                      ...p,
+                      sunatEstablishmentCode: e.target.value.replace(/\D/g, '').slice(0, 8),
+                    }))
+                  }
+                  placeholder="0000"
                   className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
                 />
               </div>
@@ -591,36 +766,85 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block font-medium text-slate-700 mb-1">Dirección Fiscal</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={companyForm.fiscalAddress}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, fiscalAddress: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-              <div>
                 <label className="block font-medium text-slate-700 mb-1">Correo Corporativo</label>
                 <input
                   type="email"
                   disabled={!canEdit}
-                  value={companyForm.email}
-                  onChange={(e) => setCompanyForm((p) => ({ ...p, email: e.target.value }))}
+                  value={branchTicketForm.email}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, email: e.target.value }))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">Pie de página del comprobante / ticket</label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  value={branchTicketForm.ticketFooter}
+                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, ticketFooter: e.target.value }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">Pie de página del comprobante / ticket</label>
-              <textarea
-                rows={2}
-                disabled={!canEdit}
-                value={companyForm.ticketFooter}
-                onChange={(e) => setCompanyForm((p) => ({ ...p, ticketFooter: e.target.value }))}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-              />
+            {/* Tamaño de impresión por defecto */}
+            <div className="pt-4 border-t border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                  <Printer className="w-4 h-4 text-slate-700" />
+                  Tamaño de impresión por defecto
+                </label>
+                <span className="text-[11px] text-slate-500">Negro puro de alta nitidez térmica</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {TICKET_PAPER_SIZE_OPTIONS.map((opt) => {
+                  const active = branchTicketForm.ticketPaperSize === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setBranchTicketForm((p) => ({ ...p, ticketPaperSize: opt.id }))}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="font-semibold text-slate-900 block">{opt.label}</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">{opt.hint}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Diseño predeterminado de ticket */}
+            <div className="pt-4 border-t border-slate-200 space-y-2.5">
+              <label className="block font-semibold text-slate-900">
+                Diseño del ticket (vista previa en tiempo real)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {TICKET_TEMPLATE_OPTIONS.map((tpl) => {
+                  const active = branchTicketForm.ticketTemplate === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setBranchTicketForm((p) => ({ ...p, ticketTemplate: tpl.id }))}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                          : 'border-slate-200 bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="font-semibold text-slate-900 block">{tpl.label}</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">{tpl.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex justify-end pt-3 border-t border-slate-200">
@@ -630,25 +854,56 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
               >
                 <Save className="w-4 h-4" />
-                {saving ? 'Guardando...' : 'Guardar datos de empresa'}
+                {saving
+                  ? 'Guardando...'
+                  : selectedBranch
+                    ? `Guardar datos de ${selectedBranch.code}`
+                    : 'Guardar datos de empresa'}
               </button>
             </div>
           </form>
 
-          {/* Vista previa del Ticket */}
-          <div className={`lg:col-span-4 bg-white border border-slate-200 ${radiusClass} p-5 space-y-3`}>
-            <p className="text-xs font-semibold text-slate-700">Vista previa del encabezado de ticket</p>
-            <div className="p-4 rounded-lg bg-slate-50 border border-dashed border-slate-300 font-mono text-[11px] text-center space-y-1">
-              <p className="font-bold text-xs uppercase text-slate-900">{companyForm.tradeName || companyForm.businessName}</p>
-              <p className="text-slate-600">RUC: {companyForm.ruc || '00000000000'}</p>
-              {companyForm.fiscalAddress && <p className="text-slate-500 text-[10px]">{companyForm.fiscalAddress}</p>}
-              {companyForm.phone && <p className="text-slate-500 text-[10px]">Tel: {companyForm.phone}</p>}
-              <div className="border-t border-dashed border-slate-300 my-2 pt-2 text-slate-500">
-                BOLETA B001-00000001
+          {/* Vista previa en tiempo real del Ticket */}
+          <div className={`xl:col-span-5 bg-white border border-slate-200 ${radiusClass} p-5 space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">Vista previa en tiempo real</p>
+                <p className="text-[11px] text-slate-500">
+                  {selectedBranch?.code || 'PRINCIPAL'} ·{' '}
+                  {TICKET_TEMPLATE_OPTIONS.find((t) => t.id === branchTicketForm.ticketTemplate)?.label} ·{' '}
+                  {TICKET_PAPER_SIZE_OPTIONS.find((s) => s.id === branchTicketForm.ticketPaperSize)?.label}
+                </p>
               </div>
-              <p className="text-[10px] text-slate-500 pt-2 border-t border-dashed border-slate-300">
-                {companyForm.ticketFooter || 'Gracias por su preferencia'}
-              </p>
+            </div>
+            <div className="p-3 sm:p-4 rounded-xl bg-slate-100 border border-slate-200 overflow-x-auto">
+              <PrintableReceiptDocument
+                template={branchTicketForm.ticketTemplate}
+                paperSize={branchTicketForm.ticketPaperSize}
+                companyName={branchTicketForm.tradeName || branchTicketForm.businessName || 'EMPRESA DEMO'}
+                legalBusinessName={branchTicketForm.businessName}
+                ruc={branchTicketForm.ruc || '00000000000'}
+                fiscalAddress={branchTicketForm.fiscalAddress}
+                phone={branchTicketForm.phone}
+                email={branchTicketForm.email}
+                branchCode={selectedBranch?.code || 'SEDE-01'}
+                registerCode="CAJA-01"
+                documentTitle="Boleta de Venta Electrónica"
+                fullNumber="B008-00000012"
+                dateTimeLabel="12/12/2026, 10:35:00"
+                customerName="CLIENTES VARIOS"
+                customerDocNumber="00000000"
+                cashierName={profile?.fullName || 'Cajero'}
+                items={[
+                  { name: 'AUDIFONO BLUETOOTH PRO', quantity: 1, unitPrice: 85.0, lineTotal: 85.0 },
+                  { name: 'CABLE USB-C REFORZADO 1.5M', quantity: 2, unitPrice: 17.5, lineTotal: 35.0 },
+                ]}
+                taxTotal={18.31}
+                total={120.0}
+                payments={[{ label: 'Efectivo', amount: 120.0 }]}
+                qrValue={`${branchTicketForm.ruc || '20613593692'}|03|B008|00000012|18.31|120.00|2026-12-12|1|00000000|`}
+                pseMessage="La Boleta numero B008-12, ha sido aceptada"
+                footer={branchTicketForm.ticketFooter || 'Gracias por su compra.'}
+              />
             </div>
           </div>
         </div>
@@ -657,17 +912,6 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       {/* TAB 3: FACTURACIÓN SUNAT */}
       {tab === 'pse' && (
         <form onSubmit={handleSaveCompany} className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs max-w-3xl`}>
-          <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-2.5">
-            <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0 text-emerald-700" />
-            <div className="space-y-1">
-              <p className="font-semibold">
-                Conexión Directa a SUNAT (GRATIS S/ 0/mes en OSE/PSE) con Greenter + CDT
-              </p>
-              <p className="text-[11px] text-emerald-900/90 leading-relaxed">
-                Tu servidor firma el XML UBL 2.1, genera el Código QR oficial y recibe el CDR directamente de SUNAT sin pagar mensualidades a intermediarios. Puedes empezar hoy mismo en <strong>SUNAT Directo — Pruebas Beta</strong> sin Clave SOL ni certificado, y luego activar Producción cargando tu CDT gratuito y Usuario Secundario SOL en Railway.
-              </p>
-            </div>
-          </div>
 
           {/* Estado del motor en el servidor */}
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
@@ -827,12 +1071,6 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               </select>
             </div>
           </div>
-
-          {companyForm.pseProvider === 'sunat_beta' && (
-            <div className="p-3.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-[11px] leading-relaxed">
-              <strong>Listo para probar gratis hoy:</strong> en modo <strong>SUNAT Beta</strong>, si aún no configuras tu Clave SOL ni CDT, el sistema usa automáticamente el entorno oficial de pruebas de SUNAT (RUC de pruebas <code>20000000001</code> / <code>MODDATOS</code>) para firmar XML reales y recibir CDR de prueba sin costo para cada sede.
-            </div>
-          )}
 
           {companyForm.pseProvider === 'sunat_prod' && (
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-2 leading-relaxed">

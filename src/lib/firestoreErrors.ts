@@ -88,6 +88,23 @@ export function extractReadableError(error: unknown): string {
   return raw;
 }
 
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const raw = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  return (
+    (typeof navigator !== 'undefined' && !navigator.onLine) ||
+    code === 'unavailable' ||
+    raw.includes('offline') ||
+    raw.includes('unavailable') ||
+    raw.includes('failed to get document because the client is offline') ||
+    raw.includes('network error') ||
+    raw.includes('fetch')
+  );
+}
+
 export function emailToDocId(email: string): string {
   return email
     .trim()
