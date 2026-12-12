@@ -83,6 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const sessionIdRef = useRef<string | null>(null);
   const profileRef = useRef<UserProfile | null>(null);
+  const hydratingRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -93,37 +94,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [profile]);
 
   const hydrateUser = useCallback(async (fbUser: FirebaseUser) => {
-    setScreenState('loading');
-    setAuthError(null);
-    const cachedRole = getCachedUserRole(fbUser.uid);
-    if (cachedRole) {
-      setRole(cachedRole);
+    if (hydratingRef.current && hydratingRef.current.uid === fbUser.uid) {
+      return hydratingRef.current.promise;
     }
-    try {
-      const result = await bootstrapOrLoadSession(fbUser);
-      if (result.deniedReason) {
-        setProfile(result.profile);
-        setSessionId(null);
-        setScreenState(result.deniedReason);
-        return;
+
+    const run = (async () => {
+      setScreenState('loading');
+      setAuthError(null);
+      const cachedRole = getCachedUserRole(fbUser.uid);
+      if (cachedRole) {
+        setRole(cachedRole);
       }
-      setProfile(result.profile);
-      setSessionId(result.sessionId);
-      setFailedAttempts(0);
-      setLockoutUntilMs(0);
-      setScreenState('ready');
-    } catch (error) {
-      setAuthError(extractReadableError(error));
-      setProfile(null);
-      setSessionId(null);
-      setScreenState('signed_out');
-    }
+      try {
+        const result = await bootstrapOrLoadSession(fbUser);
+        if (result.deniedReason) {
+          setProfile(result.profile);
+          setSessionId(null);
+          setScreenState(result.deniedReason);
+          return;
+        }
+        setProfile(result.profile);
+        setSessionId(result.sessionId);
+        setFailedAttempts(0);
+        setLockoutUntilMs(0);
+        setScreenState('ready');
+      } catch (error) {
+        setAuthError(extractReadableError(error));
+        setProfile(null);
+        setSessionId(null);
+        setScreenState('signed_out');
+      } finally {
+        if (hydratingRef.current?.uid === fbUser.uid) {
+          hydratingRef.current = null;
+        }
+      }
+    })();
+
+    hydratingRef.current = { uid: fbUser.uid, promise: run };
+    return run;
   }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseUser(fbUser);
       if (!fbUser) {
+        hydratingRef.current = null;
         setProfile(null);
         setRole(null);
         setSessionId(null);
@@ -230,9 +245,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
-        await signInWithEmailAndPassword(auth, resolved.email, password);
+        const cred = await signInWithEmailAndPassword(auth, resolved.email, password);
         setFailedAttempts(0);
         setLockoutUntilMs(0);
+        await hydrateUser(cred.user);
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         if (raw.includes('operation-not-allowed')) {
@@ -253,7 +269,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Credenciales inválidas.');
       }
     },
-    [failedAttempts, lockoutUntilMs]
+    [failedAttempts, lockoutUntilMs, hydrateUser]
   );
 
   const loginWithGoogle = useCallback(async () => {
@@ -261,9 +277,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
-      await signInWithPopup(auth, provider);
+      const cred = await signInWithPopup(auth, provider);
       setFailedAttempts(0);
       setLockoutUntilMs(0);
+      await hydrateUser(cred.user);
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       let friendly = extractReadableError(err);
@@ -281,7 +298,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAuthError(friendly);
       throw new Error(friendly);
     }
-  }, []);
+  }, [hydrateUser]);
 
   const requestPasswordReset = useCallback(async (emailOrIdentifier: string) => {
     setAuthError(null);

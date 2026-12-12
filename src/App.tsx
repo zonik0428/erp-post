@@ -973,54 +973,59 @@ function ErpWorkspace() {
   });
 
   const [syncError, setSyncError] = useState<string | null>(null);
+  const profileUid = profile?.uid ?? '';
+  const profileStatus = profile?.status ?? '';
+  const profileIsSuperAdmin = Boolean(profile?.isSuperAdmin);
+  const profileBranchScopeKey = (profile?.branchScope ?? []).join(',');
 
   useEffect(() => {
-    if (screenState !== 'ready' || !profile || profile.status !== 'active') return;
+    if (screenState !== 'ready' || !profileUid || profileStatus !== 'active') return;
     setSyncError(null);
-    const isAdminUser = Boolean(profile.isSuperAdmin);
+    const isAdminUser = profileIsSuperAdmin;
+    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
 
     const unsubs = [
       subscribeRoles(isAdminUser, setRoles, (err) => setSyncError(extractReadableError(err))),
-      subscribeSessions(isAdminUser, profile.uid, setSessions, (err) => setSyncError(extractReadableError(err))),
-      subscribeAuditLogs(isAdminUser, profile.uid, setAuditLogs, (err) => setSyncError(extractReadableError(err))),
+      subscribeSessions(isAdminUser, profileUid, setSessions, (err) => setSyncError(extractReadableError(err))),
+      subscribeAuditLogs(isAdminUser, profileUid, setAuditLogs, (err) => setSyncError(extractReadableError(err))),
       subscribeBranches(isAdminUser, setBranches, (err) => setSyncError(extractReadableError(err))),
       subscribeWarehouses(isAdminUser, setWarehouses, (err) => setSyncError(extractReadableError(err))),
       subscribeCashRegisters(isAdminUser, setRegisters, (err) => setSyncError(extractReadableError(err))),
       subscribeDocumentSeries(isAdminUser, setSeriesList, (err) => setSyncError(extractReadableError(err))),
       subscribeCategories(isAdminUser, setCategories, (err) => setSyncError(extractReadableError(err))),
       subscribeBrands(isAdminUser, setBrands, (err) => setSyncError(extractReadableError(err))),
-      subscribeProducts(isAdminUser, profile.branchScope, setProducts, (err) => setSyncError(extractReadableError(err))),
-      subscribeProductPacks(isAdminUser, profile.branchScope, setProductPacks, (err) => setSyncError(extractReadableError(err))),
-      subscribeBranchProductConfigs(isAdminUser, profile.branchScope, setBranchConfigs, (err) => setSyncError(extractReadableError(err))),
-      subscribePriceHistory(isAdminUser, profile.branchScope, setPriceHistory, (err) => setSyncError(extractReadableError(err))),
-      subscribeInventoryBalances(isAdminUser, profile.branchScope, setBalances, (err) => setSyncError(extractReadableError(err))),
-      subscribeInventoryMovements(isAdminUser, profile.branchScope, setMovements, (err) => setSyncError(extractReadableError(err))),
-      subscribeStockTransfers(isAdminUser, profile.branchScope, setTransfers, (err) => setSyncError(extractReadableError(err))),
+      subscribeProducts(isAdminUser, branchScope, setProducts, (err) => setSyncError(extractReadableError(err))),
+      subscribeProductPacks(isAdminUser, branchScope, setProductPacks, (err) => setSyncError(extractReadableError(err))),
+      subscribeBranchProductConfigs(isAdminUser, branchScope, setBranchConfigs, (err) => setSyncError(extractReadableError(err))),
+      subscribePriceHistory(isAdminUser, branchScope, setPriceHistory, (err) => setSyncError(extractReadableError(err))),
+      subscribeInventoryBalances(isAdminUser, branchScope, setBalances, (err) => setSyncError(extractReadableError(err))),
+      subscribeInventoryMovements(isAdminUser, branchScope, setMovements, (err) => setSyncError(extractReadableError(err))),
+      subscribeStockTransfers(isAdminUser, branchScope, setTransfers, (err) => setSyncError(extractReadableError(err))),
       subscribeCustomers(isAdminUser, setCustomers, (err) => setSyncError(extractReadableError(err))),
-      subscribeCashSessions(isAdminUser, profile.branchScope, setCashSessions, (err) => setSyncError(extractReadableError(err))),
-      subscribeCashMovements(isAdminUser, profile.branchScope, setCashMovements, (err) => setSyncError(extractReadableError(err))),
-      subscribeSales(isAdminUser, profile.branchScope, setSales, (err) => setSyncError(extractReadableError(err))),
-      subscribeHeldOrders(isAdminUser, profile.branchScope, setHeldOrders, (err) => setSyncError(extractReadableError(err))),
+      subscribeCashSessions(isAdminUser, branchScope, setCashSessions, (err) => setSyncError(extractReadableError(err))),
+      subscribeCashMovements(isAdminUser, branchScope, setCashMovements, (err) => setSyncError(extractReadableError(err))),
+      subscribeSales(isAdminUser, branchScope, setSales, (err) => setSyncError(extractReadableError(err))),
+      subscribeHeldOrders(isAdminUser, branchScope, setHeldOrders, (err) => setSyncError(extractReadableError(err))),
       subscribeSupervisorPins(setSupervisorPins, (err) => setSyncError(extractReadableError(err))),
       subscribeSuppliers(setSuppliers, (err) => setSyncError(extractReadableError(err))),
-      subscribePurchaseOrders(isAdminUser, profile.branchScope, setPurchaseOrders, (err) => setSyncError(extractReadableError(err))),
-      subscribePurchases(isAdminUser, profile.branchScope, setPurchases, (err) => setSyncError(extractReadableError(err))),
-      subscribeSupplierReturns(isAdminUser, profile.branchScope, setSupplierReturns, (err) => setSyncError(extractReadableError(err))),
-      subscribeSunatDocuments(isAdminUser, profile.branchScope, setSunatDocuments, (err) => setSyncError(extractReadableError(err))),
+      subscribePurchaseOrders(isAdminUser, branchScope, setPurchaseOrders, (err) => setSyncError(extractReadableError(err))),
+      subscribePurchases(isAdminUser, branchScope, setPurchases, (err) => setSyncError(extractReadableError(err))),
+      subscribeSupplierReturns(isAdminUser, branchScope, setSupplierReturns, (err) => setSyncError(extractReadableError(err))),
+      subscribeSunatDocuments(isAdminUser, branchScope, setSunatDocuments, (err) => setSyncError(extractReadableError(err))),
       subscribeCompanySettings(setCompanySettings, (err) => setSyncError(extractReadableError(err))),
       subscribeUiPreferences(setUiPreferences, (err) => setSyncError(extractReadableError(err))),
     ];
 
     if (isAdminUser) {
       unsubs.push(subscribeUsers(setUsers, (err) => setSyncError(extractReadableError(err))));
-    } else {
+    } else if (profile) {
       setUsers([profile]);
     }
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [screenState, profile]);
+  }, [screenState, profileUid, profileStatus, profileIsSuperAdmin, profileBranchScopeKey]);
 
   if (screenState === 'loading') {
     return (

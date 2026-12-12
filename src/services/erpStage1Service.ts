@@ -288,6 +288,7 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
   const userPath = `users/${uid}`;
 
   let profile: UserProfile | null = null;
+  let serverCheckFailedOffline = false;
   const userDocRef = doc(db, 'users', uid);
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
   try {
@@ -295,6 +296,7 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     profile = userSnap.exists() ? (userSnap.data() as UserProfile) : null;
   } catch (error) {
     if (isFirestoreOfflineError(error)) {
+      serverCheckFailedOffline = true;
       try {
         const cachedSnap = await getDocFromCache(userDocRef);
         if (cachedSnap.exists()) {
@@ -315,6 +317,10 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     profile = getCachedUserProfile(uid);
   }
 
+  if (!profile && (serverCheckFailedOffline || !isOnline)) {
+    throw new Error('Sin conexión con el servidor para verificar tu cuenta. Reintenta en unos segundos.');
+  }
+
   if (!profile) {
     const isOwnerEmail = email === OWNER_ADMIN_EMAIL.toLowerCase();
     const isVerifiedOwner = isOwnerEmail && firebaseUser.emailVerified;
@@ -327,16 +333,14 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
     if (isVerifiedOwner || isInternalAdminEmail) {
       if (isVerifiedOwner) {
         const tokenResult = await firebaseUser.getIdTokenResult().catch(() => null);
-        if (tokenResult && tokenResult.claims?.email_verified !== true) {
+        if (!tokenResult || tokenResult.claims?.email_verified !== true) {
           await firebaseUser.getIdToken(true).catch(() => undefined);
         }
       }
 
       let bootstrapClaimed = false;
       try {
-        const bootstrapSnap = isOnline
-          ? await getDocFromServer(doc(db, 'system', 'bootstrap'))
-          : await getDoc(doc(db, 'system', 'bootstrap'));
+        const bootstrapSnap = await getDocFromServer(doc(db, 'system', 'bootstrap'));
         bootstrapClaimed = bootstrapSnap.exists();
       } catch {
         const cachedBootstrap = await getDoc(doc(db, 'system', 'bootstrap')).catch(() => null);
@@ -370,7 +374,7 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
       const adminRef = doc(db, 'admins', uid);
       let adminExists = false;
       try {
-        const adminSnap = isOnline ? await getDocFromServer(adminRef) : await getDoc(adminRef);
+        const adminSnap = await getDocFromServer(adminRef);
         adminExists = adminSnap.exists();
       } catch {
         const cachedAdmin = await getDoc(adminRef).catch(() => null);
@@ -386,76 +390,99 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
             createdAt: serverTimestamp(),
           });
         } catch (error) {
-          handleFirestoreError(error, OperationType.WRITE, `admins/${uid}`);
+          // Si ya existía en servidor o faltaba refrescar token, verificar antes de fallar
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+          const recheckAdmin = await getDocFromServer(adminRef).catch(() => null);
+          if (!recheckAdmin || !recheckAdmin.exists()) {
+            handleFirestoreError(error, OperationType.CREATE, `admins/${uid}`);
+          }
         }
       }
 
+      const newUserPayload = {
+        uid,
+        username: chosenUsername,
+        fullName: displayName,
+        roleId: 'admin_general',
+        roleName: 'Administrador General',
+        branchScope: ['ALL'],
+        registerScope: ['ALL'],
+        status: 'active' as const,
+        isSuperAdmin: true,
+        mustChangePassword: mustChange,
+        lastLoginAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      let userCreatedNow = false;
       try {
-        await setDoc(userDocRef, {
-          uid,
-          username: chosenUsername,
-          fullName: displayName,
-          roleId: 'admin_general',
-          roleName: 'Administrador General',
-          branchScope: ['ALL'],
-          registerScope: ['ALL'],
-          status: 'active',
-          isSuperAdmin: true,
-          mustChangePassword: mustChange,
-          lastLoginAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, userPath);
+        await setDoc(userDocRef, newUserPayload);
+        userCreatedNow = true;
+      } catch (firstErr) {
+        // Recuperación automática: refrescar token JWT y verificar si el documento ya existía en servidor
+        await firebaseUser.getIdToken(true).catch(() => undefined);
+        const serverCheck = await getDocFromServer(userDocRef).catch(() => null);
+        if (serverCheck && serverCheck.exists()) {
+          profile = serverCheck.data() as UserProfile;
+        } else {
+          try {
+            await setDoc(userDocRef, newUserPayload);
+            userCreatedNow = true;
+          } catch (retryErr) {
+            handleFirestoreError(retryErr || firstErr, OperationType.CREATE, userPath);
+          }
+        }
       }
 
-      const piiPath = `users/${uid}/private/pii`;
-      try {
-        await setDoc(doc(db, 'users', uid, 'private', 'pii'), {
-          email: email || BOOTSTRAPPED_ADMIN_EMAIL,
-          dni: '',
-          phone: '',
-          notes: isVerifiedOwner
-            ? 'Administrador General vinculado por correo real verificado.'
-            : 'Administrador General inicial del sistema.',
-          updatedAt: serverTimestamp(),
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, piiPath);
-      }
-
-      await ensureInitialRolesSeeded(uid, displayName);
-
-      await recordAuditLog({
-        actorUid: uid,
-        actorName: displayName,
-        module: 'usuarios_roles',
-        action: 'BOOTSTRAP_ADMIN',
-        entityType: 'user',
-        entityId: uid,
-        previousValues: {},
-        newValues: { username: chosenUsername, roleId: 'admin_general', isSuperAdmin: true },
-        result: 'success',
-        summary: `Inicialización de Administrador General (${chosenUsername}).`,
-      });
-
-      if (!bootstrapClaimed) {
+      if (userCreatedNow) {
+        const piiPath = `users/${uid}/private/pii`;
         try {
-          await setDoc(doc(db, 'system', 'bootstrap'), {
-            adminUid: uid,
-            claimedAt: serverTimestamp(),
+          await setDoc(doc(db, 'users', uid, 'private', 'pii'), {
+            email: email || BOOTSTRAPPED_ADMIN_EMAIL,
+            dni: '',
+            phone: '',
+            notes: isVerifiedOwner
+              ? 'Administrador General vinculado por correo real verificado.'
+              : 'Administrador General inicial del sistema.',
+            updatedAt: serverTimestamp(),
           });
-        } catch {
-          // Si otro administrador ya reclamó system/bootstrap concurrentemente, continuar normalmente.
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, piiPath);
         }
-      }
 
-      try {
-        const freshSnap = await getDoc(userDocRef);
-        profile = freshSnap.exists() ? (freshSnap.data() as UserProfile) : null;
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, userPath);
+        await ensureInitialRolesSeeded(uid, displayName);
+
+        await recordAuditLog({
+          actorUid: uid,
+          actorName: displayName,
+          module: 'usuarios_roles',
+          action: 'BOOTSTRAP_ADMIN',
+          entityType: 'user',
+          entityId: uid,
+          previousValues: {},
+          newValues: { username: chosenUsername, roleId: 'admin_general', isSuperAdmin: true },
+          result: 'success',
+          summary: `Inicialización de Administrador General (${chosenUsername}).`,
+        });
+
+        if (!bootstrapClaimed) {
+          try {
+            await setDoc(doc(db, 'system', 'bootstrap'), {
+              adminUid: uid,
+              claimedAt: serverTimestamp(),
+            });
+          } catch {
+            // Si otro administrador ya reclamó system/bootstrap concurrentemente, continuar normalmente.
+          }
+        }
+
+        try {
+          const freshSnap = await getDoc(userDocRef);
+          profile = freshSnap.exists() ? (freshSnap.data() as UserProfile) : null;
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, userPath);
+        }
       }
     } else {
       return { profile: null, sessionId: null, deniedReason: 'no_account' };
