@@ -121,6 +121,8 @@ export interface Branch {
   logoUrl?: string;
   ticketTemplate?: TicketTemplateId;
   ticketPaperSize?: TicketPaperSize;
+  cardSurchargeEnabled?: boolean;
+  cardSurchargePercent?: number;
   isMain: boolean;
   isActive: boolean;
   createdAt?: Timestamp | null;
@@ -221,6 +223,7 @@ export interface Product {
   isGlobal: boolean;
   exclusiveBranchCode: string;
   isActive: boolean;
+  isPosFavorite?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -268,6 +271,7 @@ export interface InventoryBalance {
   productName: string;
   barcode: string;
   quantity: number;
+  reservedQuantity?: number;
   minStock: number;
   averageCost: number;
   updatedAt?: Timestamp | null;
@@ -519,6 +523,10 @@ export interface SaleRecord {
   discountAuthorizedByUid?: string;
   emitterRuc?: string;
   emitterBusinessName?: string;
+  advanceOrderId?: string;
+  advanceOrderCode?: string;
+  advanceDepositAmount?: number;
+  advanceDepositMethod?: PaymentMethodType;
   status: 'completed' | 'voided';
   voidReason: string;
   voidedByUid: string;
@@ -538,18 +546,41 @@ export interface HeldOrderItem {
   discountAmount: number;
 }
 
+export type HeldOrderKind = 'espera' | 'proforma' | 'pedido_adelanto';
+
+export interface HeldOrderReservedItem {
+  productId: string;
+  quantity: number;
+}
+
 export interface HeldOrder {
   id: string;
   code: string;
   orderName?: string;
+  orderKind?: HeldOrderKind;
+  validityDays?: number;
+  validUntilIso?: string;
   branchId: string;
   branchCode: string;
   sellerUid: string;
   sellerName: string;
+  customerId?: string;
+  customerDocType?: string;
   customerDocNumber: string;
   customerName: string;
   items: HeldOrderItem[];
   total: number;
+  depositAmount?: number;
+  depositMethod?: PaymentMethodType;
+  depositReference?: string;
+  depositCashSessionId?: string;
+  depositRegisterCode?: string;
+  depositPaidAtIso?: string;
+  reserveStock?: boolean;
+  warehouseId?: string;
+  warehouseCode?: string;
+  reservedItems?: HeldOrderReservedItem[];
+  claimedSaleId?: string;
   notes: string;
   status: 'pending' | 'claimed' | 'cancelled';
   createdAt?: Timestamp | null;
@@ -702,6 +733,22 @@ export const INITIAL_ROLES_SEED: Omit<ErpRole, 'createdAt' | 'updatedAt'>[] = [
       inventario: ['ver', 'exportar', 'reportes'],
       compras: ['ver', 'crear', 'editar', 'exportar', 'reportes'],
       facturacion_sunat: ['ver', 'crear', 'exportar', 'reportes'],
+      reportes: ['ver', 'exportar', 'reportes'],
+    },
+  },
+  {
+    id: 'contador',
+    name: 'Contador',
+    description: 'Acceso de solo lectura y exportación contable a Ventas, Compras, Facturación SUNAT y Reportes PLE sin operar caja POS.',
+    isSystem: true,
+    isActive: true,
+    permissions: {
+      panel_admin: ['ver'],
+      productos: ['ver', 'exportar'],
+      inventario: ['ver', 'exportar'],
+      pos_ventas: ['ver', 'exportar'],
+      compras: ['ver', 'exportar'],
+      facturacion_sunat: ['ver', 'exportar'],
       reportes: ['ver', 'exportar', 'reportes'],
     },
   },
@@ -875,6 +922,14 @@ export type SunatPseStatus =
   | 'rejected'
   | 'voided_communicated';
 
+export const SUNAT_DOC_STATUS_LABELS: Record<SunatPseStatus, string> = {
+  pending_send: 'Pendiente envío',
+  sent_accepted: 'Aceptado SUNAT',
+  observed: 'Observado',
+  rejected: 'Rechazado',
+  voided_communicated: 'Comunicado Baja',
+};
+
 export interface SunatDocumentRecord {
   id: string;
   saleId: string;
@@ -928,6 +983,10 @@ export interface CompanySettings {
   ticketPaperSize?: TicketPaperSize;
   cardSurchargeEnabled?: boolean;
   cardSurchargePercent?: number;
+  allowNegativeStock?: boolean;
+  maxDiscountWithoutPinPercent?: number;
+  autoPrintReceiptOnSale?: boolean;
+  allowManualUnitPriceEditInPos?: boolean;
   pseProvider: SunatPseProvider;
   pseMode: 'sandbox' | 'produccion';
   pseEndpointUrl: string;
@@ -937,6 +996,8 @@ export interface CompanySettings {
 
 export type UiAccentColor = 'slate' | 'emerald' | 'blue' | 'indigo' | 'rose' | 'amber';
 export type UiSidebarTheme = 'white' | 'soft_gray' | 'dark_slate';
+export type UiThemeMode = 'light' | 'dark' | 'auto';
+export type UiCardStyle = 'pure_white' | 'soft_gray' | 'high_contrast' | 'accent_tint';
 export type UiDensity = 'compact' | 'standard' | 'comfortable';
 export type UiFontScale = 'normal' | 'large';
 export type UiBorderRadius = 'sharp' | 'standard' | 'rounded';
@@ -946,6 +1007,9 @@ export type UiPosCardSize = 'compact' | 'standard' | 'large';
 export interface UiPreferences {
   accentColor: UiAccentColor;
   sidebarTheme: UiSidebarTheme;
+  themeMode?: UiThemeMode;
+  cardStyle?: UiCardStyle;
+  interactiveHoverEffects?: boolean;
   density: UiDensity;
   fontScale: UiFontScale;
   borderRadius: UiBorderRadius;
@@ -960,6 +1024,9 @@ export interface UiPreferences {
 export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'> = {
   accentColor: 'slate',
   sidebarTheme: 'white',
+  themeMode: 'light',
+  cardStyle: 'pure_white',
+  interactiveHoverEffects: true,
   density: 'standard',
   fontScale: 'normal',
   borderRadius: 'standard',
@@ -982,6 +1049,10 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   ticketPaperSize: '80mm',
   cardSurchargeEnabled: true,
   cardSurchargePercent: 5,
+  allowNegativeStock: false,
+  maxDiscountWithoutPinPercent: 0,
+  autoPrintReceiptOnSale: false,
+  allowManualUnitPriceEditInPos: false,
   pseProvider: 'sunat_beta',
   pseMode: 'sandbox',
   pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
@@ -1070,12 +1141,25 @@ export function resolveBranchFiscalCompany(
     logoUrl: branch?.logoUrl !== undefined ? branch.logoUrl : globalCompany.logoUrl,
     ticketTemplate: branch?.ticketTemplate || globalCompany.ticketTemplate || 'classic',
     ticketPaperSize: branch?.ticketPaperSize || globalCompany.ticketPaperSize || '80mm',
-    cardSurchargeEnabled: globalCompany.cardSurchargeEnabled !== false,
+    cardSurchargeEnabled:
+      typeof branch?.cardSurchargeEnabled === 'boolean'
+        ? branch.cardSurchargeEnabled
+        : globalCompany.cardSurchargeEnabled !== false,
     cardSurchargePercent:
-      typeof globalCompany.cardSurchargePercent === 'number' &&
-      Number.isFinite(globalCompany.cardSurchargePercent)
-        ? Math.min(25, Math.max(0, globalCompany.cardSurchargePercent))
-        : 5,
+      typeof branch?.cardSurchargePercent === 'number' && Number.isFinite(branch.cardSurchargePercent)
+        ? Math.min(25, Math.max(0, branch.cardSurchargePercent))
+        : typeof globalCompany.cardSurchargePercent === 'number' &&
+            Number.isFinite(globalCompany.cardSurchargePercent)
+          ? Math.min(25, Math.max(0, globalCompany.cardSurchargePercent))
+          : 5,
+    allowNegativeStock: Boolean(globalCompany.allowNegativeStock),
+    maxDiscountWithoutPinPercent:
+      typeof globalCompany.maxDiscountWithoutPinPercent === 'number' &&
+      Number.isFinite(globalCompany.maxDiscountWithoutPinPercent)
+        ? Math.min(100, Math.max(0, globalCompany.maxDiscountWithoutPinPercent))
+        : 0,
+    autoPrintReceiptOnSale: Boolean(globalCompany.autoPrintReceiptOnSale),
+    allowManualUnitPriceEditInPos: Boolean(globalCompany.allowManualUnitPriceEditInPos),
     ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
     department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
     province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',

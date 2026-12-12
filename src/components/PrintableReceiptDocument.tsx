@@ -100,6 +100,12 @@ export interface PrintableReceiptDocumentProps {
   hash?: string;
   pseMessage?: string;
   footer?: string;
+  validityLabel?: string;
+  nonFiscalNotice?: string;
+  advanceOrderCode?: string;
+  advanceDepositAmount?: number;
+  advanceDepositMethodLabel?: string;
+  pendingBalanceAmount?: number;
 }
 
 export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
@@ -138,6 +144,12 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     hash,
     pseMessage,
     footer,
+    validityLabel,
+    nonFiscalNotice,
+    advanceOrderCode,
+    advanceDepositAmount = 0,
+    advanceDepositMethodLabel,
+    pendingBalanceAmount,
   } = props;
 
   useEffect(() => {
@@ -333,7 +345,16 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
             <span className="font-semibold">Motivo NC:</span> {creditNoteReason}
           </p>
         )}
+        {validityLabel && (
+          <p className="font-semibold break-words">{validityLabel}</p>
+        )}
       </div>
+
+      {nonFiscalNotice && (
+        <div className="mb-2 border border-dashed border-slate-500 print:border-black py-1 px-2 text-center font-bold uppercase text-[9.5px]">
+          {nonFiscalNotice}
+        </div>
+      )}
 
       {/* DETALLE DE PRODUCTOS */}
       {isModern || isDetailed ? (
@@ -431,10 +452,28 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
             * Incluye recargo del {surchargePctLabel}% por pago con tarjeta (monto redondeado).
           </p>
         )}
+        {advanceDepositAmount > 0 && (
+          <div className="pt-1 mt-1 border-t border-dashed border-slate-400 print:border-black space-y-0.5">
+            <div className="flex justify-between font-semibold">
+              <span>
+                Adelanto recibido
+                {advanceOrderCode ? ` (${advanceOrderCode})` : ''}
+                {advanceDepositMethodLabel ? ` · ${advanceDepositMethodLabel}` : ''}:
+              </span>
+              <span className="font-mono tabular-nums">-{formatPEN(advanceDepositAmount)}</span>
+            </div>
+            {typeof pendingBalanceAmount === 'number' && pendingBalanceAmount > 0 && (
+              <div className="flex justify-between font-bold text-xs pt-0.5">
+                <span>SALDO PENDIENTE AL RECOGER:</span>
+                <span className="font-mono tabular-nums">{formatPEN(pendingBalanceAmount)}</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* MEDIOS DE PAGO */}
-      {payments.length > 0 && (
+      {(payments.length > 0 || advanceDepositAmount > 0) && (
         <div
           className={`border-t ${
             isModern || isDetailed ? 'border-slate-300 print:border-black' : 'border-dashed border-slate-500 print:border-black'

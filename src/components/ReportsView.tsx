@@ -4,15 +4,18 @@ import {
   Award,
   BarChart3,
   Boxes,
+  Calculator,
   Calendar,
   CheckCircle2,
   Download,
   FileCheck2,
   FileText,
+  Landmark,
   Loader2,
   PackageSearch,
   PiggyBank,
   Printer,
+  ReceiptText,
   RefreshCw,
   ShoppingBag,
   TrendingDown,
@@ -38,6 +41,8 @@ import {
 } from '../services/erpStage4Service.ts';
 import {
   INVENTORY_MOVEMENT_LABELS,
+  PAYMENT_METHOD_OPTIONS,
+  SUNAT_DOC_STATUS_LABELS,
   resolveBranchFiscalCompany,
   type Branch,
   type CashSession,
@@ -71,7 +76,10 @@ type ReportTab =
   | 'purchases_cash'
   | 'stock_alerts'
   | 'kardex'
+  | 'accounting'
   | 'sunat_audit';
+
+type AccountingSubTab = 'ventas_ple' | 'compras_ple' | 'igv_resumen' | 'pagos';
 
 type DatePreset = 'all' | 'today' | 'week' | 'month' | 'specific_date' | 'custom';
 
@@ -165,6 +173,8 @@ export function ReportsView({
   const [itemSortBy, setItemSortBy] = useState<'units_desc' | 'units_asc' | 'revenue' | 'profit'>('units_desc');
   const [itemStockView, setItemStockView] = useState<'sold' | 'zero_sales'>('sold');
   const [stockAlertMode, setStockAlertMode] = useState<'all_critical' | 'zero' | 'low'>('all_critical');
+  const [accountingSubTab, setAccountingSubTab] = useState<AccountingSubTab>('ventas_ple');
+  const [accountingSalesScope, setAccountingSalesScope] = useState<'sunat_only' | 'all'>('sunat_only');
   const [exportingExcel, setExportingExcel] = useState(false);
   const [rankingPdfOpen, setRankingPdfOpen] = useState(false);
   const [periodData, setPeriodData] = useState<ReportPeriodFetchResult | null>(null);
@@ -255,6 +265,8 @@ export function ReportsView({
   const activePurchases = hasDateRangeFilter && periodData ? periodData.purchases : purchases;
   const activeCashSessions = hasDateRangeFilter && periodData ? periodData.cashSessions : cashSessions;
   const activeMovements = hasDateRangeFilter && periodData ? periodData.movements : movements;
+  const activeSunatDocuments =
+    hasDateRangeFilter && periodData ? periodData.sunatDocuments : sunatDocuments;
   const activeProducts = catalogSnapshot ? catalogSnapshot.products : products;
   const activeBalances = catalogSnapshot ? catalogSnapshot.balances : balances;
 
@@ -959,14 +971,466 @@ export function ReportsView({
     };
   }, [activeBalances, activeProducts, productsById, branchFilter, warehouseFilter, searchTerm, stockAlertMode]);
 
-  // 7. VALIDADOR DE CONSISTENCIA SUNAT Y CORRELATIVOS
+  // 7. CONTABILIDAD / CONTADOR (SUNAT 14.1, 8.1, IGV MENSUAL Y CONCILIACIÓN DE PAGOS)
+  const accountingData = useMemo(() => {
+    const q = tab === 'accounting' ? searchTerm.trim().toLowerCase() : '';
+    const sunatDocBySaleId = new Map<string, SunatDocumentRecord>();
+    for (const d of activeSunatDocuments) {
+      if (d.documentType !== 'nota_credito') {
+        sunatDocBySaleId.set(d.saleId, d);
+      }
+    }
+
+    const r2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+    const toSunatDocCode = (docType: 'factura' | 'boleta' | 'ticket' | 'nota_credito') =>
+      docType === 'factura' ? '01' : docType === 'boleta' ? '03' : docType === 'nota_credito' ? '07' : '00';
+    const toIdentityCode = (docType: string, docNumber: string) => {
+      if (docType === 'ruc' || /^\d{11}$/.test(docNumber)) return '6';
+      if (docType === 'dni' || /^\d{8}$/.test(docNumber)) return '1';
+      return '-';
+    };
+
+    type AccountingSaleRow = {
+      id: string;
+      sortMs: number;
+      dateKey: string;
+      monthKey: string;
+      dateTimeLabel: string;
+      branchCode: string;
+      emitterRuc: string;
+      sunatTypeCode: string;
+      docLabel: string;
+      series: string;
+      correlative: string;
+      fullNumber: string;
+      customerDocCode: string;
+      customerDocNumber: string;
+      customerName: string;
+      baseImponible: number;
+      igv: number;
+      cardSurcharge: number;
+      total: number;
+      statusLabel: string;
+      isVoided: boolean;
+      isCreditNote: boolean;
+      isTicket: boolean;
+      pseStatusLabel: string;
+      referenceDoc: string;
+      paymentSummary: string;
+    };
+
+    const salesLedgerAll: AccountingSaleRow[] = [];
+
+    for (const s of activeSales) {
+      if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
+      if (!inDateRange(s.createdAt)) continue;
+      const isTicket = s.documentType === 'ticket';
+      if (accountingSalesScope === 'sunat_only' && isTicket) continue;
+
+      if (
+        q &&
+        !s.fullNumber.toLowerCase().includes(q) &&
+        !s.customerName.toLowerCase().includes(q) &&
+        !s.customerDocNumber.toLowerCase().includes(q) &&
+        !s.branchCode.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+
+      const sunatDoc = sunatDocBySaleId.get(s.id);
+      const isVoided = s.status === 'voided';
+      const total = isVoided ? 0 : r2(s.total);
+      const igv = isVoided ? 0 : r2(s.taxTotal || total - total / 1.18);
+      const baseImponible = isVoided ? 0 : r2(total - igv);
+      const cardSurcharge = isVoided ? 0 : r2(s.cardSurcharge ?? 0);
+      const dateKey = toLimaDateKey(s.createdAt) || 'Sin fecha';
+      const paySummary = s.payments
+        .map((p) => {
+          const opt = PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method);
+          return `${opt?.label ?? p.method}: S/ ${r2(p.amount).toFixed(2)}`;
+        })
+        .join(' | ');
+
+      salesLedgerAll.push({
+        id: `sale_${s.id}`,
+        sortMs: s.createdAt?.toMillis?.() ?? 0,
+        dateKey,
+        monthKey: dateKey.slice(0, 7),
+        dateTimeLabel: formatLimaDateTime(s.createdAt),
+        branchCode: s.branchCode,
+        emitterRuc: s.emitterRuc || companySettings.ruc,
+        sunatTypeCode: toSunatDocCode(s.documentType),
+        docLabel:
+          s.documentType === 'factura'
+            ? 'Factura'
+            : s.documentType === 'boleta'
+              ? 'Boleta'
+              : 'Ticket Int.',
+        series: s.series,
+        correlative: String(s.correlative).padStart(8, '0'),
+        fullNumber: s.fullNumber,
+        customerDocCode: toIdentityCode(s.customerDocType, s.customerDocNumber),
+        customerDocNumber: s.customerDocNumber || '00000000',
+        customerName: s.customerName || 'Clientes Varios',
+        baseImponible,
+        igv,
+        cardSurcharge,
+        total,
+        statusLabel: isVoided ? 'ANULADO' : 'EMITIDO',
+        isVoided,
+        isCreditNote: false,
+        isTicket,
+        pseStatusLabel: isTicket
+          ? 'Interno'
+          : sunatDoc
+            ? SUNAT_DOC_STATUS_LABELS[sunatDoc.pseStatus] ?? sunatDoc.pseStatus
+            : 'Sin registro PSE',
+        referenceDoc: isVoided ? s.voidReason || 'Anulada' : '—',
+        paymentSummary: paySummary || '—',
+      });
+    }
+
+    for (const nc of activeSunatDocuments) {
+      if (nc.documentType !== 'nota_credito') continue;
+      if (branchFilter !== 'ALL' && nc.branchCode !== branchFilter) continue;
+      if (!inDateRange(nc.createdAt)) continue;
+      if (
+        q &&
+        !nc.fullNumber.toLowerCase().includes(q) &&
+        !nc.customerName.toLowerCase().includes(q) &&
+        !nc.customerDocNumber.toLowerCase().includes(q) &&
+        !nc.relatedFullNumber.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
+
+      const absTotal = r2(Math.abs(nc.total));
+      const absIgv = r2(Math.abs(nc.taxTotal || absTotal - absTotal / 1.18));
+      const absBase = r2(absTotal - absIgv);
+      const dateKey = toLimaDateKey(nc.createdAt) || 'Sin fecha';
+
+      salesLedgerAll.push({
+        id: `nc_${nc.id}`,
+        sortMs: nc.createdAt?.toMillis?.() ?? 0,
+        dateKey,
+        monthKey: dateKey.slice(0, 7),
+        dateTimeLabel: formatLimaDateTime(nc.createdAt),
+        branchCode: nc.branchCode,
+        emitterRuc: nc.emitterRuc || companySettings.ruc,
+        sunatTypeCode: '07',
+        docLabel: 'Nota Crédito',
+        series: nc.series,
+        correlative: String(nc.correlative).padStart(8, '0'),
+        fullNumber: nc.fullNumber,
+        customerDocCode: toIdentityCode(nc.customerDocType, nc.customerDocNumber),
+        customerDocNumber: nc.customerDocNumber || '00000000',
+        customerName: nc.customerName || 'Clientes Varios',
+        baseImponible: -absBase,
+        igv: -absIgv,
+        cardSurcharge: 0,
+        total: -absTotal,
+        statusLabel: 'NOTA CRÉDITO',
+        isVoided: false,
+        isCreditNote: true,
+        isTicket: false,
+        pseStatusLabel: SUNAT_DOC_STATUS_LABELS[nc.pseStatus] ?? nc.pseStatus,
+        referenceDoc: nc.relatedFullNumber
+          ? `${nc.relatedFullNumber}${nc.creditNoteReason ? ` · ${nc.creditNoteReason}` : ''}`
+          : nc.creditNoteReason || '—',
+        paymentSummary: 'Nota de Crédito',
+      });
+    }
+
+    salesLedgerAll.sort((a, b) => b.sortMs - a.sortMs);
+
+    const salesSummary = {
+      countTotal: salesLedgerAll.length,
+      facturasCount: salesLedgerAll.filter((r) => r.sunatTypeCode === '01' && !r.isVoided).length,
+      boletasCount: salesLedgerAll.filter((r) => r.sunatTypeCode === '03' && !r.isVoided).length,
+      ticketsCount: salesLedgerAll.filter((r) => r.isTicket && !r.isVoided).length,
+      creditNotesCount: salesLedgerAll.filter((r) => r.isCreditNote).length,
+      voidedCount: salesLedgerAll.filter((r) => r.isVoided).length,
+      netBase: r2(salesLedgerAll.reduce((a, r) => a + r.baseImponible, 0)),
+      netIgv: r2(salesLedgerAll.reduce((a, r) => a + r.igv, 0)),
+      netCardSurcharge: r2(salesLedgerAll.reduce((a, r) => a + r.cardSurcharge, 0)),
+      netTotal: r2(salesLedgerAll.reduce((a, r) => a + r.total, 0)),
+    };
+
+    // Registro de Compras 8.1 (excluye anuladas)
+    const purchaseLedger = filteredPurchases.map((p) => {
+      const dateKey = toLimaDateKey(p.createdAt) || 'Sin fecha';
+      const sunatTypeCode =
+        p.documentType === 'factura'
+          ? '01'
+          : p.documentType === 'boleta'
+            ? '03'
+            : p.documentType === 'dua'
+              ? '50'
+              : '91';
+      const docLabel =
+        p.documentType === 'factura'
+          ? 'Factura (IGV)'
+          : p.documentType === 'boleta'
+            ? 'Boleta (Sin CF)'
+            : p.documentType === 'dua'
+              ? 'DUA Importación'
+              : 'Invoice Ext.';
+
+      const invoicePen = r2(p.subtotalGoodsPen);
+      const hasTaxCredit = p.documentType === 'factura';
+      const baseImponible = hasTaxCredit ? r2(invoicePen / 1.18) : invoicePen;
+      const igvCredito = hasTaxCredit ? r2(invoicePen - baseImponible) : 0;
+
+      return {
+        id: p.id,
+        dateKey,
+        monthKey: dateKey.slice(0, 7),
+        dateTimeLabel: formatLimaDateTime(p.createdAt),
+        code: p.code,
+        branchCode: p.branchCode,
+        purchaseType: p.purchaseType,
+        sunatTypeCode,
+        docLabel,
+        documentNumber: p.documentNumber || p.code,
+        supplierDocNumber: p.supplierDocNumber || '—',
+        supplierName: p.supplierName,
+        currency: p.currency,
+        exchangeRate: p.exchangeRate,
+        baseImponible,
+        igvCredito,
+        extraCostsPen: r2(p.extraCostsTotalPen),
+        totalInvoicePen: invoicePen,
+        totalLandedPen: r2(p.totalLandedPen),
+        hasTaxCredit,
+      };
+    });
+
+    const purchasesAccountingSummary = {
+      count: purchaseLedger.length,
+      facturaCount: purchaseLedger.filter((r) => r.hasTaxCredit).length,
+      baseTotal: r2(purchaseLedger.reduce((a, r) => a + r.baseImponible, 0)),
+      igvCreditoTotal: r2(purchaseLedger.reduce((a, r) => a + r.igvCredito, 0)),
+      extraCostsTotal: r2(purchaseLedger.reduce((a, r) => a + r.extraCostsPen, 0)),
+      totalLanded: r2(purchaseLedger.reduce((a, r) => a + r.totalLandedPen, 0)),
+    };
+
+    // Resumen Mensual IGV (Ventas Fiscales 01/03 - NC 07 vs Compras con Crédito Fiscal)
+    const monthlyMap = new Map<
+      string,
+      {
+        monthKey: string;
+        fiscalDocsCount: number;
+        voidedCount: number;
+        ncCount: number;
+        ventasGravadas: number;
+        igvDebito: number;
+        ventasTotalFiscal: number;
+        comprasBase: number;
+        igvCredito: number;
+        igvNeto: number;
+      }
+    >();
+
+    for (const s of activeSales) {
+      if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
+      if (!inDateRange(s.createdAt)) continue;
+      if (s.documentType === 'ticket') continue;
+      const dateKey = toLimaDateKey(s.createdAt) || 'Sin fecha';
+      const mKey = dateKey.slice(0, 7);
+      const prev = monthlyMap.get(mKey) ?? {
+        monthKey: mKey,
+        fiscalDocsCount: 0,
+        voidedCount: 0,
+        ncCount: 0,
+        ventasGravadas: 0,
+        igvDebito: 0,
+        ventasTotalFiscal: 0,
+        comprasBase: 0,
+        igvCredito: 0,
+        igvNeto: 0,
+      };
+      if (s.status === 'voided') {
+        prev.voidedCount += 1;
+      } else {
+        prev.fiscalDocsCount += 1;
+        const tot = r2(s.total);
+        const igv = r2(s.taxTotal || tot - tot / 1.18);
+        const base = r2(tot - igv);
+        prev.ventasGravadas = r2(prev.ventasGravadas + base);
+        prev.igvDebito = r2(prev.igvDebito + igv);
+        prev.ventasTotalFiscal = r2(prev.ventasTotalFiscal + tot);
+      }
+      monthlyMap.set(mKey, prev);
+    }
+
+    for (const nc of activeSunatDocuments) {
+      if (nc.documentType !== 'nota_credito') continue;
+      if (branchFilter !== 'ALL' && nc.branchCode !== branchFilter) continue;
+      if (!inDateRange(nc.createdAt)) continue;
+      const mKey = (toLimaDateKey(nc.createdAt) || 'Sin fecha').slice(0, 7);
+      const prev = monthlyMap.get(mKey) ?? {
+        monthKey: mKey,
+        fiscalDocsCount: 0,
+        voidedCount: 0,
+        ncCount: 0,
+        ventasGravadas: 0,
+        igvDebito: 0,
+        ventasTotalFiscal: 0,
+        comprasBase: 0,
+        igvCredito: 0,
+        igvNeto: 0,
+      };
+      const absTot = r2(Math.abs(nc.total));
+      const absIgv = r2(Math.abs(nc.taxTotal || absTot - absTot / 1.18));
+      const absBase = r2(absTot - absIgv);
+      prev.ncCount += 1;
+      prev.ventasGravadas = r2(prev.ventasGravadas - absBase);
+      prev.igvDebito = r2(prev.igvDebito - absIgv);
+      prev.ventasTotalFiscal = r2(prev.ventasTotalFiscal - absTot);
+      monthlyMap.set(mKey, prev);
+    }
+
+    for (const pr of purchaseLedger) {
+      const mKey = pr.monthKey;
+      const prev = monthlyMap.get(mKey) ?? {
+        monthKey: mKey,
+        fiscalDocsCount: 0,
+        voidedCount: 0,
+        ncCount: 0,
+        ventasGravadas: 0,
+        igvDebito: 0,
+        ventasTotalFiscal: 0,
+        comprasBase: 0,
+        igvCredito: 0,
+        igvNeto: 0,
+      };
+      if (pr.hasTaxCredit) {
+        prev.comprasBase = r2(prev.comprasBase + pr.baseImponible);
+        prev.igvCredito = r2(prev.igvCredito + pr.igvCredito);
+      }
+      monthlyMap.set(mKey, prev);
+    }
+
+    const monthlyIgvRows = Array.from(monthlyMap.values())
+      .map((row) => ({
+        ...row,
+        igvNeto: r2(row.igvDebito - row.igvCredito),
+      }))
+      .sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+
+    const igvTotals = {
+      ventasGravadas: r2(monthlyIgvRows.reduce((a, r) => a + r.ventasGravadas, 0)),
+      igvDebito: r2(monthlyIgvRows.reduce((a, r) => a + r.igvDebito, 0)),
+      comprasBase: r2(monthlyIgvRows.reduce((a, r) => a + r.comprasBase, 0)),
+      igvCredito: r2(monthlyIgvRows.reduce((a, r) => a + r.igvCredito, 0)),
+      igvNeto: r2(monthlyIgvRows.reduce((a, r) => a + r.igvNeto, 0)),
+      voidedCount: monthlyIgvRows.reduce((a, r) => a + r.voidedCount, 0),
+      ncCount: monthlyIgvRows.reduce((a, r) => a + r.ncCount, 0),
+    };
+
+    // Conciliación de Medios de Pago (Caja y Bancos)
+    const payMap = new Map<
+      string,
+      {
+        methodId: string;
+        label: string;
+        bucket: 'cash' | 'digital' | 'card';
+        opsCount: number;
+        grossAmount: number;
+        cardSurchargeAllocated: number;
+        sharePct: number;
+      }
+    >();
+    for (const opt of PAYMENT_METHOD_OPTIONS) {
+      payMap.set(opt.id, {
+        methodId: opt.id,
+        label: opt.label,
+        bucket: opt.bucket,
+        opsCount: 0,
+        grossAmount: 0,
+        cardSurchargeAllocated: 0,
+        sharePct: 0,
+      });
+    }
+
+    let totalCollected = 0;
+    let totalCardSurchargeCollected = 0;
+    for (const s of activeSales) {
+      if (s.status !== 'completed') continue;
+      if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
+      if (!inDateRange(s.createdAt)) continue;
+      const saleCardTotal = s.payments
+        .filter((p) => p.method === 'tarjeta_debito' || p.method === 'tarjeta_credito')
+        .reduce((a, p) => a + p.amount, 0);
+      const saleSurcharge = r2(s.cardSurcharge ?? 0);
+      totalCardSurchargeCollected = r2(totalCardSurchargeCollected + saleSurcharge);
+
+      for (const p of s.payments) {
+        const entry = payMap.get(p.method) ?? {
+          methodId: p.method,
+          label: p.method,
+          bucket: 'digital' as const,
+          opsCount: 0,
+          grossAmount: 0,
+          cardSurchargeAllocated: 0,
+          sharePct: 0,
+        };
+        entry.opsCount += 1;
+        entry.grossAmount = r2(entry.grossAmount + p.amount);
+        totalCollected = r2(totalCollected + p.amount);
+        if (
+          saleSurcharge > 0 &&
+          saleCardTotal > 0 &&
+          (p.method === 'tarjeta_debito' || p.method === 'tarjeta_credito')
+        ) {
+          entry.cardSurchargeAllocated = r2(
+            entry.cardSurchargeAllocated + (saleSurcharge * p.amount) / saleCardTotal
+          );
+        }
+        payMap.set(p.method, entry);
+      }
+    }
+
+    const paymentReconciliationRows = Array.from(payMap.values())
+      .filter((r) => r.opsCount > 0 || r.grossAmount > 0)
+      .map((r) => ({
+        ...r,
+        sharePct: totalCollected > 0 ? Math.round((r.grossAmount / totalCollected) * 1000) / 10 : 0,
+      }))
+      .sort((a, b) => b.grossAmount - a.grossAmount);
+
+    return {
+      salesLedgerAll,
+      salesSummary,
+      purchaseLedger,
+      purchasesAccountingSummary,
+      monthlyIgvRows,
+      igvTotals,
+      paymentReconciliationRows,
+      totalCollected,
+      totalCardSurchargeCollected,
+    };
+  }, [
+    activeSales,
+    activeSunatDocuments,
+    filteredPurchases,
+    branchFilter,
+    fromDate,
+    toDate,
+    tab,
+    searchTerm,
+    accountingSalesScope,
+    companySettings.ruc,
+  ]);
+
+  // 8. VALIDADOR DE CONSISTENCIA SUNAT Y CORRELATIVOS
   const sunatValidation = useMemo(() => {
     const sunatBySaleId = new Map<string, SunatDocumentRecord>();
-    sunatDocuments
+    activeSunatDocuments
       .filter((d) => d.documentType !== 'nota_credito')
       .forEach((d) => sunatBySaleId.set(d.saleId, d));
 
-    const fiscalSales = sales.filter(
+    const fiscalSales = activeSales.filter(
       (s) =>
         s.documentType !== 'ticket' &&
         (branchFilter === 'ALL' || s.branchCode === branchFilter) &&
@@ -990,7 +1454,7 @@ export function ReportsView({
     }
 
     const seriesBuckets = new Map<string, number[]>();
-    for (const s of sales) {
+    for (const s of activeSales) {
       if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
       const list = seriesBuckets.get(s.series) ?? [];
       list.push(s.correlative);
@@ -1021,7 +1485,7 @@ export function ReportsView({
       correlativeGaps,
       totalAlerts: missingPse.length + pendingOrObserved.length + correlativeGaps.length,
     };
-  }, [sales, sunatDocuments, seriesList, branchFilter, fromDate, toDate]);
+  }, [activeSales, activeSunatDocuments, seriesList, branchFilter, fromDate, toDate]);
 
   // EXPORTAR EXCEL (.xlsx) SEGÚN PESTAÑA ACTIVA
   const handleExportActiveExcel = async () => {
@@ -1250,6 +1714,196 @@ export function ReportsView({
         await writeXlsxFile(rows, { sheet: 'Kardex_Valorizado' }).toFile(
           `kardex_valorizado_${today}.xlsx`
         );
+      } else if (tab === 'accounting') {
+        const ventasSheet: SheetData = [
+          [
+            { value: 'Fecha Emisión (Lima)', fontWeight: 'bold' },
+            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'RUC Emisor', fontWeight: 'bold' },
+            { value: 'Cod. Tabla 10', fontWeight: 'bold' },
+            { value: 'Tipo Comprobante', fontWeight: 'bold' },
+            { value: 'Serie', fontWeight: 'bold' },
+            { value: 'Número', fontWeight: 'bold' },
+            { value: 'Comprobante', fontWeight: 'bold' },
+            { value: 'Cod. Doc. Cliente', fontWeight: 'bold' },
+            { value: 'N° Doc. Cliente', fontWeight: 'bold' },
+            { value: 'Cliente / Razón Social', fontWeight: 'bold' },
+            { value: 'Op. Gravada (S/)', fontWeight: 'bold' },
+            { value: 'IGV 18% (S/)', fontWeight: 'bold' },
+            { value: 'Recargo Tarjeta (S/)', fontWeight: 'bold' },
+            { value: 'Importe Total (S/)', fontWeight: 'bold' },
+            { value: 'Estado', fontWeight: 'bold' },
+            { value: 'Estado SUNAT / PSE', fontWeight: 'bold' },
+            { value: 'Medio de Pago', fontWeight: 'bold' },
+            { value: 'Ref. / Motivo NC o Anulación', fontWeight: 'bold' },
+          ],
+          ...accountingData.salesLedgerAll.map((r) => [
+            r.dateTimeLabel,
+            r.branchCode,
+            r.emitterRuc,
+            r.sunatTypeCode,
+            r.docLabel,
+            r.series,
+            r.correlative,
+            r.fullNumber,
+            r.customerDocCode,
+            r.customerDocNumber,
+            r.customerName,
+            r.baseImponible,
+            r.igv,
+            r.cardSurcharge,
+            r.total,
+            r.statusLabel,
+            r.pseStatusLabel,
+            r.paymentSummary,
+            r.referenceDoc,
+          ]),
+          [
+            { value: 'TOTALES REG. VENTAS', fontWeight: 'bold' },
+            branchFilter,
+            '',
+            '',
+            `${accountingData.salesSummary.countTotal} doc.`,
+            '',
+            '',
+            '',
+            '',
+            '',
+            periodLabel,
+            { value: accountingData.salesSummary.netBase, fontWeight: 'bold' },
+            { value: accountingData.salesSummary.netIgv, fontWeight: 'bold' },
+            { value: accountingData.salesSummary.netCardSurcharge, fontWeight: 'bold' },
+            { value: accountingData.salesSummary.netTotal, fontWeight: 'bold' },
+            '',
+            '',
+            '',
+            '',
+          ],
+        ];
+
+        const comprasSheet: SheetData = [
+          [
+            { value: 'Fecha (Lima)', fontWeight: 'bold' },
+            { value: 'Código Interno', fontWeight: 'bold' },
+            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'Cod. Tabla 10', fontWeight: 'bold' },
+            { value: 'Tipo Comprobante', fontWeight: 'bold' },
+            { value: 'N° Comprobante', fontWeight: 'bold' },
+            { value: 'RUC / Doc. Proveedor', fontWeight: 'bold' },
+            { value: 'Proveedor', fontWeight: 'bold' },
+            { value: 'Moneda', fontWeight: 'bold' },
+            { value: 'T.C.', fontWeight: 'bold' },
+            { value: 'Base Imponible (S/)', fontWeight: 'bold' },
+            { value: 'IGV Crédito Fiscal (S/)', fontWeight: 'bold' },
+            { value: 'Gastos Aduana/Flete (S/)', fontWeight: 'bold' },
+            { value: 'Total Aterrizado (S/)', fontWeight: 'bold' },
+          ],
+          ...accountingData.purchaseLedger.map((r) => [
+            r.dateTimeLabel,
+            r.code,
+            r.branchCode,
+            r.sunatTypeCode,
+            r.docLabel,
+            r.documentNumber,
+            r.supplierDocNumber,
+            r.supplierName,
+            r.currency,
+            r.exchangeRate,
+            r.baseImponible,
+            r.igvCredito,
+            r.extraCostsPen,
+            r.totalLandedPen,
+          ]),
+          [
+            { value: 'TOTALES REG. COMPRAS', fontWeight: 'bold' },
+            `${accountingData.purchasesAccountingSummary.count} compras`,
+            branchFilter,
+            '',
+            '',
+            '',
+            '',
+            periodLabel,
+            '',
+            '',
+            { value: accountingData.purchasesAccountingSummary.baseTotal, fontWeight: 'bold' },
+            { value: accountingData.purchasesAccountingSummary.igvCreditoTotal, fontWeight: 'bold' },
+            { value: accountingData.purchasesAccountingSummary.extraCostsTotal, fontWeight: 'bold' },
+            { value: accountingData.purchasesAccountingSummary.totalLanded, fontWeight: 'bold' },
+          ],
+        ];
+
+        const igvSheet: SheetData = [
+          [
+            { value: 'Periodo (Mes)', fontWeight: 'bold' },
+            { value: 'Comprobantes Fiscales', fontWeight: 'bold' },
+            { value: 'Anulados', fontWeight: 'bold' },
+            { value: 'Notas de Crédito', fontWeight: 'bold' },
+            { value: 'Base Ventas Gravadas (S/)', fontWeight: 'bold' },
+            { value: 'IGV Débito Fiscal (S/)', fontWeight: 'bold' },
+            { value: 'Total Ventas Fiscales (S/)', fontWeight: 'bold' },
+            { value: 'Base Compras c/ Factura (S/)', fontWeight: 'bold' },
+            { value: 'IGV Crédito Fiscal (S/)', fontWeight: 'bold' },
+            { value: 'IGV Neto a Pagar / Saldo (S/)', fontWeight: 'bold' },
+          ],
+          ...accountingData.monthlyIgvRows.map((r) => [
+            r.monthKey,
+            r.fiscalDocsCount,
+            r.voidedCount,
+            r.ncCount,
+            r.ventasGravadas,
+            r.igvDebito,
+            r.ventasTotalFiscal,
+            r.comprasBase,
+            r.igvCredito,
+            r.igvNeto,
+          ]),
+          [
+            { value: 'TOTAL PERIODO', fontWeight: 'bold' },
+            '',
+            accountingData.igvTotals.voidedCount,
+            accountingData.igvTotals.ncCount,
+            { value: accountingData.igvTotals.ventasGravadas, fontWeight: 'bold' },
+            { value: accountingData.igvTotals.igvDebito, fontWeight: 'bold' },
+            '',
+            { value: accountingData.igvTotals.comprasBase, fontWeight: 'bold' },
+            { value: accountingData.igvTotals.igvCredito, fontWeight: 'bold' },
+            { value: accountingData.igvTotals.igvNeto, fontWeight: 'bold' },
+          ],
+        ];
+
+        const pagosSheet: SheetData = [
+          [
+            { value: 'Medio de Pago', fontWeight: 'bold' },
+            { value: 'Operaciones', fontWeight: 'bold' },
+            { value: 'Total Cobrado (S/)', fontWeight: 'bold' },
+            { value: 'Recargo Tarjeta Incl. (S/)', fontWeight: 'bold' },
+            { value: 'Participación (%)', fontWeight: 'bold' },
+          ],
+          ...accountingData.paymentReconciliationRows.map((r) => [
+            r.label,
+            r.opsCount,
+            r.grossAmount,
+            r.cardSurchargeAllocated,
+            r.sharePct,
+          ]),
+          [
+            { value: 'TOTAL COBRADO', fontWeight: 'bold' },
+            '',
+            { value: accountingData.totalCollected, fontWeight: 'bold' },
+            { value: accountingData.totalCardSurchargeCollected, fontWeight: 'bold' },
+            100,
+          ],
+        ];
+
+        await writeXlsxFile(
+          [
+            { sheet: 'Reg_Ventas_14_1', data: ventasSheet },
+            { sheet: 'Reg_Compras_8_1', data: comprasSheet },
+            { sheet: 'Resumen_IGV_Mensual', data: igvSheet },
+            { sheet: 'Conciliacion_Pagos', data: pagosSheet },
+          ],
+          {}
+        ).toFile(`paquete_contable_sunat_${today}.xlsx`);
       }
     } finally {
       setExportingExcel(false);
@@ -1644,6 +2298,208 @@ export function ReportsView({
         generatedAtLabel,
         filename: `kardex_valorizado_${today}.pdf`,
       });
+    } else if (tab === 'accounting') {
+      if (accountingSubTab === 'compras_ple') {
+        const pdfRows = accountingData.purchaseLedger.slice(0, PDF_DETAIL_ROW_LIMIT);
+        downloadManagerialReportPdf({
+          headerSubtitle,
+          title: 'Contabilidad · Registro de Compras (Formato 8.1)',
+          subtitle: `Compras confirmadas y crédito fiscal IGV (${periodLabel})`,
+          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          kpis: [
+            { label: 'Documentos', value: String(accountingData.purchasesAccountingSummary.count) },
+            {
+              label: 'Base Imponible',
+              value: formatPEN(accountingData.purchasesAccountingSummary.baseTotal),
+            },
+            {
+              label: 'IGV Crédito Fiscal',
+              value: formatPEN(accountingData.purchasesAccountingSummary.igvCreditoTotal),
+            },
+            {
+              label: 'Total Aterrizado',
+              value: formatPEN(accountingData.purchasesAccountingSummary.totalLanded),
+            },
+          ],
+          columns: [
+            { header: 'Fecha', width: 25 },
+            { header: 'Tipo', width: 16 },
+            { header: 'Comprobante', width: 26 },
+            { header: 'RUC · Proveedor', width: 49 },
+            { header: 'Base S/', width: 22, align: 'right' },
+            { header: 'IGV CF', width: 21, align: 'right' },
+            { header: 'Total S/', width: 23, align: 'right' },
+          ],
+          rows: pdfRows.map((r) => [
+            r.dateKey,
+            `${r.sunatTypeCode} ${r.docLabel.split(' ')[0]}`,
+            r.documentNumber,
+            `${r.supplierDocNumber} · ${r.supplierName}`,
+            formatPEN(r.baseImponible),
+            formatPEN(r.igvCredito),
+            formatPEN(r.totalLandedPen),
+          ]),
+          totalsRow: [
+            'TOTAL',
+            '',
+            `${accountingData.purchasesAccountingSummary.count} doc.`,
+            '',
+            formatPEN(accountingData.purchasesAccountingSummary.baseTotal),
+            formatPEN(accountingData.purchasesAccountingSummary.igvCreditoTotal),
+            formatPEN(accountingData.purchasesAccountingSummary.totalLanded),
+          ],
+          generatedAtLabel,
+          filename: `contabilidad_registro_compras_${today}.pdf`,
+        });
+      } else if (accountingSubTab === 'igv_resumen') {
+        downloadManagerialReportPdf({
+          headerSubtitle,
+          title: 'Contabilidad · Liquidación Mensual IGV (Débito vs Crédito)',
+          subtitle: `Resumen tributario de ventas fiscales (01/03 - NC 07) frente a facturas de compra (${periodLabel})`,
+          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          kpis: [
+            { label: 'IGV Débito (Ventas)', value: formatPEN(accountingData.igvTotals.igvDebito) },
+            { label: 'IGV Crédito (Compras)', value: formatPEN(accountingData.igvTotals.igvCredito) },
+            {
+              label: accountingData.igvTotals.igvNeto >= 0 ? 'IGV Neto a Pagar' : 'Saldo a Favor',
+              value: formatPEN(Math.abs(accountingData.igvTotals.igvNeto)),
+            },
+            {
+              label: 'Anulados / NC',
+              value: `${accountingData.igvTotals.voidedCount} / ${accountingData.igvTotals.ncCount}`,
+            },
+          ],
+          columns: [
+            { header: 'Mes', width: 20 },
+            { header: 'Doc. Fisc.', width: 18, align: 'right' },
+            { header: 'Anul/NC', width: 18, align: 'right' },
+            { header: 'Base Ventas', width: 26, align: 'right' },
+            { header: 'IGV Débito', width: 25, align: 'right' },
+            { header: 'Base Compras', width: 26, align: 'right' },
+            { header: 'IGV Crédito', width: 24, align: 'right' },
+            { header: 'IGV Neto', width: 25, align: 'right' },
+          ],
+          rows: accountingData.monthlyIgvRows.map((r) => [
+            r.monthKey,
+            String(r.fiscalDocsCount),
+            `${r.voidedCount}/${r.ncCount}`,
+            formatPEN(r.ventasGravadas),
+            formatPEN(r.igvDebito),
+            formatPEN(r.comprasBase),
+            formatPEN(r.igvCredito),
+            formatPEN(r.igvNeto),
+          ]),
+          totalsRow: [
+            'TOTAL',
+            '',
+            `${accountingData.igvTotals.voidedCount}/${accountingData.igvTotals.ncCount}`,
+            formatPEN(accountingData.igvTotals.ventasGravadas),
+            formatPEN(accountingData.igvTotals.igvDebito),
+            formatPEN(accountingData.igvTotals.comprasBase),
+            formatPEN(accountingData.igvTotals.igvCredito),
+            formatPEN(accountingData.igvTotals.igvNeto),
+          ],
+          generatedAtLabel,
+          filename: `contabilidad_resumen_igv_${today}.pdf`,
+        });
+      } else if (accountingSubTab === 'pagos') {
+        downloadManagerialReportPdf({
+          headerSubtitle,
+          title: 'Contabilidad · Conciliación de Medios de Pago y Bancos',
+          subtitle: `Ingresos conciliados por canal de cobro (${periodLabel})`,
+          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          kpis: [
+            { label: 'Total Recaudado', value: formatPEN(accountingData.totalCollected) },
+            {
+              label: 'Recargos Tarjeta',
+              value: formatPEN(accountingData.totalCardSurchargeCollected),
+            },
+            {
+              label: 'Canales Activos',
+              value: String(accountingData.paymentReconciliationRows.length),
+            },
+          ],
+          columns: [
+            { header: 'Medio de Pago', width: 66 },
+            { header: 'Operaciones', width: 26, align: 'right' },
+            { header: 'Recargo Tarj.', width: 32, align: 'right' },
+            { header: 'Total Cobrado S/', width: 34, align: 'right' },
+            { header: '% Part.', width: 24, align: 'right' },
+          ],
+          rows: accountingData.paymentReconciliationRows.map((r) => [
+            r.label,
+            String(r.opsCount),
+            formatPEN(r.cardSurchargeAllocated),
+            formatPEN(r.grossAmount),
+            `${r.sharePct.toFixed(1)}%`,
+          ]),
+          totalsRow: [
+            'TOTAL RECAUDADO',
+            String(accountingData.paymentReconciliationRows.reduce((a, r) => a + r.opsCount, 0)),
+            formatPEN(accountingData.totalCardSurchargeCollected),
+            formatPEN(accountingData.totalCollected),
+            '100.0%',
+          ],
+          generatedAtLabel,
+          filename: `contabilidad_conciliacion_pagos_${today}.pdf`,
+        });
+      } else {
+        const pdfRows = accountingData.salesLedgerAll.slice(0, PDF_DETAIL_ROW_LIMIT);
+        const isCapped = accountingData.salesLedgerAll.length > PDF_DETAIL_ROW_LIMIT;
+        downloadManagerialReportPdf({
+          headerSubtitle,
+          title: 'Contabilidad · Registro de Ventas Electrónico (14.1)',
+          subtitle: isCapped
+            ? `Mostrando ${PDF_DETAIL_ROW_LIMIT} de ${accountingData.salesLedgerAll.length} comprobantes (${periodLabel}). Usa Excel Contable para el 100%.`
+            : `Boletas, Facturas y Notas de Crédito emitidas (${periodLabel})`,
+          metaLines: [
+            `Sede: ${branchLabel} · Periodo: ${periodLabel} · Alcance: ${
+              accountingSalesScope === 'sunat_only' ? 'Solo Boletas, Facturas y NC SUNAT' : 'Incluye Tickets Internos'
+            }`,
+          ],
+          kpis: [
+            { label: 'Op. Gravada Neta', value: formatPEN(accountingData.salesSummary.netBase) },
+            { label: 'IGV Débito 18%', value: formatPEN(accountingData.salesSummary.netIgv) },
+            { label: 'Total Ventas Netas', value: formatPEN(accountingData.salesSummary.netTotal) },
+            {
+              label: 'Doc. / Anul / NC',
+              value: `${accountingData.salesSummary.countTotal} (${accountingData.salesSummary.voidedCount}A · ${accountingData.salesSummary.creditNotesCount}NC)`,
+            },
+          ],
+          columns: [
+            { header: 'Fecha', width: 21 },
+            { header: 'Cod', width: 10 },
+            { header: 'Comprobante', width: 26 },
+            { header: 'Doc. Cliente', width: 22 },
+            { header: 'Cliente', width: 41 },
+            { header: 'Gravado', width: 21, align: 'right' },
+            { header: 'IGV 18%', width: 19, align: 'right' },
+            { header: 'Total S/', width: 22, align: 'right' },
+          ],
+          rows: pdfRows.map((r) => [
+            r.dateKey,
+            r.sunatTypeCode,
+            r.fullNumber,
+            r.customerDocNumber,
+            r.isVoided ? `${r.customerName} [ANULADO]` : r.customerName,
+            formatPEN(r.baseImponible),
+            formatPEN(r.igv),
+            formatPEN(r.total),
+          ]),
+          totalsRow: [
+            'TOTAL',
+            '',
+            `${accountingData.salesSummary.countTotal} doc.`,
+            '',
+            '',
+            formatPEN(accountingData.salesSummary.netBase),
+            formatPEN(accountingData.salesSummary.netIgv),
+            formatPEN(accountingData.salesSummary.netTotal),
+          ],
+          generatedAtLabel,
+          filename: `contabilidad_registro_ventas_${today}.pdf`,
+        });
+      }
     }
   };
 
@@ -1685,8 +2541,10 @@ export function ReportsView({
                     ? 'Cargando periodo...'
                     : exportingExcel
                       ? 'Exportando...'
-                      : tab === 'purchases_cash'
-                        ? 'Exportar Compras (.xlsx)'
+                    : tab === 'purchases_cash'
+                      ? 'Exportar Compras (.xlsx)'
+                      : tab === 'accounting'
+                        ? 'Paquete Contable (.xlsx)'
                         : 'Exportar Excel (.xlsx)'}
                 </button>
               </>
@@ -1707,6 +2565,11 @@ export function ReportsView({
               icon: <AlertTriangle className="w-3.5 h-3.5" />,
             },
             { id: 'kardex', label: 'Kárdex Valorizado', icon: <Boxes className="w-3.5 h-3.5" /> },
+            {
+              id: 'accounting',
+              label: 'Contabilidad / Contador',
+              icon: <Calculator className="w-3.5 h-3.5" />,
+            },
             {
               id: 'sunat_audit',
               label: `Validador SUNAT (${sunatValidation.totalAlerts})`,
@@ -2939,7 +3802,506 @@ export function ReportsView({
           </div>
         )}
 
-        {/* TAB 7: VALIDADOR DE CONSISTENCIA SUNAT */}
+        {/* TAB 7: CONTABILIDAD / CONTADOR */}
+        {tab === 'accounting' && (
+          <div className="space-y-4">
+            <div className={`bg-white border border-slate-200 ${radiusClass} p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3`}>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {[
+                  {
+                    id: 'ventas_ple',
+                    label: `Registro de Ventas 14.1 (${accountingData.salesSummary.countTotal})`,
+                    icon: <ReceiptText className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'compras_ple',
+                    label: `Registro de Compras 8.1 (${accountingData.purchasesAccountingSummary.count})`,
+                    icon: <ShoppingBag className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'igv_resumen',
+                    label: 'Resumen IGV y Anulados/NC',
+                    icon: <Calculator className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'pagos',
+                    label: 'Conciliación Bancos y Caja',
+                    icon: <Landmark className="w-3.5 h-3.5" />,
+                  },
+                ].map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setAccountingSubTab(sub.id as AccountingSubTab)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium cursor-pointer transition-colors ${
+                      accountingSubTab === sub.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {sub.icon}
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+
+              {accountingSubTab === 'ventas_ple' && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-slate-500 font-medium">Alcance:</span>
+                  <button
+                    type="button"
+                    onClick={() => setAccountingSalesScope('sunat_only')}
+                    className={`px-2.5 py-1 rounded-lg border font-medium cursor-pointer ${
+                      accountingSalesScope === 'sunat_only'
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Solo Boletas, Facturas y NC SUNAT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAccountingSalesScope('all')}
+                    className={`px-2.5 py-1 rounded-lg border font-medium cursor-pointer ${
+                      accountingSalesScope === 'all'
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    Todos (incl. Tickets Internos)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {accountingSubTab === 'ventas_ple' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Base Imponible (Op. Gravada)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {formatPEN(accountingData.salesSummary.netBase)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Facturas: {accountingData.salesSummary.facturasCount} · Boletas: {accountingData.salesSummary.boletasCount}
+                    </p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">IGV 18% (Débito Fiscal)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-700">
+                      {formatPEN(accountingData.salesSummary.netIgv)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Descontando {accountingData.salesSummary.creditNotesCount} Notas de Crédito
+                    </p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Importe Total Neto Ventas</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                      {formatPEN(accountingData.salesSummary.netTotal)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Incluye recargo tarjeta: {formatPEN(accountingData.salesSummary.netCardSurcharge)}
+                    </p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Trazabilidad Fiscal</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {accountingData.salesSummary.countTotal} doc.
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Anulados: {accountingData.salesSummary.voidedCount} · NC: {accountingData.salesSummary.creditNotesCount}
+                    </p>
+                  </div>
+                </div>
+
+                <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-xs font-semibold text-slate-900">
+                        Registro de Ventas e Ingresos Electrónico (Formato SUNAT 14.1)
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        Los comprobantes anulados se muestran en S/ 0.00 sin perder correlatividad y las Notas de Crédito (07) restan base e IGV.
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Mostrando {Math.min(150, accountingData.salesLedgerAll.length)} de {accountingData.salesLedgerAll.length} (Excel incluye el 100%)
+                    </span>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2.5 font-semibold">Fecha</th>
+                        <th className="px-3 py-2.5 font-semibold">Tabla 10</th>
+                        <th className="px-3 py-2.5 font-semibold">Comprobante</th>
+                        <th className="px-3 py-2.5 font-semibold">RUC / DNI Cliente</th>
+                        <th className="px-3 py-2.5 font-semibold">Cliente / Razón Social</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">Gravado S/</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">IGV 18%</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">Total S/</th>
+                        <th className="px-3 py-2.5 font-semibold">Estado / PSE</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {accountingData.salesLedgerAll.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                            No hay comprobantes fiscales en el periodo y filtros seleccionados.
+                          </td>
+                        </tr>
+                      ) : (
+                        accountingData.salesLedgerAll.slice(0, 150).map((r) => (
+                          <tr
+                            key={r.id}
+                            className={
+                              r.isVoided
+                                ? 'bg-red-50/40 text-slate-500'
+                                : r.isCreditNote
+                                  ? 'bg-amber-50/40'
+                                  : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="px-3 py-2 font-mono whitespace-nowrap">{r.dateTimeLabel}</td>
+                            <td className="px-3 py-2 font-mono font-semibold">
+                              {r.sunatTypeCode} · {r.docLabel}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                              {r.fullNumber}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-600">
+                              ({r.customerDocCode}) {r.customerDocNumber}
+                            </td>
+                            <td className="px-3 py-2 max-w-[200px] truncate text-slate-800">
+                              {r.customerName}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">{formatPEN(r.baseImponible)}</td>
+                            <td className="px-3 py-2 text-right font-mono">{formatPEN(r.igv)}</td>
+                            <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900">
+                              {formatPEN(r.total)}
+                            </td>
+                            <td className="px-3 py-2 text-[11px]">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded font-semibold ${
+                                  r.isVoided
+                                    ? 'bg-red-100 text-red-700'
+                                    : r.isCreditNote
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {r.statusLabel}
+                              </span>
+                              <span className="ml-1.5 text-slate-500">{r.pseStatusLabel}</span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {accountingSubTab === 'compras_ple' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Compras Contabilizadas</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {accountingData.purchasesAccountingSummary.count}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {accountingData.purchasesAccountingSummary.facturaCount} con Factura (Crédito Fiscal)
+                    </p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Base Imponible Mercadería</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {formatPEN(accountingData.purchasesAccountingSummary.baseTotal)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">Excluye compras anuladas</p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">IGV Crédito Fiscal (Facturas)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                      {formatPEN(accountingData.purchasesAccountingSummary.igvCreditoTotal)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">18% deducible de compras con Factura</p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Total Aterrizado (inc. flete/aduana)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {formatPEN(accountingData.purchasesAccountingSummary.totalLanded)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Gastos adicionales: {formatPEN(accountingData.purchasesAccountingSummary.extraCostsTotal)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                    <h2 className="text-xs font-semibold text-slate-900">
+                      Registro de Compras Electrónico (Formato SUNAT 8.1)
+                    </h2>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      {accountingData.purchaseLedger.length} compras confirmadas
+                    </span>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2.5 font-semibold">Fecha</th>
+                        <th className="px-3 py-2.5 font-semibold">Tipo (T10)</th>
+                        <th className="px-3 py-2.5 font-semibold">N° Comprobante</th>
+                        <th className="px-3 py-2.5 font-semibold">RUC / Doc. Proveedor</th>
+                        <th className="px-3 py-2.5 font-semibold">Proveedor</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">Base S/</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">IGV Créd. Fiscal</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">Gastos Adic.</th>
+                        <th className="px-3 py-2.5 font-semibold text-right">Total Aterrizado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {accountingData.purchaseLedger.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                            Sin compras registradas para los filtros seleccionados.
+                          </td>
+                        </tr>
+                      ) : (
+                        accountingData.purchaseLedger.slice(0, 120).map((r) => (
+                          <tr key={r.id} className="hover:bg-slate-50">
+                            <td className="px-3 py-2 font-mono">{r.dateKey}</td>
+                            <td className="px-3 py-2 font-mono">
+                              {r.sunatTypeCode} · {r.docLabel}
+                            </td>
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-900">
+                              {r.documentNumber}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-600">{r.supplierDocNumber}</td>
+                            <td className="px-3 py-2 text-slate-800 max-w-[200px] truncate">
+                              {r.supplierName}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono">{formatPEN(r.baseImponible)}</td>
+                            <td className="px-3 py-2 text-right font-mono text-emerald-700 font-semibold">
+                              {formatPEN(r.igvCredito)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-600">
+                              {formatPEN(r.extraCostsPen)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono font-semibold text-slate-900">
+                              {formatPEN(r.totalLandedPen)}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {accountingSubTab === 'igv_resumen' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">IGV Débito Fiscal (Boletas/Facturas - NC)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-700">
+                      {formatPEN(accountingData.igvTotals.igvDebito)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Base gravada: {formatPEN(accountingData.igvTotals.ventasGravadas)}
+                    </p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">IGV Crédito Fiscal (Facturas Compra)</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                      {formatPEN(accountingData.igvTotals.igvCredito)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Base compras: {formatPEN(accountingData.igvTotals.comprasBase)}
+                    </p>
+                  </div>
+                  <div
+                    className={`bg-white border ${
+                      accountingData.igvTotals.igvNeto >= 0 ? 'border-slate-300' : 'border-emerald-300'
+                    } ${radiusClass} p-4`}
+                  >
+                    <p className="text-xs text-slate-500">
+                      {accountingData.igvTotals.igvNeto >= 0
+                        ? 'IGV Neto Estimado a Pagar'
+                        : 'Crédito Fiscal a Favor'}
+                    </p>
+                    <p
+                      className={`mt-1.5 text-2xl font-bold font-mono tabular-nums ${
+                        accountingData.igvTotals.igvNeto >= 0 ? 'text-slate-900' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatPEN(Math.abs(accountingData.igvTotals.igvNeto))}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">Débito Fiscal menos Crédito Fiscal</p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Anulados y Notas de Crédito</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {accountingData.igvTotals.voidedCount} / {accountingData.igvTotals.ncCount}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Bajas comunicadas y NC emitidas
+                    </p>
+                  </div>
+                </div>
+
+                <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                    <h2 className="text-xs font-semibold text-slate-900">
+                      Resumen Mensual de IGV (Declaración PDT 621 / SIRE)
+                    </h2>
+                    <span className="text-[11px] text-slate-500">
+                      Excluye tickets internos; aplica Notas de Crédito del periodo
+                    </span>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">Mes Tributario</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Comprobantes</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Anul. / NC</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Base Ventas</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">IGV Débito</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Base Compras</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">IGV Crédito</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">IGV Neto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {accountingData.monthlyIgvRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                            Sin movimientos tributarios en el periodo seleccionado.
+                          </td>
+                        </tr>
+                      ) : (
+                        accountingData.monthlyIgvRows.map((r) => (
+                          <tr key={r.monthKey} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
+                              {r.monthKey}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">{r.fiscalDocsCount}</td>
+                            <td className="px-4 py-2.5 text-right font-mono text-slate-600">
+                              {r.voidedCount} / {r.ncCount}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">{formatPEN(r.ventasGravadas)}</td>
+                            <td className="px-4 py-2.5 text-right font-mono text-amber-700 font-semibold">
+                              {formatPEN(r.igvDebito)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">{formatPEN(r.comprasBase)}</td>
+                            <td className="px-4 py-2.5 text-right font-mono text-emerald-700 font-semibold">
+                              {formatPEN(r.igvCredito)}
+                            </td>
+                            <td
+                              className={`px-4 py-2.5 text-right font-mono font-bold ${
+                                r.igvNeto >= 0 ? 'text-slate-900' : 'text-emerald-700'
+                              }`}
+                            >
+                              {r.igvNeto >= 0
+                                ? formatPEN(r.igvNeto)
+                                : `-${formatPEN(Math.abs(r.igvNeto))} (Favor)`}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {accountingSubTab === 'pagos' && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Total Recaudado en Ventas Válidas</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                      {formatPEN(accountingData.totalCollected)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">Suma de todos los medios de pago</p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Recargos por Tarjeta Cobrados</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {formatPEN(accountingData.totalCardSurchargeCollected)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">Incluido en POS Débito/Crédito</p>
+                  </div>
+                  <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                    <p className="text-xs text-slate-500">Canales de Pago Utilizados</p>
+                    <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
+                      {accountingData.paymentReconciliationRows.length}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">Efectivo, Yape, Plin, Bancos y Tarjetas</p>
+                  </div>
+                </div>
+
+                <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
+                  <div className="px-4 py-3 border-b border-slate-200 bg-slate-50">
+                    <h2 className="text-xs font-semibold text-slate-900">
+                      Conciliación Contable por Medio de Pago y Bancos
+                    </h2>
+                  </div>
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">Medio de Pago / Canal</th>
+                        <th className="px-4 py-2.5 font-semibold">Clasificación</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Operaciones</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Recargo Tarjeta</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Total Cobrado S/</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">% Participación</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {accountingData.paymentReconciliationRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                            Sin cobros registrados en el periodo seleccionado.
+                          </td>
+                        </tr>
+                      ) : (
+                        accountingData.paymentReconciliationRows.map((r) => (
+                          <tr key={r.methodId} className="hover:bg-slate-50">
+                            <td className="px-4 py-2.5 font-semibold text-slate-900">{r.label}</td>
+                            <td className="px-4 py-2.5 text-slate-600">
+                              {r.bucket === 'cash'
+                                ? 'Efectivo en Caja'
+                                : r.bucket === 'card'
+                                  ? 'POS Tarjeta (Banco)'
+                                  : 'Billetera / Transferencia'}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono">{r.opsCount}</td>
+                            <td className="px-4 py-2.5 text-right font-mono text-slate-600">
+                              {formatPEN(r.cardSurchargeAllocated)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-900">
+                              {formatPEN(r.grossAmount)}
+                            </td>
+                            <td className="px-4 py-2.5 text-right font-mono text-emerald-700 font-semibold">
+                              {r.sharePct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 8: VALIDADOR DE CONSISTENCIA SUNAT */}
         {tab === 'sunat_audit' && (
           <div className="space-y-4">
             <div

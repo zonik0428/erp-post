@@ -4,21 +4,32 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
   CreditCard,
   FileCode2,
+  Laptop,
   LayoutGrid,
+  Lock,
+  Moon,
   Package,
   Palette,
   Printer,
   RefreshCw,
   Save,
+  Shield,
+  ShieldCheck,
+  Sliders,
+  Sparkles,
+  Sun,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
 import {
   fetchSunatServerStatus,
+  saveBranchCardSurchargeRule,
   saveBranchCompanyAndTicket,
   saveCompanySettings,
   saveUiPreferences,
@@ -34,12 +45,14 @@ import {
   type TicketTemplateId,
   type UiAccentColor,
   type UiBorderRadius,
+  type UiCardStyle,
   type UiDensity,
   type UiFontScale,
   type UiPosCardSize,
   type UiPosGridColumns,
   type UiPreferences,
   type UiSidebarTheme,
+  type UiThemeMode,
 } from '../types/erp.ts';
 import {
   PrintableReceiptDocument,
@@ -69,6 +82,54 @@ const ACCENT_OPTIONS: { id: UiAccentColor; label: string; swatch: string }[] = [
   { id: 'amber', label: 'Ámbar Cálido', swatch: 'bg-amber-600' },
 ];
 
+const THEME_MODE_OPTIONS: { id: UiThemeMode; label: string; description: string; icon: React.ReactNode }[] = [
+  {
+    id: 'light',
+    label: 'Modo Claro',
+    description: 'Contraste nítido para turnos diurnos o tiendas iluminadas',
+    icon: <Sun className="w-4 h-4 text-amber-500" />,
+  },
+  {
+    id: 'dark',
+    label: 'Modo Oscuro Total',
+    description: 'Fondo grafito/negro en toda la aplicación para reducir fatiga visual',
+    icon: <Moon className="w-4 h-4 text-indigo-400" />,
+  },
+  {
+    id: 'auto',
+    label: 'Automático',
+    description: 'Sincronizado con la preferencia del sistema operativo de cada dispositivo',
+    icon: <Laptop className="w-4 h-4 text-slate-400" />,
+  },
+];
+
+const CARD_STYLE_OPTIONS: { id: UiCardStyle; label: string; description: string; swatch: string }[] = [
+  {
+    id: 'pure_white',
+    label: 'Blanco Puro',
+    description: 'Fondo blanco estándar limpio y minimalista',
+    swatch: 'bg-white border-slate-300',
+  },
+  {
+    id: 'soft_gray',
+    label: 'Gris Suave',
+    description: 'Fondo tenue que reduce el deslumbramiento ocular',
+    swatch: 'bg-slate-100 border-slate-300',
+  },
+  {
+    id: 'high_contrast',
+    label: 'Alto Contraste',
+    description: 'Bordes oscuros reforzados para pantallas táctiles POS',
+    swatch: 'bg-white border-slate-900 border-2',
+  },
+  {
+    id: 'accent_tint',
+    label: 'Tinte Acento',
+    description: 'Matiz translúcido suave con el color institucional activo',
+    swatch: 'bg-indigo-50/70 border-indigo-300',
+  },
+];
+
 export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceViewProps) {
   const { profile, can } = useAuth();
   const { companySettings, uiPreferences, accent, radiusClass } = useUiSettings();
@@ -76,6 +137,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
   const [section, setSection] = useState<SettingsSection>('hub');
   const [saving, setSaving] = useState(false);
+  const [savingBranchSurcharge, setSavingBranchSurcharge] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
@@ -105,9 +167,23 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     ticketPaperSize: companySettings.ticketPaperSize || '80mm',
     cardSurchargeEnabled: companySettings.cardSurchargeEnabled !== false,
     cardSurchargePercent: companySettings.cardSurchargePercent ?? 5,
+    allowNegativeStock: Boolean(companySettings.allowNegativeStock),
+    maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
+    autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
+    allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
     pseProvider: companySettings.pseProvider,
     pseMode: companySettings.pseMode,
     pseEndpointUrl: companySettings.pseEndpointUrl,
+  });
+
+  const [branchSurchargeOverride, setBranchSurchargeOverride] = useState<{
+    enabled: boolean;
+    percent: number;
+    useCustom: boolean;
+  }>({
+    enabled: true,
+    percent: 5,
+    useCustom: false,
   });
 
   const [branchTicketForm, setBranchTicketForm] = useState<{
@@ -137,6 +213,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [uiForm, setUiForm] = useState<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>({
     accentColor: uiPreferences.accentColor,
     sidebarTheme: uiPreferences.sidebarTheme,
+    themeMode: uiPreferences.themeMode || 'light',
+    cardStyle: uiPreferences.cardStyle || 'pure_white',
+    interactiveHoverEffects: uiPreferences.interactiveHoverEffects !== false,
     density: uiPreferences.density,
     fontScale: uiPreferences.fontScale,
     borderRadius: uiPreferences.borderRadius,
@@ -160,6 +239,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       ticketPaperSize: companySettings.ticketPaperSize || '80mm',
       cardSurchargeEnabled: companySettings.cardSurchargeEnabled !== false,
       cardSurchargePercent: companySettings.cardSurchargePercent ?? 5,
+      allowNegativeStock: Boolean(companySettings.allowNegativeStock),
+      maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
+      autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
+      allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
       pseProvider: companySettings.pseProvider,
       pseMode: companySettings.pseMode,
       pseEndpointUrl: companySettings.pseEndpointUrl,
@@ -180,12 +263,28 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       ticketTemplate: resolved.ticketTemplate || 'classic',
       ticketPaperSize: resolved.ticketPaperSize || '80mm',
     });
+    if (selectedBranch) {
+      const hasCustom = typeof selectedBranch.cardSurchargeEnabled === 'boolean';
+      setBranchSurchargeOverride({
+        enabled: hasCustom
+          ? Boolean(selectedBranch.cardSurchargeEnabled)
+          : companySettings.cardSurchargeEnabled !== false,
+        percent:
+          typeof selectedBranch.cardSurchargePercent === 'number'
+            ? selectedBranch.cardSurchargePercent
+            : (companySettings.cardSurchargePercent ?? 5),
+        useCustom: hasCustom,
+      });
+    }
   }, [selectedBranch, companySettings]);
 
   useEffect(() => {
     setUiForm({
       accentColor: uiPreferences.accentColor,
       sidebarTheme: uiPreferences.sidebarTheme,
+      themeMode: uiPreferences.themeMode || 'light',
+      cardStyle: uiPreferences.cardStyle || 'pure_white',
+      interactiveHoverEffects: uiPreferences.interactiveHoverEffects !== false,
       density: uiPreferences.density,
       fontScale: uiPreferences.fontScale,
       borderRadius: uiPreferences.borderRadius,
@@ -274,13 +373,39 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         type: 'ok',
         text:
           section === 'pos_billing'
-            ? 'Configuración de recargo por tarjeta guardada en tiempo real.'
+            ? 'Reglas operativas y recargo por tarjeta guardados en tiempo real para todas las cajas.'
             : 'Configuración SUNAT guardada en tiempo real.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveBranchSurcharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !canEdit || !selectedBranch) return;
+    setSavingBranchSurcharge(true);
+    setFeedback(null);
+    try {
+      await saveBranchCardSurchargeRule({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        branch: selectedBranch,
+        cardSurchargeEnabled: branchSurchargeOverride.enabled,
+        cardSurchargePercent: branchSurchargeOverride.percent,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Regla de recargo guardada para sede ${selectedBranch.code} (${selectedBranch.name}): ${
+          branchSurchargeOverride.enabled ? `${branchSurchargeOverride.percent}%` : 'desactivado'
+        }.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'err', text: extractReadableError(err) });
+    } finally {
+      setSavingBranchSurcharge(false);
     }
   };
 
@@ -297,7 +422,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       });
       setFeedback({
         type: 'ok',
-        text: 'Personalización de interfaz aplicada a toda la plataforma.',
+        text: 'Personalización de interfaz aplicada a toda la plataforma en tiempo real.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -322,13 +447,19 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   }> = [
     {
       id: 'appearance_theme',
-      title: 'Colores, Tema y Tipografía',
+      title: 'Colores, Modo Oscuro y Tema',
       description:
-        'Personaliza el color de acento principal, estilo de barra lateral, densidad, bordes redondeados, tamaño de fuente y subtítulo corporativo.',
-      badge: 'Interfaz Global',
+        'Modo oscuro total (claro, oscuro o automático), estilo y fondo de tarjetas (blanco puro, gris suave, alto contraste o tinte acento), efectos de elevación y zoom, colores y tipografía.',
+      badge: 'Personalización Visual',
       icon: <Palette className="w-5 h-5 text-indigo-700" />,
       accentBg: 'bg-indigo-50 border-indigo-200/70',
-      summary: `${activeAccentLabel} · Escala ${uiForm.fontScale === 'large' ? '15px' : '14px'}`,
+      summary: `${
+        uiForm.themeMode === 'dark'
+          ? 'Modo Oscuro'
+          : uiForm.themeMode === 'auto'
+            ? 'Auto (Sistema)'
+            : 'Modo Claro'
+      } · ${activeAccentLabel} · Escala ${uiForm.fontScale === 'large' ? '15px' : '14px'}`,
     },
     {
       id: 'appearance_pos',
@@ -346,6 +477,22 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           : uiForm.posCardSize === 'standard'
             ? 'Estándar'
             : 'Grande'
+      }`,
+    },
+    {
+      id: 'pos_billing',
+      title: 'Reglas Operativas y Cobros POS',
+      description:
+        'Reglas con 1 clic: permitir o bloquear venta con stock 0, recargo por tarjeta configurable (global y por sede), descuento máximo sin PIN, cobro e impresión rápida.',
+      badge: 'Reglas Operativas',
+      icon: <CreditCard className="w-5 h-5 text-violet-700" />,
+      accentBg: 'bg-violet-50 border-violet-200/70',
+      summary: `${
+        companyForm.allowNegativeStock ? 'Stock 0 libre' : 'Stock 0 bloqueado'
+      } · Recargo ${
+        companyForm.cardSurchargeEnabled !== false
+          ? `${companyForm.cardSurchargePercent ?? 5}%`
+          : 'desactivado'
       }`,
     },
     {
@@ -373,19 +520,6 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         TICKET_PAPER_SIZE_OPTIONS.find((p) => p.id === branchTicketForm.ticketPaperSize)?.label ||
         '80mm'
       }`,
-    },
-    {
-      id: 'pos_billing',
-      title: 'Cobros POS y Recargo Tarjeta',
-      description:
-        'Activa o desactiva el recargo automático para pagos con tarjeta de débito/crédito y define el porcentaje aplicable en caja.',
-      badge: 'Cobros POS',
-      icon: <CreditCard className="w-5 h-5 text-violet-700" />,
-      accentBg: 'bg-violet-50 border-violet-200/70',
-      summary:
-        companyForm.cardSurchargeEnabled !== false
-          ? `Recargo ${companyForm.cardSurchargePercent ?? 5}% automático`
-          : 'Sin recargo por tarjeta',
     },
     {
       id: 'pse_sunat',
@@ -591,7 +725,122 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           onSubmit={handleSaveAppearance}
           className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
         >
-          <div>
+          {/* MODO OSCURO TOTAL */}
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                  <Moon className="w-4 h-4 text-indigo-700" />
+                  Modo Oscuro Total (Toda la plataforma)
+                </h2>
+                <p className="text-slate-500 mt-0.5">
+                  Aplica el tema oscuro a todas las vistas, tarjetas, tablas, modales e inputs del ERP.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0 self-start sm:self-auto">
+                {uiForm.themeMode === 'dark'
+                  ? 'Oscuro Activo'
+                  : uiForm.themeMode === 'auto'
+                    ? 'Auto (Sistema)'
+                    : 'Claro Activo'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {THEME_MODE_OPTIONS.map((opt) => {
+                const selected = uiForm.themeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => setUiForm((p) => ({ ...p, themeMode: opt.id }))}
+                    className={`p-3.5 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                      selected
+                        ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:-translate-y-0.5'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="w-7 h-7 rounded-lg bg-slate-100 flex items-center justify-center">
+                        {opt.icon}
+                      </div>
+                      {selected && <Check className="w-4 h-4 text-slate-900" />}
+                    </div>
+                    <span className="font-semibold text-slate-900 block">{opt.label}</span>
+                    <span className="text-[11px] text-slate-500 block mt-1 leading-snug">
+                      {opt.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* ESTILO Y FONDO DE TARJETAS (CARDS) */}
+          <div className="space-y-3 pt-5 border-t border-slate-200">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-slate-700" />
+                Estilo y Fondo de Tarjetas (Cards)
+              </h2>
+              <p className="text-slate-500 mt-0.5">
+                Personaliza la superficie visual de las tarjetas de información, métricas y módulos.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {CARD_STYLE_OPTIONS.map((opt) => {
+                const selected = uiForm.cardStyle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => setUiForm((p) => ({ ...p, cardStyle: opt.id }))}
+                    className={`p-3.5 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
+                      selected
+                        ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:-translate-y-0.5'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className={`w-8 h-8 rounded-lg ${opt.swatch}`} />
+                      {selected && <Check className="w-4 h-4 text-slate-900" />}
+                    </div>
+                    <span className="font-semibold text-slate-900 block">{opt.label}</span>
+                    <span className="text-[11px] text-slate-500 block mt-1 leading-snug">
+                      {opt.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* EFECTO INTERACTIVO DE ELEVACIÓN Y ZOOM */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                Efecto interactivo de zoom suave y elevación
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Al pasar el cursor sobre los módulos del menú lateral y las tarjetas del sistema, aplica micro-animaciones fluidas de elevación.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-semibold text-slate-800 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                disabled={!canEdit}
+                checked={uiForm.interactiveHoverEffects !== false}
+                onChange={(e) =>
+                  setUiForm((p) => ({ ...p, interactiveHoverEffects: e.target.checked }))
+                }
+              />
+              {uiForm.interactiveHoverEffects !== false ? 'Activo' : 'Desactivado'}
+            </label>
+          </div>
+
+          <div className="pt-5 border-t border-slate-200">
             <h2 className="text-sm font-semibold text-slate-900">Color de acento principal</h2>
             <p className="text-slate-500 mt-0.5">
               Define el color de botones principales, enlaces activos e indicadores del ERP.
@@ -937,116 +1186,409 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         </form>
       )}
 
-      {/* APARTADO 2B: COBROS POS Y RECARGO POR TARJETA */}
+      {/* APARTADO 2B: REGLAS OPERATIVAS DEL NEGOCIO Y COBROS POS */}
       {section === 'pos_billing' && (
-        <form
-          onSubmit={handleSaveCompany}
-          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs max-w-3xl`}
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+        <div className="space-y-6 max-w-4xl">
+          {/* FORMULARIO 1: REGLAS OPERATIVAS GLOBALES (1 CLIC) */}
+          <form
+            onSubmit={handleSaveCompany}
+            className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
+          >
             <div>
-              <p className="text-sm font-semibold text-slate-900">
-                Recargo por pago con tarjeta (Débito / Crédito)
-              </p>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Cuando está activo, el POS agrega el porcentaje configurado al seleccionar tarjeta e imprime la línea de recargo en boletas, facturas y tickets.
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-violet-700" />
+                  Reglas Operativas del Punto de Venta (Sincronizadas para todas las cajas)
+                </h2>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-violet-50 text-violet-800 border border-violet-200">
+                  Control en tiempo real
+                </span>
+              </div>
+              <p className="text-slate-500 mt-0.5">
+                Ajusta las políticas comerciales con un solo clic. Los cambios aplican de forma instantánea a todas las terminales de venta.
               </p>
             </div>
-            <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-white border border-slate-300 cursor-pointer shrink-0 font-semibold text-slate-800">
-              <input
-                type="checkbox"
-                disabled={!canEdit}
-                checked={companyForm.cardSurchargeEnabled !== false}
-                onChange={(e) =>
-                  setCompanyForm((p) => ({ ...p, cardSurchargeEnabled: e.target.checked }))
-                }
-              />
-              {companyForm.cardSurchargeEnabled !== false ? 'Activado' : 'Desactivado'}
-            </label>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-start">
-            <div className="space-y-2">
-              <label className="block font-semibold text-slate-800">
-                Porcentaje de recargo (%)
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={25}
-                step={0.1}
-                disabled={!canEdit || companyForm.cardSurchargeEnabled === false}
-                value={companyForm.cardSurchargePercent ?? 5}
-                onChange={(e) => {
-                  const val = Math.min(25, Math.max(0, Number(e.target.value) || 0));
-                  setCompanyForm((p) => ({ ...p, cardSurchargePercent: val }));
-                }}
-                className="w-full px-3 py-2.5 font-mono text-sm font-semibold border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
-              />
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {[0, 3, 3.5, 4, 5, 6].map((pct) => (
-                  <button
-                    key={pct}
-                    type="button"
-                    disabled={!canEdit || companyForm.cardSurchargeEnabled === false}
-                    onClick={() => setCompanyForm((p) => ({ ...p, cardSurchargePercent: pct }))}
-                    className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-medium cursor-pointer disabled:opacity-45 ${
-                      Number(companyForm.cardSurchargePercent ?? 5) === pct
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                    }`}
-                  >
-                    {pct}%
-                  </button>
-                ))}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* REGLA 1: VENTA CON STOCK 0 */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Package className="w-4 h-4 text-slate-700" />
+                      Permitir venta con stock 0 (negativo)
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        companyForm.allowNegativeStock
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {companyForm.allowNegativeStock ? 'Permitido' : 'Bloqueado'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Si está activo, los cajeros pueden registrar ventas aun si el stock marca 0 unidades (útil para mercadería recién descargada). Si está desactivado, el POS bloquea la venta al agotarse el producto.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={Boolean(companyForm.allowNegativeStock)}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, allowNegativeStock: e.target.checked }))
+                    }
+                  />
+                  {companyForm.allowNegativeStock ? 'Venta libre activada' : 'Bloquear sin stock'}
+                </label>
+              </div>
+
+              {/* REGLA 2: IMPRESIÓN AUTOMÁTICA DE TICKET */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Printer className="w-4 h-4 text-slate-700" />
+                      Impresión automática de ticket al cobrar
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        companyForm.autoPrintReceiptOnSale
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {companyForm.autoPrintReceiptOnSale ? 'Automática' : 'Manual'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Al confirmar el cobro en caja, abre inmediatamente el diálogo de impresión térmica del navegador para entrega veloz al cliente.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={Boolean(companyForm.autoPrintReceiptOnSale)}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, autoPrintReceiptOnSale: e.target.checked }))
+                    }
+                  />
+                  {companyForm.autoPrintReceiptOnSale ? 'Auto-impresión activa' : 'Preguntar / Manual'}
+                </label>
+              </div>
+
+              {/* REGLA 3: DESCUENTO MÁXIMO DIRECTO SIN PIN */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Lock className="w-4 h-4 text-slate-700" />
+                      Descuento máximo sin PIN de supervisor
+                    </span>
+                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                      {Number(companyForm.maxDiscountWithoutPinPercent ?? 0) === 0
+                        ? 'PIN siempre requerido'
+                        : `Hasta ${companyForm.maxDiscountWithoutPinPercent}% directo`}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Si se fija en 0%, cualquier descuento exigirá el PIN de un Encargado o Administrador. Si se fija por ejemplo en 5%, el vendedor puede descontar hasta 5% directo y el PIN solo se exigirá si supera ese porcentaje.
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.5}
+                      disabled={!canEdit}
+                      value={companyForm.maxDiscountWithoutPinPercent ?? 0}
+                      onChange={(e) => {
+                        const val = Math.min(100, Math.max(0, Number(e.target.value) || 0));
+                        setCompanyForm((p) => ({ ...p, maxDiscountWithoutPinPercent: val }));
+                      }}
+                      className="w-24 px-3 py-1.5 font-mono text-sm font-semibold border border-slate-300 rounded-lg bg-white"
+                    />
+                    <span className="text-xs font-semibold text-slate-600">% directo</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[0, 3, 5, 10, 15, 20].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() =>
+                          setCompanyForm((p) => ({ ...p, maxDiscountWithoutPinPercent: pct }))
+                        }
+                        className={`px-2 py-0.5 rounded border font-mono text-[11px] font-medium cursor-pointer ${
+                          Number(companyForm.maxDiscountWithoutPinPercent ?? 0) === pct
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pct === 0 ? '0% (Exigir PIN)' : `${pct}%`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* REGLA 4: EDITAR PRECIO UNITARIO EN POS */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Zap className="w-4 h-4 text-slate-700" />
+                      Permitir editar precio unitario en POS
+                    </span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        companyForm.allowManualUnitPriceEditInPos
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {companyForm.allowManualUnitPriceEditInPos ? 'Edición libre' : 'Precios fijos'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Habilita que el cajero modifique el precio por unidad directamente en la fila del producto en el carrito (para acuerdos por volumen o remates autorizados).
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={Boolean(companyForm.allowManualUnitPriceEditInPos)}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({
+                        ...p,
+                        allowManualUnitPriceEditInPos: e.target.checked,
+                      }))
+                    }
+                  />
+                  {companyForm.allowManualUnitPriceEditInPos
+                    ? 'Edición de precio activa'
+                    : 'Bloquear precio de lista'}
+                </label>
               </div>
             </div>
 
-            <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                Simulación de cobro (Venta base S/ 100.00)
-              </p>
-              {(() => {
-                const enabled = companyForm.cardSurchargeEnabled !== false;
-                const pct = enabled
-                  ? Math.min(25, Math.max(0, Number(companyForm.cardSurchargePercent ?? 5) || 0))
-                  : 0;
-                const gross =
-                  pct > 0
-                    ? Math.max(100, Math.round((Math.round(100 * (1 + pct / 100) * 10) / 10) * 100) / 100)
-                    : 100;
-                const fee = Math.round((gross - 100) * 100) / 100;
-                return (
-                  <div className="space-y-1 text-xs font-mono">
-                    <div className="flex justify-between text-slate-600">
-                      <span>Base carrito:</span>
-                      <span>S/ 100.00</span>
-                    </div>
-                    <div className="flex justify-between text-amber-800">
-                      <span>Recargo tarjeta ({pct}%):</span>
-                      <span>+S/ {fee.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between pt-1.5 border-t border-slate-200 font-bold text-slate-900 text-sm">
-                      <span>Total a cobrar:</span>
-                      <span>S/ {gross.toFixed(2)}</span>
+            {/* RECARGO GLOBAL POR PAGO CON TARJETA */}
+            <div className="pt-6 border-t border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-4 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                    <CreditCard className="w-4 h-4 text-violet-700" />
+                    Recargo por pago con tarjeta (Configuración Global)
+                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Cuando está activo, el POS agrega el porcentaje configurado al seleccionar pago con tarjeta e imprime la línea de recargo en comprobantes.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-lg bg-white border border-slate-300 cursor-pointer shrink-0 font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={companyForm.cardSurchargeEnabled !== false}
+                    onChange={(e) =>
+                      setCompanyForm((p) => ({ ...p, cardSurchargeEnabled: e.target.checked }))
+                    }
+                  />
+                  {companyForm.cardSurchargeEnabled !== false ? 'Recargo Activo' : 'Desactivado'}
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-start">
+                <div className="space-y-2">
+                  <label className="block font-semibold text-slate-800">
+                    Porcentaje de recargo global (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={25}
+                    step={0.1}
+                    disabled={!canEdit || companyForm.cardSurchargeEnabled === false}
+                    value={companyForm.cardSurchargePercent ?? 5}
+                    onChange={(e) => {
+                      const val = Math.min(25, Math.max(0, Number(e.target.value) || 0));
+                      setCompanyForm((p) => ({ ...p, cardSurchargePercent: val }));
+                    }}
+                    className="w-full px-3 py-2.5 font-mono text-sm font-semibold border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {[0, 3, 3.5, 4, 5, 6].map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        disabled={!canEdit || companyForm.cardSurchargeEnabled === false}
+                        onClick={() => setCompanyForm((p) => ({ ...p, cardSurchargePercent: pct }))}
+                        className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-medium cursor-pointer disabled:opacity-45 ${
+                          Number(companyForm.cardSurchargePercent ?? 5) === pct
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Simulación de cobro (Venta base S/ 100.00)
+                  </p>
+                  {(() => {
+                    const enabled = companyForm.cardSurchargeEnabled !== false;
+                    const pct = enabled
+                      ? Math.min(25, Math.max(0, Number(companyForm.cardSurchargePercent ?? 5) || 0))
+                      : 0;
+                    const gross =
+                      pct > 0
+                        ? Math.max(
+                            100,
+                            Math.round((Math.round(100 * (1 + pct / 100) * 10) / 10) * 100) / 100
+                          )
+                        : 100;
+                    const fee = Math.round((gross - 100) * 100) / 100;
+                    return (
+                      <div className="space-y-1 text-xs font-mono">
+                        <div className="flex justify-between text-slate-600">
+                          <span>Base carrito:</span>
+                          <span>S/ 100.00</span>
+                        </div>
+                        <div className="flex justify-between text-amber-800">
+                          <span>Recargo tarjeta ({pct}%):</span>
+                          <span>+S/ {fee.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between pt-1.5 border-t border-slate-200 font-bold text-slate-900 text-sm">
+                          <span>Total a cobrar:</span>
+                          <span>S/ {gross.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-3 border-t border-slate-200">
+              <button
+                type="submit"
+                disabled={!canEdit || saving}
+                className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
+              >
+                <Save className="w-4 h-4" />
+                {saving ? 'Guardando políticas...' : 'Guardar reglas operativas globales'}
+              </button>
+            </div>
+          </form>
+
+          {/* FORMULARIO 2: SOBRESCRITURA DE RECARGO ESPECÍFICO POR SEDE */}
+          {branches.length > 0 && selectedBranch && (
+            <form
+              onSubmit={handleSaveBranchSurcharge}
+              className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-sky-700" />
+                    Sobrescritura de recargo por tarjeta para {selectedBranch.code} ({selectedBranch.name})
+                  </h3>
+                  <p className="text-slate-500 mt-0.5">
+                    Opcionalmente define un recargo exclusivo para esta sede (por ejemplo, 0% o 3% si tiene terminal POS bancario negociado con menor comisión).
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                  {selectedBranch.code}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-xl bg-sky-50/50 border border-sky-200/70 items-center">
+                <div className="sm:col-span-2 space-y-1">
+                  <p className="font-semibold text-slate-900">Estado de recargo en {selectedBranch.code}</p>
+                  <p className="text-[11px] text-slate-600">
+                    {branchSurchargeOverride.enabled
+                      ? `Aplicando ${branchSurchargeOverride.percent}% de recargo con tarjeta en esta sede.`
+                      : 'Sin recargo con tarjeta en esta sede (cobro 1:1).'}
+                  </p>
+                </div>
+                <label className="inline-flex items-center justify-end gap-2 px-3 py-2 rounded-lg bg-white border border-slate-300 font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={branchSurchargeOverride.enabled}
+                    onChange={(e) =>
+                      setBranchSurchargeOverride((p) => ({ ...p, enabled: e.target.checked }))
+                    }
+                  />
+                  {branchSurchargeOverride.enabled ? 'Activo en sede' : 'Desactivado'}
+                </label>
+              </div>
+
+              {branchSurchargeOverride.enabled && (
+                <div className="space-y-2">
+                  <label className="block font-semibold text-slate-800">
+                    Porcentaje para {selectedBranch.code} (%)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      type="number"
+                      min={0}
+                      max={25}
+                      step={0.1}
+                      disabled={!canEdit}
+                      value={branchSurchargeOverride.percent}
+                      onChange={(e) => {
+                        const val = Math.min(25, Math.max(0, Number(e.target.value) || 0));
+                        setBranchSurchargeOverride((p) => ({ ...p, percent: val }));
+                      }}
+                      className="w-28 px-3 py-2 font-mono text-sm font-semibold border border-slate-300 rounded-lg bg-white"
+                    />
+                    <div className="flex flex-wrap gap-1.5">
+                      {[0, 3, 3.5, 4, 5, 6].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          disabled={!canEdit}
+                          onClick={() => setBranchSurchargeOverride((p) => ({ ...p, percent: pct }))}
+                          className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-medium cursor-pointer ${
+                            Number(branchSurchargeOverride.percent) === pct
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
                     </div>
                   </div>
-                );
-              })()}
-            </div>
-          </div>
+                </div>
+              )}
 
-          <div className="flex justify-end pt-3 border-t border-slate-200">
-            <button
-              type="submit"
-              disabled={!canEdit || saving}
-              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
-            >
-              <Save className="w-4 h-4" />
-              {saving ? 'Guardando...' : 'Guardar regla de recargo'}
-            </button>
-          </div>
-        </form>
+              <div className="flex justify-end pt-3 border-t border-slate-200">
+                <button
+                  type="submit"
+                  disabled={!canEdit || savingBranchSurcharge}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-sky-700 text-white hover:bg-sky-600 disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingBranchSurcharge
+                    ? 'Guardando...'
+                    : `Guardar recargo específico para ${selectedBranch.code}`}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
 
       {/* APARTADO 3: EMPRESA Y DATOS FISCALES POR SEDE */}

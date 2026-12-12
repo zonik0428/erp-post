@@ -15,7 +15,9 @@ import {
   Printer,
   QrCode,
   ReceiptText,
+  RefreshCw,
   Search,
+  Send,
   ShieldCheck,
   Unlock,
   UserPlus,
@@ -164,6 +166,13 @@ export function CashControlSalesView({
   const [ncRestock, setNcRestock] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sunatBatchProgress, setSunatBatchProgress] = useState<{
+    current: number;
+    total: number;
+    currentNumber: string;
+    accepted: number;
+    failed: number;
+  } | null>(null);
 
   // Filtros de turnos
   const [sessionSearch, setSessionSearch] = useState('');
@@ -1813,6 +1822,92 @@ export function CashControlSalesView({
             </div>
           )}
 
+          {/* Envío masivo a SUNAT de documentos pendientes / observados */}
+          {(() => {
+            const retryableDocs = sunatDocuments.filter(
+              (d) =>
+                (d.pseStatus === 'pending_send' || d.pseStatus === 'observed') &&
+                d.documentType !== 'nota_credito'
+            );
+            const retryableWithNc = sunatDocuments.filter(
+              (d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed'
+            );
+            const docsToResend = retryableWithNc.length > 0 ? retryableWithNc : retryableDocs;
+            if (!canSunatCreate && !sunatBatchProgress) return null;
+            if (docsToResend.length === 0 && !sunatBatchProgress) return null;
+
+            return (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-amber-900">
+                  <p className="font-semibold">
+                    {sunatBatchProgress
+                      ? `Reenviando a SUNAT (${sunatBatchProgress.current} de ${sunatBatchProgress.total}): ${sunatBatchProgress.currentNumber}`
+                      : `Tienes ${docsToResend.length} comprobante(s) pendiente(s) u observado(s) listos para envío masivo`}
+                  </p>
+                  <p className="text-[11px] text-amber-800/80 mt-0.5">
+                    {sunatBatchProgress
+                      ? `Aceptados: ${sunatBatchProgress.accepted} · Con observación/error: ${sunatBatchProgress.failed}`
+                      : 'Evita reenviar uno por uno tras cortes de red: reintenta todos en secuencia con un clic.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || Boolean(sunatBatchProgress) || docsToResend.length === 0}
+                  onClick={async () => {
+                    if (!profile || docsToResend.length === 0) return;
+                    setBusy(true);
+                    setFeedback(null);
+                    let accepted = 0;
+                    let failed = 0;
+                    try {
+                      for (let i = 0; i < docsToResend.length; i += 1) {
+                        const docItem = docsToResend[i];
+                        setSunatBatchProgress({
+                          current: i + 1,
+                          total: docsToResend.length,
+                          currentNumber: docItem.fullNumber,
+                          accepted,
+                          failed,
+                        });
+                        try {
+                          const resolved = resolveCompanyForBranch(docItem.branchId, docItem.branchCode);
+                          const res = await resendSunatDocument({
+                            docRecord: docItem,
+                            company: { ...resolved.company, updatedByUid: profile.uid },
+                            branch: resolved.branch,
+                            actorUid: profile.uid,
+                            actorName: profile.fullName,
+                          });
+                          if (res.pseStatus === 'sent_accepted') accepted += 1;
+                          else failed += 1;
+                        } catch {
+                          failed += 1;
+                        }
+                      }
+                      setFeedback({
+                        type: failed === 0 ? 'ok' : 'err',
+                        text: `Envío masivo SUNAT completado: ${accepted} aceptados y ${failed} con observación/pendiente (de ${docsToResend.length}).`,
+                      });
+                    } finally {
+                      setSunatBatchProgress(null);
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-amber-700 rounded-lg hover:bg-amber-600 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  {sunatBatchProgress ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  {sunatBatchProgress
+                    ? `Enviando ${sunatBatchProgress.current}/${sunatBatchProgress.total}...`
+                    : `Reenviar todos los pendientes/observados (${docsToResend.length})`}
+                </button>
+              </div>
+            );
+          })()}
+
           {/* Ventas Boleta/Factura pendientes de generar registro SUNAT */}
           {(() => {
             const linkedSaleIds = new Set(sunatDocuments.map((d) => d.saleId));
@@ -1825,9 +1920,60 @@ export function CashControlSalesView({
             if (unlinkedFiscalSales.length === 0) return null;
             return (
               <div className="bg-white border border-amber-200 rounded-lg p-4 space-y-2.5">
-                <p className="text-xs font-semibold text-amber-800">
-                  Comprobantes fiscales pendientes de envío al PSE ({unlinkedFiscalSales.length})
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-amber-800">
+                    Comprobantes fiscales pendientes de emisión inicial al PSE ({unlinkedFiscalSales.length})
+                  </p>
+                  {canSunatCreate && unlinkedFiscalSales.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={busy || Boolean(sunatBatchProgress)}
+                      onClick={async () => {
+                        if (!profile) return;
+                        setBusy(true);
+                        let ok = 0;
+                        let errCount = 0;
+                        try {
+                          for (let i = 0; i < unlinkedFiscalSales.length; i += 1) {
+                            const s = unlinkedFiscalSales[i];
+                            setSunatBatchProgress({
+                              current: i + 1,
+                              total: unlinkedFiscalSales.length,
+                              currentNumber: s.fullNumber,
+                              accepted: ok,
+                              failed: errCount,
+                            });
+                            try {
+                              const resolved = resolveCompanyForBranch(s.branchId, s.branchCode);
+                              const res = await emitSunatDocumentForSale({
+                                sale: s,
+                                company: { ...resolved.company, updatedByUid: profile.uid },
+                                branch: resolved.branch,
+                                actorUid: profile.uid,
+                                actorName: profile.fullName,
+                              });
+                              if (res?.pseStatus === 'sent_accepted') ok += 1;
+                              else errCount += 1;
+                            } catch {
+                              errCount += 1;
+                            }
+                          }
+                          setFeedback({
+                            type: errCount === 0 ? 'ok' : 'err',
+                            text: `Emisión masiva PSE completada: ${ok} aceptados, ${errCount} pendientes/error.`,
+                          });
+                        } finally {
+                          setSunatBatchProgress(null);
+                          setBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Emitir todos ({unlinkedFiscalSales.length})
+                    </button>
+                  )}
+                </div>
                 <div className="flex flex-wrap gap-2">
                   {unlinkedFiscalSales.slice(0, 8).map((s) => (
                     <button

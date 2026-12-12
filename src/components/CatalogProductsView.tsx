@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Barcode,
   CheckCircle2,
+  Copy,
   Download,
   Edit3,
   FileSpreadsheet,
@@ -11,6 +13,7 @@ import {
   Pause,
   Play,
   Plus,
+  Printer,
   Search,
   Sparkles,
   Tag,
@@ -20,6 +23,13 @@ import {
 } from 'lucide-react';
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useUiSettings } from '../context/UiSettingsContext.tsx';
+import {
+  downloadBarcodeLabelsPdf,
+  encodeCode128B,
+  type BarcodeLabelFormat,
+  type BarcodeLabelItem,
+} from '../lib/barcodeLabels.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
 import {
@@ -103,6 +113,7 @@ export function CatalogProductsView({
   productPacks = [],
 }: CatalogProductsViewProps) {
   const { profile, can } = useAuth();
+  const { companySettings } = useUiSettings();
   const canCreate = Boolean(profile?.isSuperAdmin) || can('productos', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('productos', 'editar');
   const canExport = Boolean(profile?.isSuperAdmin) || can('productos', 'exportar');
@@ -218,6 +229,15 @@ export function CatalogProductsView({
   const [pausedAtIndex, setPausedAtIndex] = useState<number | null>(null);
   const [importErrors, setImportErrors] = useState<{ rowNumber: number; sku: string; message: string }[]>([]);
   const shouldPauseRef = useRef(false);
+
+  // Selección múltiple y generador de etiquetas de código de barras
+  const [selectedLabelProductIds, setSelectedLabelProductIds] = useState<string[]>([]);
+  const [labelModalOpen, setLabelModalOpen] = useState(false);
+  const [labelFormat, setLabelFormat] = useState<BarcodeLabelFormat>('thermal_50x25');
+  const [labelShowPrice, setLabelShowPrice] = useState(true);
+  const [labelPriceTier, setLabelPriceTier] = useState<'sale' | 'wholesale'>('sale');
+  const [labelQueue, setLabelQueue] = useState<BarcodeLabelItem[]>([]);
+  const [labelAddSearch, setLabelAddSearch] = useState('');
 
   // Escalabilidad 8,000–15,000 SKUs: conteo servidor, paginación cursor y búsqueda servidor
   const isAdminUser = Boolean(profile?.isSuperAdmin) || Boolean(profile?.branchScope.includes('ALL'));
@@ -388,6 +408,61 @@ export function CatalogProductsView({
     setPIsActive(prod ? prod.isActive : true);
     setPPriceReason('');
     setProductModalOpen(true);
+  };
+
+  const openDuplicateProductModal = (source: Product) => {
+    setEditingProduct(null);
+    setPSku(computeNextCorrelativeSkuFromList(mergedProducts));
+    setPBarcode('');
+    setPName(`${source.name} (Copia)`);
+    setPDesc(source.description ?? '');
+    setPCatId(source.categoryId || categories.find((c) => c.isActive)?.id || '');
+    setPSubCat(source.subCategoryName ?? '');
+    setPBrandId(source.brandId || brands.find((b) => b.isActive)?.id || '');
+    setPUnit(source.unitOfMeasure || 'UND');
+    setPImageUrl(source.imageUrl ?? '');
+    setPInitialStock('0');
+    setPInitialWarehouseId(accessibleWarehouses[0]?.id ?? '');
+    setPPurchase(String(source.purchasePrice ?? 0));
+    setPSale(String(source.salePrice ?? 0));
+    setPWholesale(String(source.wholesalePrice ?? 0));
+    setPOfferPrice(source.extraPrices?.oferta !== undefined ? String(source.extraPrices.oferta) : '');
+    setPDistributorPrice(
+      source.extraPrices?.distribuidor !== undefined ? String(source.extraPrices.distribuidor) : ''
+    );
+    setPVariantsText((source.variantsSummary ?? []).join(', '));
+    setPMinStock(String(source.minStockDefault ?? 5));
+    setPIsGlobal(source.isGlobal);
+    setPExclusiveBranch(source.exclusiveBranchCode || visibleBranches[0]?.code || 'SEDE-01');
+    setPIsActive(true);
+    setPPriceReason('');
+    setProductModalOpen(true);
+  };
+
+  const buildLabelItemFromProduct = (
+    p: Product,
+    tier: 'sale' | 'wholesale',
+    copies = 1
+  ): BarcodeLabelItem => ({
+    productId: p.id,
+    sku: p.internalCode,
+    barcodeValue: (p.barcode || p.internalCode).trim(),
+    name: p.name,
+    price: tier === 'wholesale' && p.wholesalePrice > 0 ? p.wholesalePrice : p.salePrice,
+    copies,
+  });
+
+  const openBarcodeLabelsModal = (seedProducts: Product[]) => {
+    const items = seedProducts.slice(0, 40).map((p) => buildLabelItemFromProduct(p, labelPriceTier, 1));
+    setLabelQueue(items);
+    setLabelAddSearch('');
+    setLabelModalOpen(true);
+  };
+
+  const toggleProductSelection = (productId: string) => {
+    setSelectedLabelProductIds((prev) =>
+      prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
+    );
   };
 
   const handleProductImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -685,6 +760,25 @@ export function CatalogProductsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {mergedProducts.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const selectedSet = new Set(selectedLabelProductIds);
+                const chosen =
+                  selectedLabelProductIds.length > 0
+                    ? mergedProducts.filter((p) => selectedSet.has(p.id))
+                    : filteredProducts.slice(0, 4);
+                openBarcodeLabelsModal(chosen);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Barcode className="w-4 h-4" />
+              {selectedLabelProductIds.length > 0
+                ? `Imprimir Etiquetas (${selectedLabelProductIds.length})`
+                : 'Etiquetas Código de Barras'}
+            </button>
+          )}
           {canExport && mergedProducts.length > 0 && (
             <button
               type="button"
@@ -883,6 +977,29 @@ export function CatalogProductsView({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th className="py-3 pl-4 pr-2 w-8">
+                        <input
+                          type="checkbox"
+                          aria-label="Seleccionar productos visibles para etiquetas"
+                          checked={
+                            filteredProducts.length > 0 &&
+                            filteredProducts.slice(0, 40).every((p) => selectedLabelProductIds.includes(p.id))
+                          }
+                          onChange={(e) => {
+                            const targetIds = filteredProducts.slice(0, 40).map((p) => p.id);
+                            if (e.target.checked) {
+                              setSelectedLabelProductIds((prev) =>
+                                Array.from(new Set([...prev, ...targetIds]))
+                              );
+                            } else {
+                              setSelectedLabelProductIds((prev) =>
+                                prev.filter((id) => !targetIds.includes(id))
+                              );
+                            }
+                          }}
+                          className="rounded border-slate-300"
+                        />
+                      </th>
                       <th className="py-3 px-4">Producto / SKU</th>
                       <th className="py-3 px-4">Categoría y Marca</th>
                       <th className="py-3 px-4">Unidad / Variantes</th>
@@ -896,6 +1013,15 @@ export function CatalogProductsView({
                   <tbody className="divide-y divide-slate-100 text-xs">
                     {filteredProducts.map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 pl-4 pr-2">
+                          <input
+                            type="checkbox"
+                            aria-label={`Seleccionar ${p.name}`}
+                            checked={selectedLabelProductIds.includes(p.id)}
+                            onChange={() => toggleProductSelection(p.id)}
+                            className="rounded border-slate-300"
+                          />
+                        </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-3">
                             <ProductThumbnail src={p.imageUrl} alt={p.name} />
@@ -941,16 +1067,38 @@ export function CatalogProductsView({
                           </p>
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          {canEdit && (
+                          <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"
-                              onClick={() => openProductModal(p)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              onClick={() => openBarcodeLabelsModal([p])}
+                              title="Imprimir etiqueta de código de barras"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                             >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              Editar
+                              <Barcode className="w-3.5 h-3.5" />
+                              Etiqueta
                             </button>
-                          )}
+                            {canCreate && (
+                              <button
+                                type="button"
+                                onClick={() => openDuplicateProductModal(p)}
+                                title="Duplicar producto para crear una variante rápida"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                Duplicar
+                              </button>
+                            )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openProductModal(p)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                Editar
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2339,6 +2487,300 @@ export function CatalogProductsView({
                     {importing ? 'Procesando lotes...' : `Importar ${validImportCount} productos`}
                   </button>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL GENERADOR DE ETIQUETAS DE CÓDIGO DE BARRAS (TÉRMICA / A4) */}
+      {labelModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[92vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Barcode className="w-5 h-5 text-slate-800" />
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    Generador de Etiquetas de Código de Barras (Code 128)
+                  </h2>
+                  <p className="text-[11px] text-slate-500">
+                    Impresión vectorial nítida para etiqueteras térmicas o impresoras A4 al recibir mercadería.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLabelModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+              {/* Columna izquierda: Configuración y buscador rápido */}
+              <div className="lg:col-span-5 space-y-4">
+                <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">Formato de papel / rollo</label>
+                    <select
+                      value={labelFormat}
+                      onChange={(e) => setLabelFormat(e.target.value as BarcodeLabelFormat)}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="thermal_50x25">Etiquetera Térmica 50 × 25 mm (1 por pág.)</option>
+                      <option value="thermal_58">Rollo Térmico 58 × 34 mm (1 por pág.)</option>
+                      <option value="a4_24">Hoja A4 Estándar (24 etiquetas · 3×8)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={labelShowPrice}
+                        onChange={(e) => setLabelShowPrice(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      <span className="font-medium text-slate-800">Mostrar precio en etiqueta</span>
+                    </label>
+                    {labelShowPrice && (
+                      <select
+                        value={labelPriceTier}
+                        onChange={(e) => {
+                          const nextTier = e.target.value as 'sale' | 'wholesale';
+                          setLabelPriceTier(nextTier);
+                          setLabelQueue((prev) =>
+                            prev.map((item) => {
+                              const prod = mergedProducts.find((p) => p.id === item.productId);
+                              if (!prod) return item;
+                              return {
+                                ...item,
+                                price:
+                                  nextTier === 'wholesale' && prod.wholesalePrice > 0
+                                    ? prod.wholesalePrice
+                                    : prod.salePrice,
+                              };
+                            })
+                          );
+                        }}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                      >
+                        <option value="sale">Precio Venta</option>
+                        <option value="wholesale">Precio Mayor</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
+
+                {/* Vista previa vectorial Code128 de la primera etiqueta */}
+                {labelQueue[0] &&
+                  (() => {
+                    const sample = labelQueue[0];
+                    const enc = encodeCode128B(sample.barcodeValue || sample.sku);
+                    const totalW = enc.totalModules + 12;
+                    let xAcc = 6;
+                    return (
+                      <div className="space-y-1.5">
+                        <p className="font-medium text-slate-700">Vista previa aproximada</p>
+                        <div className="mx-auto max-w-[260px] rounded-lg border border-dashed border-slate-300 bg-white p-3 text-center shadow-xs">
+                          <div className="flex items-center justify-between text-[9px] font-semibold text-slate-500">
+                            <span className="truncate">{companySettings.tradeName.slice(0, 18).toUpperCase()}</span>
+                            <span className="font-mono">{sample.sku}</span>
+                          </div>
+                          <p className="mt-1 text-[11px] font-bold text-slate-900 truncate">{sample.name}</p>
+                          <svg
+                            viewBox={`0 0 ${totalW} 40`}
+                            className="w-full h-11 mt-1.5"
+                            preserveAspectRatio="none"
+                            aria-label={`Código de barras ${enc.value}`}
+                          >
+                            {enc.runs.map((run, rIdx) => {
+                              const xPos = xAcc;
+                              xAcc += run.modules;
+                              if (!run.isBar) return null;
+                              return (
+                                <rect
+                                  key={rIdx}
+                                  x={xPos}
+                                  y={0}
+                                  width={run.modules}
+                                  height={40}
+                                  fill="#0f172a"
+                                />
+                              );
+                            })}
+                          </svg>
+                          <p className="font-mono text-[10px] font-bold text-slate-800 tracking-wider mt-0.5">
+                            {enc.value}
+                          </p>
+                          {labelShowPrice && (
+                            <p className="mt-0.5 text-sm font-bold text-slate-900 tabular-nums">
+                              {formatPEN(sample.price)}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                {/* Agregar producto rápido a la cola */}
+                <div className="space-y-1.5">
+                  <label className="block font-medium text-slate-700">Agregar otro producto a la cola</label>
+                  <input
+                    type="text"
+                    value={labelAddSearch}
+                    onChange={(e) => setLabelAddSearch(e.target.value)}
+                    placeholder="Buscar por nombre, SKU o EAN..."
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                  {labelAddSearch.trim().length >= 1 && (
+                    <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                      {mergedProducts
+                        .filter((p) => {
+                          const q = labelAddSearch.trim().toLowerCase();
+                          return (
+                            p.isActive &&
+                            (p.nameLower.includes(q) ||
+                              p.internalCode.toLowerCase().includes(q) ||
+                              p.barcode.toLowerCase().includes(q))
+                          );
+                        })
+                        .slice(0, 8)
+                        .map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => {
+                              setLabelQueue((prev) => {
+                                const existingIdx = prev.findIndex((i) => i.productId === p.id);
+                                if (existingIdx >= 0) {
+                                  return prev.map((it, idx) =>
+                                    idx === existingIdx ? { ...it, copies: it.copies + 1 } : it
+                                  );
+                                }
+                                return [...prev, buildLabelItemFromProduct(p, labelPriceTier, 1)];
+                              });
+                              setLabelAddSearch('');
+                            }}
+                            className="w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="truncate font-medium text-slate-800">{p.name}</span>
+                            <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                              + {p.internalCode}
+                            </span>
+                          </button>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Columna derecha: Cola de productos y cantidades */}
+              <div className="lg:col-span-7 flex flex-col border border-slate-200 rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">
+                    Cola de impresión ({labelQueue.length} SKUs ·{' '}
+                    {labelQueue.reduce((acc, it) => acc + Math.max(1, it.copies), 0)} etiquetas)
+                  </span>
+                  {labelQueue.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLabelQueue([])}
+                      className="text-[11px] text-red-600 hover:underline cursor-pointer"
+                    >
+                      Vaciar lista
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 max-h-80 overflow-y-auto divide-y divide-slate-100">
+                  {labelQueue.length === 0 ? (
+                    <div className="p-8 text-center text-slate-500">
+                      Usa el buscador de la izquierda para añadir productos a imprimir.
+                    </div>
+                  ) : (
+                    labelQueue.map((item) => (
+                      <div key={item.productId} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-slate-900 truncate">{item.name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            SKU: {item.sku} · Código barras: {item.barcodeValue} · {formatPEN(item.price)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] text-slate-500 mr-1">Copias:</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={500}
+                            value={item.copies}
+                            onChange={(e) => {
+                              const nextCopies = Math.max(1, Math.min(500, Math.trunc(Number(e.target.value) || 1)));
+                              setLabelQueue((prev) =>
+                                prev.map((it) =>
+                                  it.productId === item.productId ? { ...it, copies: nextCopies } : it
+                                )
+                              );
+                            }}
+                            className="w-16 px-2 py-1 text-center font-mono border border-slate-300 rounded"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLabelQueue((prev) => prev.filter((it) => it.productId !== item.productId))
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            title="Quitar"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-500">
+                Tip: Si el producto no tiene EAN/UPC, se codifica automáticamente su SKU en formato Code 128 universal.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLabelModalOpen(false)}
+                  className="px-4 py-2 font-medium text-slate-700 border border-slate-300 rounded-lg cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  disabled={labelQueue.length === 0}
+                  onClick={() => {
+                    try {
+                      const totalPrinted = downloadBarcodeLabelsPdf({
+                        items: labelQueue,
+                        format: labelFormat,
+                        showPrice: labelShowPrice,
+                        companyTradeName: companySettings.tradeName,
+                      });
+                      setFeedback({
+                        type: 'success',
+                        text: `PDF generado con ${totalPrinted} etiqueta(s) en formato ${labelFormat === 'a4_24' ? 'Hoja A4 (24/pág.)' : labelFormat === 'thermal_58' ? 'Térmica 58mm' : 'Térmica 50×25mm'}.`,
+                      });
+                      setLabelModalOpen(false);
+                    } catch (err) {
+                      setFeedback({ type: 'error', text: extractReadableError(err) });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  Descargar PDF Etiquetas
+                </button>
               </div>
             </div>
           </div>

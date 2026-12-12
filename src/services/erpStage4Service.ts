@@ -23,19 +23,24 @@ import {
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
+  DEFAULT_COMPANY_SETTINGS,
   PAYMENT_METHOD_OPTIONS,
+  resolveBranchFiscalCompany,
   type Branch,
   type BranchProductConfig,
   type CashMovement,
   type CashMovementType,
   type CashRegister,
   type CashSession,
+  type CompanySettings,
   type Customer,
   type CustomerDocType,
   type CustomerType,
   type DocumentSeries,
   type HeldOrder,
   type HeldOrderItem,
+  type HeldOrderKind,
+  type HeldOrderReservedItem,
   type InventoryBalance,
   type InventoryMovement,
   type PaymentMethodType,
@@ -45,6 +50,7 @@ import {
   type SaleItem,
   type SalePayment,
   type SaleRecord,
+  type SunatDocumentRecord,
   type Warehouse,
 } from '../types/erp.ts';
 import { recordAuditLog } from './erpStage1Service.ts';
@@ -657,6 +663,7 @@ export async function createPosSale(params: {
 
   const saleId = sanitizeDocId(params.idempotencyKey);
   const saleRef = doc(db, 'sales', saleId);
+  const branchRef = doc(db, 'branches', params.branch.id);
   const sessionRef = doc(db, 'cash_sessions', params.session.id);
   const seriesRef = doc(db, 'document_series', params.series.id);
   const settingsRef = doc(db, 'company_settings', 'main');
@@ -676,7 +683,7 @@ export async function createPosSale(params: {
 
   try {
     await runTransaction(db, async (tx) => {
-      // 1-4B. Lecturas paralelas de idempotencia, caja, serie, configuración, pedido en espera, packs y productos directos
+      // 1-4B. Lecturas paralelas de idempotencia, sede, caja, serie, configuración, pedido en espera, packs y productos directos
       const directProductIds = Array.from(new Set(sortedInputs.map((l) => l.product.id))).sort();
 
       const readProductState = async (productId: string) => {
@@ -695,6 +702,7 @@ export async function createPosSale(params: {
 
       const [
         existingSnap,
+        branchSnap,
         sessionSnap,
         seriesSnap,
         settingsSnap,
@@ -703,6 +711,7 @@ export async function createPosSale(params: {
         directProductSnaps,
       ] = await Promise.all([
         tx.get(saleRef),
+        tx.get(branchRef),
         tx.get(sessionRef),
         tx.get(seriesRef),
         tx.get(settingsRef),
@@ -744,14 +753,37 @@ export async function createPosSale(params: {
       const nextCorrelative = Math.trunc(seriesData.currentCorrelative) + 1;
       const fullNumber = `${seriesData.series}-${String(nextCorrelative).padStart(8, '0')}`;
 
-      // 4. Si proviene de pedido en espera, validar estado
+      // 4. Si proviene de pedido en espera / proforma / pedido con adelanto, validar estado y reservas
+      let heldData: Omit<HeldOrder, 'id'> | null = null;
+      let advanceDepositAmount = 0;
+      let advanceDepositMethod: PaymentMethodType | undefined;
+      const reservedForThisOrderMap = new Map<string, number>();
+
       if (heldRef) {
         if (!heldSnap || !heldSnap.exists()) {
-          throw new Error('El pedido en espera ya no existe.');
+          throw new Error('El pedido en espera o proforma ya no existe.');
         }
-        const heldData = heldSnap.data() as Omit<HeldOrder, 'id'>;
+        heldData = heldSnap.data() as Omit<HeldOrder, 'id'>;
         if (heldData.status !== 'pending' || heldData.branchId !== params.branch.id) {
-          throw new Error('Este pedido en espera ya fue cobrado o cancelado por otra caja.');
+          throw new Error('Este pedido ya fue cobrado o cancelado por otra caja.');
+        }
+        if (heldData.orderKind === 'pedido_adelanto') {
+          advanceDepositAmount = round2(Math.max(0, Number(heldData.depositAmount) || 0));
+          advanceDepositMethod = heldData.depositMethod;
+          if (
+            heldData.reserveStock &&
+            heldData.warehouseId === params.warehouse.id &&
+            Array.isArray(heldData.reservedItems)
+          ) {
+            for (const ri of heldData.reservedItems) {
+              if (ri.productId && ri.quantity > 0) {
+                reservedForThisOrderMap.set(
+                  ri.productId,
+                  round3((reservedForThisOrderMap.get(ri.productId) || 0) + ri.quantity)
+                );
+              }
+            }
+          }
         }
       }
 
@@ -787,14 +819,30 @@ export async function createPosSale(params: {
             )
           : [];
 
-      // 5. Consolidar productos, tarifas por sede y saldos de almacén ANTES de cualquier escritura
+      // 5. Consolidar reglas operativas, productos, tarifas por sede y saldos de almacén ANTES de cualquier escritura
+      const settingsData: CompanySettings = settingsSnap.exists()
+        ? { ...DEFAULT_COMPANY_SETTINGS, ...(settingsSnap.data() as CompanySettings) }
+        : { ...DEFAULT_COMPANY_SETTINGS, updatedByUid: '' };
+      const freshBranch: Branch = branchSnap.exists()
+        ? { id: branchSnap.id, ...(branchSnap.data() as Omit<Branch, 'id'>) }
+        : params.branch;
+      const effectiveFiscalCompany = resolveBranchFiscalCompany(freshBranch, settingsData);
+      const allowNegativeStock = Boolean(settingsData.allowNegativeStock);
+      const allowManualUnitPrice = Boolean(settingsData.allowManualUnitPriceEditInPos);
+      const maxDiscountWithoutPinPct = Math.min(
+        100,
+        Math.max(0, round2(Number(settingsData.maxDiscountWithoutPinPercent ?? 0) || 0))
+      );
+
       const productStateMap = new Map<
         string,
         {
           prodData: Omit<Product, 'id'>;
           cfgData: Omit<BranchProductConfig, 'id'> | null;
           balRef: ReturnType<typeof doc>;
+          balExists: boolean;
           prevQty: number;
+          prevReserved: number;
           unitCostSnapshot: number;
           retailRate: number;
           wholesaleRate: number;
@@ -822,12 +870,14 @@ export async function createPosSale(params: {
         const retailRate = cfgData && cfgData.salePrice > 0 ? cfgData.salePrice : prodData.salePrice;
         const wholesaleRate =
           cfgData && cfgData.wholesalePrice > 0 ? cfgData.wholesalePrice : prodData.wholesalePrice;
-        const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
-        const unitCostSnapshot = balSnap.exists()
-          ? (balSnap.data() as InventoryBalance).averageCost
+        const balData = balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
+        const prevQty = balData ? balData.quantity : 0;
+        const prevReserved = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
+        const unitCostSnapshot = balData
+          ? balData.averageCost
           : prodData.averageCost || prodData.purchasePrice;
 
-        if (!balSnap.exists()) {
+        if (!balSnap.exists() && !allowNegativeStock) {
           throw new Error(
             `Stock insuficiente en ${params.warehouse.code} para ${prodData.internalCode} (${prodData.name}): disponible 0.`
           );
@@ -837,7 +887,9 @@ export async function createPosSale(params: {
           prodData,
           cfgData,
           balRef,
+          balExists: balSnap.exists(),
           prevQty,
+          prevReserved,
           unitCostSnapshot,
           retailRate,
           wholesaleRate,
@@ -856,9 +908,13 @@ export async function createPosSale(params: {
 
       for (const line of sortedInputs) {
         const st = productStateMap.get(line.product.id)!;
-        const authoritativePrice = round2(
+        const catalogPrice = round2(
           Math.max(0, line.useWholesale && st.wholesaleRate > 0 ? st.wholesaleRate : st.retailRate)
         );
+        const authoritativePrice =
+          allowManualUnitPrice && Number.isFinite(line.unitPrice) && line.unitPrice >= 0
+            ? round2(line.unitPrice)
+            : catalogPrice;
         const qty = round3(line.quantity);
         const grossLine = round2(qty * authoritativePrice);
         const lineDiscount = round2(Math.min(grossLine, Math.max(0, line.discountAmount)));
@@ -935,18 +991,29 @@ export async function createPosSale(params: {
         });
       }
 
-      // Verificar stock total requerido por cada producto único
-      for (const [productId, requiredQty] of qtyConsumedMap.entries()) {
-        const st = productStateMap.get(productId)!;
-        if (st.prevQty < requiredQty) {
-          throw new Error(
-            `Stock insuficiente en ${params.warehouse.code} para ${st.prodData.internalCode} (${st.prodData.name}): disponible ${st.prevQty}, requerido ${requiredQty}.`
+      // Verificar stock libre disponible descontando reservas de otros pedidos con adelanto (solo si está bloqueado stock 0)
+      if (!allowNegativeStock) {
+        for (const [productId, requiredQty] of qtyConsumedMap.entries()) {
+          const st = productStateMap.get(productId)!;
+          const reservedByOthers = Math.max(
+            0,
+            round3(st.prevReserved - (reservedForThisOrderMap.get(productId) || 0))
           );
+          const freeQty = round3(st.prevQty - reservedByOthers);
+          if (freeQty < requiredQty) {
+            throw new Error(
+              `Stock insuficiente en ${params.warehouse.code} para ${st.prodData.internalCode} (${st.prodData.name}): disponible libre ${Math.max(0, freeQty)}${reservedByOthers > 0 ? ` (reservado ${reservedByOthers})` : ''}, requerido ${requiredQty}.`
+            );
+          }
         }
       }
 
-      if (discountTotal > 0 && !params.discountAuthorizedBy.trim()) {
-        throw new Error('Toda venta con descuento requiere autorización de supervisor verificada.');
+      const discountPct = subtotal > 0 ? round2((discountTotal / subtotal) * 100) : 0;
+      const discountNeedsPin = discountTotal > 0 && discountPct > maxDiscountWithoutPinPct;
+      if (discountNeedsPin && !params.discountAuthorizedBy.trim()) {
+        throw new Error(
+          `El descuento (${discountPct.toFixed(1)}%) supera el máximo directo permitido (${maxDiscountWithoutPinPct}%) y requiere PIN de supervisor.`
+        );
       }
 
       const baseTotal = round2(subtotal - discountTotal);
@@ -954,7 +1021,7 @@ export async function createPosSale(params: {
         throw new Error('El total de la venta debe ser mayor a S/ 0.00.');
       }
 
-      // 7. Validar desglose de pagos multi-método y recargo configurable por tarjeta
+      // 7. Validar desglose de pagos multi-método, adelanto previo aplicado y recargo por tarjeta (global o por sede)
       const cleanPayments: SalePayment[] = params.payments
         .filter((p) => p.amount > 0)
         .slice(0, 6)
@@ -964,17 +1031,11 @@ export async function createPosSale(params: {
           referenceCode: truncate(p.referenceCode || '', 40),
         }));
 
-      if (cleanPayments.length === 0) {
-        throw new Error('Registra al menos un medio de pago válido.');
-      }
-
-      const settingsData = settingsSnap.exists()
-        ? (settingsSnap.data() as { cardSurchargeEnabled?: boolean; cardSurchargePercent?: number })
-        : null;
-      const surchargeEnabled = settingsData ? settingsData.cardSurchargeEnabled !== false : true;
+      const surchargeEnabled = effectiveFiscalCompany.cardSurchargeEnabled !== false;
       const configuredSurchargePct =
-        settingsData && typeof settingsData.cardSurchargePercent === 'number' && Number.isFinite(settingsData.cardSurchargePercent)
-          ? Math.min(25, Math.max(0, round2(settingsData.cardSurchargePercent)))
+        typeof effectiveFiscalCompany.cardSurchargePercent === 'number' &&
+        Number.isFinite(effectiveFiscalCompany.cardSurchargePercent)
+          ? Math.min(25, Math.max(0, round2(effectiveFiscalCompany.cardSurchargePercent)))
           : 5;
 
       const cardPaymentTotal = round2(
@@ -984,7 +1045,7 @@ export async function createPosSale(params: {
       );
       const cardSurcharge = round2(Math.max(0, Number(params.cardSurcharge) || 0));
       if (cardSurcharge > 0 && !surchargeEnabled) {
-        throw new Error('El recargo por pago con tarjeta está desactivado en la configuración de la empresa.');
+        throw new Error('El recargo por pago con tarjeta está desactivado en la configuración de esta sede/empresa.');
       }
       if (cardSurcharge > 0 && cardPaymentTotal <= 0) {
         throw new Error('El recargo por tarjeta solo aplica cuando existe un pago con tarjeta.');
@@ -998,13 +1059,26 @@ export async function createPosSale(params: {
       const appliedCardSurchargePercent = cardSurcharge > 0 ? configuredSurchargePct : 0;
 
       const total = round2(baseTotal + cardSurcharge);
-      // IGV 18% desglosado conforme a normativa tributaria peruana
+      // IGV 18% desglosado conforme a normativa tributaria peruana sobre el 100% del comprobante
       const taxTotal = round2(total - total / 1.18);
 
-      const sumPayments = round2(cleanPayments.reduce((acc, p) => acc + p.amount, 0));
-      if (Math.abs(sumPayments - total) > 0.05) {
+      if (advanceDepositAmount > total + 0.01) {
         throw new Error(
-          `La suma de los pagos aplicados (S/ ${sumPayments.toFixed(2)}) no coincide con el total autorizado en catálogo (S/ ${total.toFixed(2)}).`
+          `El adelanto previo (S/ ${advanceDepositAmount.toFixed(2)}) supera el total del comprobante (S/ ${total.toFixed(2)}).`
+        );
+      }
+      const remainingDue = round2(Math.max(0, total - advanceDepositAmount));
+
+      if (cleanPayments.length === 0 && remainingDue > 0) {
+        throw new Error('Registra al menos un medio de pago válido para cubrir el saldo.');
+      }
+
+      const sumPayments = round2(cleanPayments.reduce((acc, p) => acc + p.amount, 0));
+      if (Math.abs(sumPayments - remainingDue) > 0.05) {
+        throw new Error(
+          advanceDepositAmount > 0
+            ? `El saldo restante por cobrar (S/ ${remainingDue.toFixed(2)}) no coincide con los pagos aplicados (S/ ${sumPayments.toFixed(2)}).`
+            : `La suma de los pagos aplicados (S/ ${sumPayments.toFixed(2)}) no coincide con el total autorizado en catálogo (S/ ${total.toFixed(2)}).`
         );
       }
 
@@ -1024,15 +1098,39 @@ export async function createPosSale(params: {
           : 0;
       const changeAmount = cashSalesDelta > 0 ? round2(Math.max(0, cashReceived - cashSalesDelta)) : 0;
 
-      // 8. Ejecutar todas las escrituras atómicas: stock acumulado por producto, kardex, correlativo, caja, held_order y venta
+      // 8. Ejecutar todas las escrituras atómicas: stock acumulado por producto (y liberación de reserva), kardex, correlativo, caja, held_order y venta
       for (const [productId, consumedQty] of qtyConsumedMap.entries()) {
         const st = productStateMap.get(productId)!;
         const newQty = round3(st.prevQty - consumedQty);
+        const reservedToRelease = reservedForThisOrderMap.get(productId) || 0;
 
-        tx.update(st.balRef, {
-          quantity: newQty,
-          updatedAt: serverTimestamp(),
-        });
+        if (st.balExists) {
+          const balUpdate: Record<string, unknown> = {
+            quantity: newQty,
+            updatedAt: serverTimestamp(),
+          };
+          if (reservedToRelease > 0) {
+            balUpdate.reservedQuantity = Math.max(0, round3(st.prevReserved - reservedToRelease));
+          }
+          tx.update(st.balRef, balUpdate);
+        } else {
+          tx.set(st.balRef, {
+            branchId: params.branch.id,
+            branchCode: truncate(params.branch.code, 32),
+            warehouseId: params.warehouse.id,
+            warehouseCode: truncate(params.warehouse.code, 32),
+            warehouseName: truncate(params.warehouse.name, 100),
+            productId,
+            productCode: st.prodData.internalCode,
+            productName: truncate(st.prodData.name, 160),
+            barcode: st.prodData.barcode || '',
+            quantity: newQty,
+            reservedQuantity: 0,
+            minStock: Math.trunc(st.prodData.minStockDefault || 0),
+            averageCost: round2(st.unitCostSnapshot),
+            updatedAt: serverTimestamp(),
+          });
+        }
 
         const movRef = doc(collection(db, 'inventory_movements'));
         tx.set(movRef, {
@@ -1062,9 +1160,10 @@ export async function createPosSale(params: {
         updatedAt: serverTimestamp(),
       });
 
+      const collectedNow = round2(Math.max(0, total - advanceDepositAmount));
       tx.update(sessionRef, {
         expectedCash: round2(sessionData.expectedCash + cashSalesDelta),
-        salesTotal: round2(sessionData.salesTotal + total),
+        salesTotal: round2(sessionData.salesTotal + collectedNow),
         salesCount: Math.trunc(sessionData.salesCount) + 1,
         cashSalesTotal: round2(sessionData.cashSalesTotal + cashSalesDelta),
         digitalSalesTotal: round2(sessionData.digitalSalesTotal + digitalSalesDelta),
@@ -1075,6 +1174,7 @@ export async function createPosSale(params: {
       if (heldRef) {
         tx.update(heldRef, {
           status: 'claimed',
+          claimedSaleId: saleRef.id,
           updatedAt: serverTimestamp(),
         });
       }
@@ -1111,10 +1211,22 @@ export async function createPosSale(params: {
         total,
         cashReceived,
         changeAmount,
-        discountAuthorizedBy: truncate(params.discountAuthorizedBy || '', 120),
-        discountAuthorizedByUid: truncate(params.discountAuthorizedByUid || '', 128),
+        discountAuthorizedBy:
+          discountTotal > 0
+            ? truncate(params.discountAuthorizedBy.trim() || `Directo (≤ ${maxDiscountWithoutPinPct}%)`, 120)
+            : '',
+        discountAuthorizedByUid:
+          discountTotal > 0 && discountNeedsPin ? truncate(params.discountAuthorizedByUid || '', 128) : '',
         emitterRuc: truncate((params.branch.ruc || '').replace(/\D/g, ''), 11),
         emitterBusinessName: truncate(params.branch.businessName || params.branch.name || '', 160),
+        ...(advanceDepositAmount > 0 && heldData
+          ? {
+              advanceOrderId: params.heldOrderId,
+              advanceOrderCode: truncate(heldData.code, 32),
+              advanceDepositAmount,
+              ...(advanceDepositMethod ? { advanceDepositMethod } : {}),
+            }
+          : {}),
         status: 'completed' as const,
         voidReason: '',
         voidedByUid: '',
@@ -1154,6 +1266,7 @@ export async function createPosSale(params: {
           itemCount: finalizedSale.items.length,
           discountTotal: finalizedSale.discountTotal,
           discountAuthorizedByUid: finalizedSale.discountAuthorizedByUid || '',
+          advanceDepositAmount: finalizedSale.advanceDepositAmount || 0,
         },
         result: 'success',
         summary: `Venta POS ${finalizedSale.fullNumber} por S/ ${finalizedSale.total.toFixed(2)} en ${params.register.code}.`,
@@ -1170,10 +1283,12 @@ export async function createPosSale(params: {
       error instanceof Error &&
       (error.message.includes('Stock insuficiente') ||
         error.message.includes('suma de los pagos') ||
+        error.message.includes('saldo restante') ||
+        error.message.includes('adelanto previo') ||
         error.message.includes('Factura') ||
         error.message.includes('turno abierto') ||
         error.message.includes('Serie') ||
-        error.message.includes('pedido en espera') ||
+        error.message.includes('pedido') ||
         error.message.includes('producto') ||
         error.message.includes('descuento'))
     ) {
@@ -1269,9 +1384,12 @@ export async function voidPosSale(params: {
             else digitalAmt = round2(digitalAmt + p.amount);
           }
 
+          const collectedInSale = round2(
+            Math.max(0, saleData.total - (Number(saleData.advanceDepositAmount) || 0))
+          );
           tx.update(sessionRef, {
             expectedCash: round2(sData.expectedCash - cashAmt),
-            salesTotal: round2(Math.max(0, sData.salesTotal - saleData.total)),
+            salesTotal: round2(Math.max(0, sData.salesTotal - collectedInSale)),
             salesCount: Math.max(0, Math.trunc(sData.salesCount) - 1),
             cashSalesTotal: round2(Math.max(0, sData.cashSalesTotal - cashAmt)),
             digitalSalesTotal: round2(Math.max(0, sData.digitalSalesTotal - digitalAmt)),
@@ -1313,63 +1431,285 @@ export async function voidPosSale(params: {
 }
 
 // ============================================================
-// PEDIDOS EN ESPERA / PREVENTAS DE VENDEDOR
+// PEDIDOS EN ESPERA, PROFORMAS Y PEDIDOS CON ADELANTO
 // ============================================================
+
+export async function toggleProductPosFavorite(params: {
+  productId: string;
+  isFavorite: boolean;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'products', params.productId), {
+      isPosFavorite: params.isFavorite,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `products/${params.productId}`);
+  }
+}
 
 export async function createHeldOrder(params: {
   actorUid: string;
   actorName: string;
   branch: Branch;
+  orderKind?: HeldOrderKind;
+  validityDays?: number;
   orderName?: string;
+  customerId?: string;
+  customerDocType?: string;
   customerDocNumber: string;
   customerName: string;
   items: HeldOrderItem[];
   notes: string;
-}): Promise<string> {
+  depositAmount?: number;
+  depositMethod?: PaymentMethodType;
+  depositReference?: string;
+  reserveStock?: boolean;
+  warehouse?: Warehouse | null;
+  session?: CashSession | null;
+}): Promise<HeldOrder> {
   if (params.items.length === 0) {
-    throw new Error('El pedido en espera debe incluir al menos un producto.');
+    throw new Error('Debes incluir al menos un producto.');
   }
-  const code = `PED-${Math.floor(1000 + Math.random() * 9000)}`;
+
+  const orderKind: HeldOrderKind = params.orderKind || 'espera';
+  const codePrefix =
+    orderKind === 'proforma' ? 'PRO' : orderKind === 'pedido_adelanto' ? 'ANT' : 'PED';
+  const code = `${codePrefix}-${Math.floor(1000 + Math.random() * 9000)}`;
   const cleanOrderName = truncate(params.orderName || '', 80);
   const ref = doc(collection(db, 'held_orders'));
+  const cleanItems = params.items.slice(0, 60);
   const total = round2(
-    params.items.reduce((acc, i) => acc + Math.max(0, i.quantity * i.unitPrice - i.discountAmount), 0)
+    cleanItems.reduce((acc, i) => acc + Math.max(0, i.quantity * i.unitPrice - i.discountAmount), 0)
   );
+  if (total <= 0) {
+    throw new Error('El importe total debe ser mayor a S/ 0.00.');
+  }
+
+  const validityDays =
+    orderKind === 'proforma'
+      ? Math.min(90, Math.max(1, Math.trunc(params.validityDays || 5)))
+      : undefined;
+  const validUntilIso =
+    validityDays !== undefined
+      ? new Date(Date.now() + validityDays * 86_400_000).toISOString()
+      : undefined;
+
+  const depositAmount =
+    orderKind === 'pedido_adelanto'
+      ? round2(Math.max(0, Number(params.depositAmount) || 0))
+      : 0;
+  const depositMethod: PaymentMethodType | undefined =
+    orderKind === 'pedido_adelanto' ? params.depositMethod || 'efectivo' : undefined;
+  const depositReference =
+    orderKind === 'pedido_adelanto' ? truncate(params.depositReference || '', 64) : undefined;
+  const shouldReserveStock =
+    orderKind === 'pedido_adelanto' && Boolean(params.reserveStock) && Boolean(params.warehouse);
+
+  if (orderKind === 'pedido_adelanto') {
+    if (depositAmount <= 0) {
+      throw new Error('Ingresa un monto de adelanto mayor a S/ 0.00.');
+    }
+    if (depositAmount >= total) {
+      throw new Error(
+        `El adelanto (S/ ${depositAmount.toFixed(2)}) debe ser menor al total del pedido (S/ ${total.toFixed(2)}). Si paga el 100%, emite directamente el comprobante en Cobrar.`
+      );
+    }
+    if (!params.session) {
+      throw new Error('Debes tener una caja registradora abierta para recibir un adelanto.');
+    }
+  }
+
+  // Agrupar cantidades por producto si corresponde reservar stock
+  const reservedItemsMap = new Map<string, number>();
+  if (shouldReserveStock) {
+    for (const item of cleanItems) {
+      if (item.productId && item.quantity > 0) {
+        reservedItemsMap.set(
+          item.productId,
+          round3((reservedItemsMap.get(item.productId) || 0) + item.quantity)
+        );
+      }
+    }
+  }
+  const reservedItems: HeldOrderReservedItem[] = Array.from(reservedItemsMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([productId, quantity]) => ({ productId, quantity }));
+
+  const depositPaidAtIso = orderKind === 'pedido_adelanto' ? new Date().toISOString() : undefined;
 
   try {
-    await setDoc(ref, {
+    const orderPayload: Omit<HeldOrder, 'id' | 'createdAt' | 'updatedAt'> = {
       code,
       orderName: cleanOrderName,
+      orderKind,
+      ...(validityDays !== undefined ? { validityDays, validUntilIso } : {}),
       branchId: params.branch.id,
       branchCode: truncate(params.branch.code, 32),
       sellerUid: params.actorUid,
       sellerName: truncate(params.actorName, 120),
+      ...(params.customerId ? { customerId: truncate(params.customerId, 128) } : {}),
+      ...(params.customerDocType ? { customerDocType: truncate(params.customerDocType, 16) } : {}),
       customerDocNumber: truncate(params.customerDocNumber || '00000000', 20),
       customerName: truncate(params.customerName || 'Clientes Varios', 160),
-      items: params.items.slice(0, 60),
+      items: cleanItems,
       total,
+      ...(orderKind === 'pedido_adelanto' && params.session
+        ? {
+            depositAmount,
+            depositMethod,
+            depositReference: depositReference || '',
+            depositCashSessionId: params.session.id,
+            depositRegisterCode: truncate(params.session.registerCode, 32),
+            depositPaidAtIso,
+            reserveStock: shouldReserveStock,
+            ...(shouldReserveStock && params.warehouse
+              ? {
+                  warehouseId: params.warehouse.id,
+                  warehouseCode: truncate(params.warehouse.code, 32),
+                  reservedItems,
+                }
+              : {}),
+          }
+        : {}),
       notes: truncate(params.notes, 240),
       status: 'pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    };
 
-    await recordAuditLog({
+    if (orderKind === 'pedido_adelanto' && params.session) {
+      const sessionRef = doc(db, 'cash_sessions', params.session.id);
+      const warehouse = params.warehouse;
+
+      await runTransaction(db, async (tx) => {
+        const sSnap = await tx.get(sessionRef);
+        if (!sSnap.exists()) throw new Error('Sesión de caja no encontrada.');
+        const sData = sSnap.data() as Omit<CashSession, 'id'>;
+        if (sData.status !== 'open') {
+          throw new Error('La caja seleccionada no tiene un turno abierto para recibir el adelanto.');
+        }
+
+        const balReads =
+          shouldReserveStock && warehouse
+            ? await Promise.all(
+                reservedItems.map(async (ri) => {
+                  const balId = sanitizeDocId(`${warehouse.id}_${ri.productId}`);
+                  const balRef = doc(db, 'inventory_balances', balId);
+                  const balSnap = await tx.get(balRef);
+                  return { ri, balRef, balSnap };
+                })
+              )
+            : [];
+
+        for (const { ri, balRef, balSnap } of balReads) {
+          if (!balSnap.exists()) {
+            throw new Error(`No hay existencia registrada en ${warehouse!.code} para reservar el producto.`);
+          }
+          const bal = balSnap.data() as InventoryBalance;
+          const freeQty = round3(bal.quantity - Math.max(0, Number(bal.reservedQuantity ?? 0)));
+          if (freeQty < ri.quantity) {
+            throw new Error(
+              `Stock libre insuficiente para reservar ${bal.productCode} (${bal.productName}): libre ${Math.max(0, freeQty)}, requerido ${ri.quantity}.`
+            );
+          }
+          tx.update(balRef, {
+            reservedQuantity: round3(Math.max(0, Number(bal.reservedQuantity ?? 0)) + ri.quantity),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        // Si la seña ingresa en efectivo físico, se suma al efectivo esperado del turno y al registro de movimientos
+        if (depositMethod === 'efectivo') {
+          const methodLabel =
+            PAYMENT_METHOD_OPTIONS.find((m) => m.id === depositMethod)?.label ?? depositMethod;
+          tx.update(sessionRef, {
+            expectedCash: round2(sData.expectedCash + depositAmount),
+            cashInTotal: round2(sData.cashInTotal + depositAmount),
+            updatedAt: serverTimestamp(),
+          });
+
+          const movRef = doc(collection(db, 'cash_movements'));
+          tx.set(movRef, {
+            sessionId: params.session!.id,
+            branchId: params.session!.branchId,
+            branchCode: params.session!.branchCode,
+            registerId: params.session!.registerId,
+            registerCode: params.session!.registerCode,
+            type: 'income',
+            amount: depositAmount,
+            reason: truncate(
+              `Adelanto Pedido ${code} (${methodLabel}) · ${params.customerName || 'Cliente'}`,
+              240
+            ),
+            actorUid: params.actorUid,
+            actorName: truncate(params.actorName, 120),
+            authorizedByName: truncate(params.actorName, 120),
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        tx.set(ref, {
+          ...orderPayload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+    } else {
+      await setDoc(ref, {
+        ...orderPayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    void recordAuditLog({
       actorUid: params.actorUid,
       actorName: params.actorName,
       module: 'pos_ventas',
-      action: 'CREATE_HELD_ORDER',
+      action:
+        orderKind === 'proforma'
+          ? 'CREATE_PROFORMA'
+          : orderKind === 'pedido_adelanto'
+            ? 'CREATE_ADVANCE_ORDER'
+            : 'CREATE_HELD_ORDER',
       entityType: 'held_order',
       entityId: ref.id,
       branchCode: params.branch.code,
+      registerCode: params.session?.registerCode || '',
       previousValues: {},
-      newValues: { code, orderName: cleanOrderName, total, items: params.items.length },
+      newValues: {
+        code,
+        orderKind,
+        orderName: cleanOrderName,
+        total,
+        depositAmount,
+        reserveStock: shouldReserveStock,
+        items: cleanItems.length,
+      },
       result: 'success',
-      summary: `Pedido en espera ${code}${cleanOrderName ? ` ("${cleanOrderName}")` : ''} creado por ${params.actorName} (${params.branch.code}).`,
-    });
+      summary:
+        orderKind === 'proforma'
+          ? `Proforma ${code} por S/ ${total.toFixed(2)} (${validityDays} días) generada por ${params.actorName}.`
+          : orderKind === 'pedido_adelanto'
+            ? `Pedido con adelanto ${code}: Total S/ ${total.toFixed(2)}, Adelanto S/ ${depositAmount.toFixed(2)} (${depositMethod}).`
+            : `Pedido en espera ${code}${cleanOrderName ? ` ("${cleanOrderName}")` : ''} creado por ${params.actorName} (${params.branch.code}).`,
+    }).catch(() => undefined);
 
-    return code;
+    return {
+      id: ref.id,
+      ...orderPayload,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
   } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('adelanto') ||
+        error.message.includes('Stock libre') ||
+        error.message.includes('caja') ||
+        error.message.includes('existencia'))
+    ) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.CREATE, 'held_orders');
   }
 }
@@ -1379,10 +1719,40 @@ export async function cancelHeldOrder(params: {
   actorName: string;
   order: HeldOrder;
 }): Promise<void> {
+  const orderRef = doc(db, 'held_orders', params.order.id);
   try {
-    await updateDoc(doc(db, 'held_orders', params.order.id), {
-      status: 'cancelled',
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(orderRef);
+      if (!snap.exists()) return;
+      const data = snap.data() as Omit<HeldOrder, 'id'>;
+      if (data.status !== 'pending') return;
+
+      if (data.reserveStock && data.warehouseId && Array.isArray(data.reservedItems)) {
+        const sorted = [...data.reservedItems].sort((a, b) => a.productId.localeCompare(b.productId));
+        const reads = await Promise.all(
+          sorted.map(async (ri) => {
+            const balId = sanitizeDocId(`${data.warehouseId}_${ri.productId}`);
+            const balRef = doc(db, 'inventory_balances', balId);
+            const balSnap = await tx.get(balRef);
+            return { ri, balRef, balSnap };
+          })
+        );
+        for (const { ri, balRef, balSnap } of reads) {
+          if (balSnap.exists()) {
+            const bal = balSnap.data() as InventoryBalance;
+            const prevRes = Math.max(0, Number(bal.reservedQuantity ?? 0));
+            tx.update(balRef, {
+              reservedQuantity: Math.max(0, round3(prevRes - ri.quantity)),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      tx.update(orderRef, {
+        status: 'cancelled',
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `held_orders/${params.order.id}`);
@@ -1398,6 +1768,7 @@ export interface PosSearchProductHit {
   effSalePrice: number;
   effWholesale: number;
   stock: number;
+  reservedStock: number;
 }
 
 export async function searchPosProductsServer(params: {
@@ -1419,7 +1790,7 @@ export async function searchPosProductsServer(params: {
   );
 
   const enriched = await Promise.all(
-    eligible.map(async (product) => {
+    eligible.map(async (product): Promise<PosSearchProductHit | null> => {
       const cfgId = sanitizeDocId(`${params.branchCode}_${product.id}`);
       const balId = sanitizeDocId(`${params.warehouseId}_${product.id}`);
       const [cfgSnap, balSnap] = await Promise.all([
@@ -1434,13 +1805,16 @@ export async function searchPosProductsServer(params: {
 
       const effSalePrice = cfg && cfg.salePrice > 0 ? cfg.salePrice : product.salePrice;
       const effWholesale = cfg && cfg.wholesalePrice > 0 ? cfg.wholesalePrice : product.wholesalePrice;
-      const stock = balSnap && balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+      const balData = balSnap && balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
+      const reservedStock = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
+      const stock = balData ? Math.max(0, round3(balData.quantity - reservedStock)) : 0;
 
       return {
         product,
         effSalePrice,
         effWholesale,
         stock,
+        reservedStock,
       };
     })
   );
@@ -1580,6 +1954,7 @@ export interface ReportPeriodFetchResult {
   purchases: PurchaseRecord[];
   cashSessions: CashSession[];
   movements: InventoryMovement[];
+  sunatDocuments: SunatDocumentRecord[];
   truncated: boolean;
 }
 
@@ -1668,7 +2043,7 @@ export async function fetchReportPeriodData(params: {
     ? Timestamp.fromDate(new Date(`${params.toDate}T23:59:59.999-05:00`))
     : null;
 
-  const [salesRes, purchasesRes, sessionsRes, movementsRes] = await Promise.all([
+  const [salesRes, purchasesRes, sessionsRes, movementsRes, sunatRes] = await Promise.all([
     fetchCollectionInLimaRange<Omit<SaleRecord, 'id'>>({
       collectionName: 'sales',
       dateField: 'createdAt',
@@ -1710,6 +2085,17 @@ export async function fetchReportPeriodData(params: {
       endTs,
       maxDocs: 8000,
     }),
+    fetchCollectionInLimaRange<Omit<SunatDocumentRecord, 'id'>>({
+      collectionName: 'sunat_documents',
+      dateField: 'createdAt',
+      isAdminUser: params.isAdminUser,
+      branchScope: params.branchScope,
+      branchFilter: params.branchFilter,
+      startTs,
+      endTs,
+      maxDocs: 10000,
+      ignorePermissionError: true,
+    }),
   ]);
 
   const tsMs = (v?: { toMillis?: () => number } | null) => v?.toMillis?.() ?? 0;
@@ -1725,11 +2111,15 @@ export async function fetchReportPeriodData(params: {
     movements: (movementsRes.items as InventoryMovement[]).sort(
       (a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)
     ),
+    sunatDocuments: (sunatRes.items as SunatDocumentRecord[]).sort(
+      (a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)
+    ),
     truncated:
       salesRes.truncated ||
       purchasesRes.truncated ||
       sessionsRes.truncated ||
-      movementsRes.truncated,
+      movementsRes.truncated ||
+      sunatRes.truncated,
   };
 }
 

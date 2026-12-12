@@ -299,7 +299,10 @@ export function subscribeCompanySettings(
     ref,
     (snap) => {
       if (snap.exists()) {
-        onData(snap.data() as CompanySettings);
+        onData({
+          ...DEFAULT_COMPANY_SETTINGS,
+          ...(snap.data() as CompanySettings),
+        });
       } else {
         onData({ ...DEFAULT_COMPANY_SETTINGS, updatedByUid: '' });
       }
@@ -2274,6 +2277,12 @@ export async function saveCompanySettings(params: {
   const cardSurchargePercent = round2(
     Math.min(25, Math.max(0, Number(params.settings.cardSurchargePercent ?? 5) || 0))
   );
+  const allowNegativeStock = Boolean(params.settings.allowNegativeStock);
+  const maxDiscountWithoutPinPercent = round2(
+    Math.min(100, Math.max(0, Number(params.settings.maxDiscountWithoutPinPercent ?? 0) || 0))
+  );
+  const autoPrintReceiptOnSale = Boolean(params.settings.autoPrintReceiptOnSale);
+  const allowManualUnitPriceEditInPos = Boolean(params.settings.allowManualUnitPriceEditInPos);
 
   try {
     await setDoc(doc(db, 'company_settings', 'main'), {
@@ -2289,6 +2298,10 @@ export async function saveCompanySettings(params: {
       ticketPaperSize: params.settings.ticketPaperSize || '80mm',
       cardSurchargeEnabled,
       cardSurchargePercent,
+      allowNegativeStock,
+      maxDiscountWithoutPinPercent,
+      autoPrintReceiptOnSale,
+      allowManualUnitPriceEditInPos,
       pseProvider: params.settings.pseProvider,
       pseMode: params.settings.pseMode,
       pseEndpointUrl: truncate(params.settings.pseEndpointUrl, 300),
@@ -2313,12 +2326,55 @@ export async function saveCompanySettings(params: {
         ticketPaperSize: params.settings.ticketPaperSize || '80mm',
         cardSurchargeEnabled,
         cardSurchargePercent,
+        allowNegativeStock,
+        maxDiscountWithoutPinPercent,
+        autoPrintReceiptOnSale,
+        allowManualUnitPriceEditInPos,
       },
       result: 'success',
-      summary: `Configuración de empresa y POS actualizada (RUC ${cleanRuc}, recargo tarjeta ${cardSurchargeEnabled ? `${cardSurchargePercent}%` : 'desactivado'}).`,
+      summary: `Configuración operativa y empresa actualizada (RUC ${cleanRuc}, tarjeta ${cardSurchargeEnabled ? `${cardSurchargePercent}%` : 'off'}, stock0=${allowNegativeStock ? 'libre' : 'bloqueado'}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/main');
+  }
+}
+
+export async function saveBranchCardSurchargeRule(params: {
+  actorUid: string;
+  actorName: string;
+  branch: Branch;
+  cardSurchargeEnabled: boolean;
+  cardSurchargePercent: number;
+}): Promise<void> {
+  const cleanPct = round2(Math.min(25, Math.max(0, Number(params.cardSurchargePercent) || 0)));
+  try {
+    await updateDoc(doc(db, 'branches', params.branch.id), {
+      cardSurchargeEnabled: params.cardSurchargeEnabled,
+      cardSurchargePercent: cleanPct,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'panel_admin',
+      action: 'UPDATE_BRANCH_CARD_SURCHARGE',
+      entityType: 'branch',
+      entityId: params.branch.id,
+      branchCode: params.branch.code,
+      previousValues: {
+        cardSurchargeEnabled: params.branch.cardSurchargeEnabled,
+        cardSurchargePercent: params.branch.cardSurchargePercent,
+      },
+      newValues: {
+        cardSurchargeEnabled: params.cardSurchargeEnabled,
+        cardSurchargePercent: cleanPct,
+      },
+      result: 'success',
+      summary: `Regla de recargo con tarjeta en sede ${params.branch.code}: ${params.cardSurchargeEnabled ? `${cleanPct}%` : 'desactivado'}.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `branches/${params.branch.id}`);
   }
 }
 
@@ -2387,6 +2443,15 @@ export async function saveBranchCompanyAndTicket(params: {
           typeof params.globalCompanyForMainSync.cardSurchargePercent === 'number'
             ? params.globalCompanyForMainSync.cardSurchargePercent
             : 5,
+        allowNegativeStock: Boolean(params.globalCompanyForMainSync.allowNegativeStock),
+        maxDiscountWithoutPinPercent:
+          typeof params.globalCompanyForMainSync.maxDiscountWithoutPinPercent === 'number'
+            ? params.globalCompanyForMainSync.maxDiscountWithoutPinPercent
+            : 0,
+        autoPrintReceiptOnSale: Boolean(params.globalCompanyForMainSync.autoPrintReceiptOnSale),
+        allowManualUnitPriceEditInPos: Boolean(
+          params.globalCompanyForMainSync.allowManualUnitPriceEditInPos
+        ),
         pseProvider: params.globalCompanyForMainSync.pseProvider,
         pseMode: params.globalCompanyForMainSync.pseMode,
         pseEndpointUrl: truncate(params.globalCompanyForMainSync.pseEndpointUrl || '', 300),
@@ -2427,10 +2492,17 @@ export async function saveUiPreferences(params: {
   actorName: string;
   prefs: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>;
 }): Promise<void> {
+  const themeMode = params.prefs.themeMode || DEFAULT_UI_PREFERENCES.themeMode || 'light';
+  const cardStyle = params.prefs.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
+  const interactiveHoverEffects = params.prefs.interactiveHoverEffects !== false;
+
   try {
     await setDoc(doc(db, 'company_settings', 'ui_preferences'), {
       accentColor: params.prefs.accentColor,
       sidebarTheme: params.prefs.sidebarTheme,
+      themeMode,
+      cardStyle,
+      interactiveHoverEffects,
       density: params.prefs.density,
       fontScale: params.prefs.fontScale,
       borderRadius: params.prefs.borderRadius,
@@ -2454,12 +2526,15 @@ export async function saveUiPreferences(params: {
       newValues: {
         accentColor: params.prefs.accentColor,
         sidebarTheme: params.prefs.sidebarTheme,
+        themeMode,
+        cardStyle,
+        interactiveHoverEffects,
         density: params.prefs.density,
         posGridColumns: params.prefs.posGridColumns,
         posCardSize: params.prefs.posCardSize,
       },
       result: 'success',
-      summary: `Apariencia del sistema actualizada (acento ${params.prefs.accentColor}, POS ${params.prefs.posGridColumns}/${params.prefs.posCardSize}).`,
+      summary: `Apariencia actualizada (tema ${themeMode}, cards ${cardStyle}, hover ${interactiveHoverEffects ? 'activo' : 'desactivado'}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');

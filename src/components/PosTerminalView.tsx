@@ -10,6 +10,7 @@ import {
   Clock,
   CreditCard,
   Download,
+  FileText,
   KeyRound,
   Lock,
   Minus,
@@ -19,10 +20,12 @@ import {
   Printer,
   Search,
   ShoppingCart,
+  Star,
   Tag,
   Trash2,
   Unlock,
   UserPlus,
+  Wallet,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -44,6 +47,7 @@ import {
   recordCashDrawerMovement,
   saveCustomer,
   searchPosProductsServer,
+  toggleProductPosFavorite,
   updateRegisterHeartbeat,
   type CartPackSaleLineInput,
   type CartSaleLineInput,
@@ -66,6 +70,7 @@ import {
   type CustomerType,
   type DocumentSeries,
   type HeldOrder,
+  type HeldOrderKind,
   type InventoryBalance,
   type PaymentMethodType,
   type Product,
@@ -143,6 +148,7 @@ interface PersistedPosDraft {
   selectedCustomerId: string;
   saleNotes: string;
   activeHeldOrderId?: string;
+  activeHeldOrderSnapshot?: HeldOrder | null;
   searchQuery?: string;
   selectedCategoryId?: string;
   checkoutModalOpen?: boolean;
@@ -156,6 +162,7 @@ interface PersistedPosDraft {
 }
 
 const round2Pos = (n: number): number => Math.round(n * 100) / 100;
+const round3Pos = (n: number): number => Math.round(n * 1000) / 1000;
 
 const isCardPaymentMethod = (method: PaymentMethodType): boolean =>
   method === 'tarjeta_debito' || method === 'tarjeta_credito';
@@ -341,9 +348,20 @@ export function PosTerminalView({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [cartPacks, setCartPacks] = useState<CartPackLine[]>([]);
   const [activeHeldOrderId, setActiveHeldOrderId] = useState<string | undefined>(undefined);
+  const [activeHeldOrderSnapshot, setActiveHeldOrderSnapshot] = useState<HeldOrder | null>(null);
   const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>('boleta');
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
+
+  // Favoritos fijados arriba en POS (sincronizados + caché local inmediata)
+  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('erp_pos_fav_overrides_v1');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Autorización de descuento por PIN de supervisor verificado (Paso 2)
   const [verifiedSupervisor, setVerifiedSupervisor] = useState<{ uid: string; name: string } | null>(null);
@@ -388,11 +406,19 @@ export function PosTerminalView({
   const [lookingUpCust, setLookingUpCust] = useState(false);
   const [custLookupMsg, setCustLookupMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Modal Pedidos en Espera y Guardar Espera con Nombre
+  // Modal Pedidos en Espera / Proformas / Pedidos con Adelanto
   const [heldModalOpen, setHeldModalOpen] = useState(false);
+  const [heldListTab, setHeldListTab] = useState<'all' | HeldOrderKind>('all');
   const [holdNameModalOpen, setHoldNameModalOpen] = useState(false);
+  const [holdOrderKind, setHoldOrderKind] = useState<HeldOrderKind>('espera');
   const [holdOrderNameInput, setHoldOrderNameInput] = useState('');
   const [holdOrderNotesInput, setHoldOrderNotesInput] = useState('');
+  const [proformaValidityDaysInput, setProformaValidityDaysInput] = useState('5');
+  const [advanceDepositInput, setAdvanceDepositInput] = useState('');
+  const [advanceDepositMethod, setAdvanceDepositMethod] = useState<PaymentMethodType>('efectivo');
+  const [advanceDepositRefInput, setAdvanceDepositRefInput] = useState('');
+  const [advanceReserveStock, setAdvanceReserveStock] = useState(true);
+  const [previewHeldOrder, setPreviewHeldOrder] = useState<HeldOrder | null>(null);
 
   // Modal Pago Mixto (Checkout)
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
@@ -436,6 +462,9 @@ export function PosTerminalView({
         if (typeof parsed.saleNotes === 'string') setSaleNotes(parsed.saleNotes);
         if (typeof parsed.activeHeldOrderId === 'string' || parsed.activeHeldOrderId === undefined) {
           setActiveHeldOrderId(parsed.activeHeldOrderId);
+        }
+        if (parsed.activeHeldOrderSnapshot && typeof parsed.activeHeldOrderSnapshot === 'object') {
+          setActiveHeldOrderSnapshot(parsed.activeHeldOrderSnapshot);
         }
         if (typeof parsed.searchQuery === 'string') setSearchQuery(parsed.searchQuery);
         if (typeof parsed.selectedCategoryId === 'string' && parsed.selectedCategoryId) {
@@ -496,6 +525,7 @@ export function PosTerminalView({
         selectedCustomerId,
         saleNotes,
         activeHeldOrderId,
+        activeHeldOrderSnapshot,
         searchQuery,
         selectedCategoryId,
         checkoutModalOpen,
@@ -521,6 +551,7 @@ export function PosTerminalView({
     selectedCustomerId,
     saleNotes,
     activeHeldOrderId,
+    activeHeldOrderSnapshot,
     searchQuery,
     selectedCategoryId,
     checkoutModalOpen,
@@ -566,14 +597,61 @@ export function PosTerminalView({
     return map;
   }, [branchConfigs, activeBranch]);
 
+  const activeLoadedHeldOrder = useMemo(() => {
+    if (!activeHeldOrderId) return null;
+    return (
+      heldOrders.find((o) => o.id === activeHeldOrderId) ??
+      (activeHeldOrderSnapshot?.id === activeHeldOrderId ? activeHeldOrderSnapshot : null)
+    );
+  }, [activeHeldOrderId, heldOrders, activeHeldOrderSnapshot]);
+
+  const activeAdvanceOrder =
+    activeLoadedHeldOrder?.orderKind === 'pedido_adelanto' ? activeLoadedHeldOrder : null;
+
+  const advanceDepositApplied = activeAdvanceOrder
+    ? round2Pos(Math.max(0, Number(activeAdvanceOrder.depositAmount) || 0))
+    : 0;
+
+  const reservedByActiveOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (
+      activeAdvanceOrder?.reserveStock &&
+      activeWarehouse &&
+      activeAdvanceOrder.warehouseId === activeWarehouse.id &&
+      Array.isArray(activeAdvanceOrder.reservedItems)
+    ) {
+      for (const ri of activeAdvanceOrder.reservedItems) {
+        if (ri.productId && ri.quantity > 0) {
+          map.set(ri.productId, round3Pos((map.get(ri.productId) || 0) + ri.quantity));
+        }
+      }
+    }
+    return map;
+  }, [activeAdvanceOrder, activeWarehouse]);
+
+  const reservedStockByProdId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!activeWarehouse) return map;
+    balances
+      .filter((b) => b.warehouseId === activeWarehouse.id)
+      .forEach((b) => map.set(b.productId, Math.max(0, Number(b.reservedQuantity ?? 0))));
+    return map;
+  }, [balances, activeWarehouse]);
+
   const stockByProdId = useMemo(() => {
     const map = new Map<string, number>();
     if (!activeWarehouse) return map;
     balances
       .filter((b) => b.warehouseId === activeWarehouse.id)
-      .forEach((b) => map.set(b.productId, b.quantity));
+      .forEach((b) => {
+        const physical = Number(b.quantity) || 0;
+        const reserved = Math.max(0, Number(b.reservedQuantity ?? 0));
+        const ownReserved = reservedByActiveOrderMap.get(b.productId) || 0;
+        const otherReserved = Math.max(0, round3Pos(reserved - ownReserved));
+        map.set(b.productId, Math.max(0, round3Pos(physical - otherReserved)));
+      });
     return map;
-  }, [balances, activeWarehouse]);
+  }, [balances, activeWarehouse, reservedByActiveOrderMap]);
 
   const branchSeries = useMemo(() => {
     if (!activeBranch) return [];
@@ -620,6 +698,32 @@ export function PosTerminalView({
   const isWholesaleCustomer =
     selectedCustomer.customerType === 'mayorista' || selectedCustomer.customerType === 'corporativo';
 
+  const isProductFavorite = (product: Product): boolean => {
+    if (Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)) {
+      return Boolean(favoriteOverrides[product.id]);
+    }
+    return Boolean(product.isPosFavorite);
+  };
+
+  const handleToggleFavorite = async (e: React.MouseEvent, product: Product) => {
+    e.stopPropagation();
+    const nextVal = !isProductFavorite(product);
+    setFavoriteOverrides((prev) => {
+      const updated = { ...prev, [product.id]: nextVal };
+      try {
+        window.localStorage.setItem('erp_pos_fav_overrides_v1', JSON.stringify(updated));
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+      return updated;
+    });
+    try {
+      await toggleProductPosFavorite({ productId: product.id, isFavorite: nextVal });
+    } catch {
+      // Mantiene favorito local si aún no se despliegan reglas o sin permiso de catálogo
+    }
+  };
+
   const branchProducts = useMemo(() => {
     if (!activeBranch) return [];
     return products
@@ -635,9 +739,20 @@ export function PosTerminalView({
         const effSalePrice = cfg ? cfg.salePrice : p.salePrice;
         const effWholesale = cfg ? cfg.wholesalePrice : p.wholesalePrice;
         const stock = stockByProdId.get(p.id) ?? 0;
-        return { product: p, effSalePrice, effWholesale, stock };
+        const reserved = reservedStockByProdId.get(p.id) ?? 0;
+        return { product: p, effSalePrice, effWholesale, stock, reserved };
       });
-  }, [products, activeBranch, branchConfigByProdId, stockByProdId]);
+  }, [products, activeBranch, branchConfigByProdId, stockByProdId, reservedStockByProdId]);
+
+  const branchFavoriteProducts = useMemo(() => {
+    return branchProducts
+      .filter(({ product }) =>
+        Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)
+          ? Boolean(favoriteOverrides[product.id])
+          : Boolean(product.isPosFavorite)
+      )
+      .slice(0, 15);
+  }, [branchProducts, favoriteOverrides]);
 
   // Búsqueda en servidor (Firestore) para catálogos de 8,000–15,000 SKUs
   useEffect(() => {
@@ -721,7 +836,7 @@ export function PosTerminalView({
       if (seen.has(hit.product.id)) continue;
       if (selectedCategoryId !== 'all' && hit.product.categoryId !== selectedCategoryId) continue;
       seen.add(hit.product.id);
-      merged.push(hit);
+      merged.push({ ...hit, reserved: hit.reservedStock ?? 0 });
     }
     return merged.slice(0, 60);
   }, [branchProducts, serverHits, searchQuery, selectedCategoryId]);
@@ -730,6 +845,11 @@ export function PosTerminalView({
     if (!activeBranch) return [];
     return heldOrders.filter((o) => o.branchId === activeBranch.id && o.status === 'pending');
   }, [heldOrders, activeBranch]);
+
+  const filteredHeldOrders = useMemo(() => {
+    if (heldListTab === 'all') return branchPendingOrders;
+    return branchPendingOrders.filter((o) => (o.orderKind || 'espera') === heldListTab);
+  }, [branchPendingOrders, heldListTab]);
 
   // Aplicación automática de tarifa mayorista / minorista cuando cambia el tipo de cliente
   useEffect(() => {
@@ -794,10 +914,11 @@ export function PosTerminalView({
     stock: number,
     effWholesalePrice?: number
   ) => {
-    if (stock <= 0) {
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (stock <= 0 && !allowNegative) {
       setFeedback({
         type: 'error',
-        text: `Sin stock disponible en ${activeWarehouse?.code ?? 'almacén'} para ${product.internalCode}.`,
+        text: `Sin stock disponible en ${activeWarehouse?.code ?? 'almacén'} para ${product.internalCode}. Activa "Vender con stock 0" en Configuración si deseas omitir esta restricción.`,
       });
       return;
     }
@@ -811,7 +932,7 @@ export function PosTerminalView({
       const idx = prev.findIndex((l) => l.product.id === product.id);
       if (idx >= 0) {
         const current = prev[idx];
-        if (current.quantity + 1 > stock) {
+        if (current.quantity + 1 > stock && !allowNegative) {
           setFeedback({
             type: 'error',
             text: `Stock máximo alcanzado (${stock} und.) para ${product.internalCode}.`,
@@ -837,7 +958,8 @@ export function PosTerminalView({
   };
 
   const addPackToCart = (pack: ProductPack, availableStock: number) => {
-    if (availableStock <= 0) {
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (availableStock <= 0 && !allowNegative) {
       setFeedback({
         type: 'error',
         text: `Stock insuficiente en componentes del pack ${pack.code} (${pack.name}).`,
@@ -850,10 +972,10 @@ export function PosTerminalView({
       const idx = prev.findIndex((l) => l.pack.id === pack.id);
       if (idx >= 0) {
         const current = prev[idx];
-        if (current.quantity + 1 > availableStock) {
+        if (current.quantity + 1 > availableStock && !allowNegative) {
           setFeedback({
             type: 'error',
-            text: `Stock máximo de packs alcanzado (${availableStock}) para ${pack.code}.`,
+            text: `Stock máximo de packs alcanzado (${availableStock} und.) para ${pack.code}.`,
           });
           return prev;
         }
@@ -866,6 +988,7 @@ export function PosTerminalView({
         {
           pack,
           quantity: 1,
+          unitPrice: shouldWholesale ? pack.wholesalePackPrice : pack.packPrice,
           useWholesale: shouldWholesale,
           discountAmount: 0,
           availableStock,
@@ -1085,10 +1208,20 @@ export function PosTerminalView({
     }
   };
 
-  const openHoldOrderModal = () => {
+  const openHoldOrderModal = (kind: HeldOrderKind = 'espera') => {
     if (!profile || !activeBranch || (cart.length === 0 && cartPacks.length === 0)) return;
+    setHoldOrderKind(kind);
     setHoldOrderNameInput(selectedCustomerId !== 'varios' ? selectedCustomer.fullName : '');
     setHoldOrderNotesInput(saleNotes);
+    setProformaValidityDaysInput('5');
+    setAdvanceDepositInput(
+      kind === 'pedido_adelanto'
+        ? String(Math.max(10, Math.round(cartTotals.total * 0.3)))
+        : ''
+    );
+    setAdvanceDepositMethod('efectivo');
+    setAdvanceDepositRefInput('');
+    setAdvanceReserveStock(true);
     setHoldNameModalOpen(true);
   };
 
@@ -1097,9 +1230,33 @@ export function PosTerminalView({
     if (!profile || !activeBranch || (cart.length === 0 && cartPacks.length === 0)) return;
     const cleanOrderName = holdOrderNameInput.trim();
     if (!cleanOrderName) {
-      setFeedback({ type: 'error', text: 'Ingresa un nombre o referencia para identificar el pedido en espera.' });
+      setFeedback({
+        type: 'error',
+        text: 'Ingresa un nombre o referencia para identificar el documento o pedido.',
+      });
       return;
     }
+    const depositAmount =
+      holdOrderKind === 'pedido_adelanto'
+        ? round2Pos(Math.max(0, Number(advanceDepositInput) || 0))
+        : 0;
+    if (holdOrderKind === 'pedido_adelanto') {
+      if (!activeSession) {
+        setFeedback({
+          type: 'error',
+          text: 'Debes abrir turno de caja para recibir el adelanto de un pedido.',
+        });
+        return;
+      }
+      if (depositAmount <= 0 || depositAmount >= cartTotals.total) {
+        setFeedback({
+          type: 'error',
+          text: `El adelanto debe ser mayor a S/ 0.00 y menor al total (${formatPEN(cartTotals.total)}).`,
+        });
+        return;
+      }
+    }
+
     setProcessing(true);
     setFeedback(null);
     try {
@@ -1134,26 +1291,62 @@ export function PosTerminalView({
           });
         }
       }
-      const code = await createHeldOrder({
+      const created = await createHeldOrder({
         actorUid: profile.uid,
         actorName: profile.fullName,
         branch: activeBranch,
+        orderKind: holdOrderKind,
+        validityDays:
+          holdOrderKind === 'proforma'
+            ? Math.min(90, Math.max(1, Math.trunc(Number(proformaValidityDaysInput) || 5)))
+            : undefined,
         orderName: cleanOrderName,
+        customerId: selectedCustomer.id,
+        customerDocType: selectedCustomer.documentType,
         customerDocNumber: selectedCustomer.documentNumber,
         customerName: selectedCustomer.fullName,
         items: holdItems,
-        notes: holdOrderNotesInput.trim() || saleNotes || 'Pedido en espera desde POS',
+        notes:
+          holdOrderNotesInput.trim() ||
+          saleNotes ||
+          (holdOrderKind === 'proforma'
+            ? 'Cotización / Proforma POS'
+            : holdOrderKind === 'pedido_adelanto'
+              ? 'Nota de pedido con adelanto'
+              : 'Pedido en espera desde POS'),
+        depositAmount,
+        depositMethod: advanceDepositMethod,
+        depositReference: advanceDepositRefInput.trim(),
+        reserveStock: holdOrderKind === 'pedido_adelanto' ? advanceReserveStock : false,
+        warehouse: activeWarehouse,
+        session: activeSession,
       });
+
       setHoldNameModalOpen(false);
       setHoldOrderNameInput('');
       setHoldOrderNotesInput('');
+      setAdvanceDepositInput('');
+      setAdvanceDepositRefInput('');
       setCart([]);
       setCartPacks([]);
       setSaleNotes('');
       setActiveHeldOrderId(undefined);
+      setActiveHeldOrderSnapshot(null);
+
+      if (holdOrderKind === 'proforma' || holdOrderKind === 'pedido_adelanto') {
+        setPreviewHeldOrder(created);
+      }
+
       setFeedback({
         type: 'success',
-        text: `Pedido "${cleanOrderName}" (${code}) guardado en espera para cobro posterior.`,
+        text:
+          holdOrderKind === 'proforma'
+            ? `Proforma ${created.code} generada (vigencia ${created.validityDays ?? 5} días). No descontó stock ni caja.`
+            : holdOrderKind === 'pedido_adelanto'
+              ? `Pedido ${created.code} registrado con adelanto de ${formatPEN(created.depositAmount ?? 0)}${
+                  created.reserveStock ? ' y stock reservado' : ''
+                }.`
+              : `Pedido "${cleanOrderName}" (${created.code}) guardado en espera para cobro posterior.`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
@@ -1163,27 +1356,60 @@ export function PosTerminalView({
   };
 
   const handleClaimHeldOrder = (order: HeldOrder) => {
+    const ownResMap = new Map<string, number>();
+    if (order.reserveStock && Array.isArray(order.reservedItems)) {
+      for (const ri of order.reservedItems) {
+        ownResMap.set(ri.productId, (ownResMap.get(ri.productId) || 0) + ri.quantity);
+      }
+    }
     const newLines: CartLine[] = [];
+    const lowStockNames: string[] = [];
     for (const item of order.items) {
       const prod = products.find((p) => p.id === item.productId);
       if (!prod) continue;
-      const stock = stockByProdId.get(prod.id) ?? 0;
+      const baseStock = stockByProdId.get(prod.id) ?? 0;
+      const stockWithOwnReserve = round3Pos(baseStock + (ownResMap.get(prod.id) || 0));
+      if (stockWithOwnReserve < item.quantity) {
+        lowStockNames.push(`${prod.internalCode} (disp. ${stockWithOwnReserve})`);
+      }
       newLines.push({
         product: prod,
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         useWholesale: false,
         discountAmount: item.discountAmount,
-        availableStock: stock,
+        availableStock: stockWithOwnReserve,
       });
     }
+
+    // Restaurar cliente si existe en el directorio
+    if (order.customerId && order.customerId !== 'varios' && customers.some((c) => c.id === order.customerId)) {
+      setSelectedCustomerId(order.customerId);
+    } else if (order.customerDocNumber && order.customerDocNumber !== '00000000') {
+      const matchedCust = customers.find((c) => c.documentNumber === order.customerDocNumber);
+      setSelectedCustomerId(matchedCust ? matchedCust.id : 'varios');
+    } else {
+      setSelectedCustomerId('varios');
+    }
+
     setCart(newLines);
+    setCartPacks([]);
     setActiveHeldOrderId(order.id);
-    setSaleNotes(order.notes === 'Pedido en espera desde POS' ? '' : order.notes);
+    setActiveHeldOrderSnapshot(order);
+    const defaultNoteTokens = ['Pedido en espera desde POS', 'Cotización / Proforma POS', 'Nota de pedido con adelanto'];
+    setSaleNotes(defaultNoteTokens.includes(order.notes) ? '' : order.notes);
     setHeldModalOpen(false);
+    setPreviewHeldOrder(null);
     setFeedback({
-      type: 'success',
-      text: `Pedido ${order.orderName ? `"${order.orderName}" (${order.code})` : order.code} cargado en el carrito de caja.`,
+      type: lowStockNames.length > 0 ? 'error' : 'success',
+      text:
+        lowStockNames.length > 0
+          ? `${order.code} cargado, pero verifica stock antes de cobrar: ${lowStockNames.join(', ')}.`
+          : order.orderKind === 'pedido_adelanto'
+            ? `Pedido con adelanto ${order.code} cargado. Seña previa de ${formatPEN(order.depositAmount || 0)} descontada del saldo por cobrar.`
+            : order.orderKind === 'proforma'
+              ? `Proforma ${order.code} convertida a carrito listo para facturar.`
+              : `Pedido ${order.orderName ? `"${order.orderName}" (${order.code})` : order.code} cargado en el carrito de caja.`,
     });
   };
 
@@ -1227,12 +1453,17 @@ export function PosTerminalView({
     }
   };
 
+  const netPayableBase = useMemo(
+    () => Math.max(0, round2Pos(cartTotals.total - advanceDepositApplied)),
+    [cartTotals.total, advanceDepositApplied]
+  );
+
   const recalcLastRowRemaining = (rows: CheckoutPaymentRow[]): CheckoutPaymentRow[] => {
     if (rows.length <= 1) return rows;
     const prevBaseSum = round2Pos(
       rows.slice(0, -1).reduce((acc, r) => acc + (Number(r.baseAmount) || 0), 0)
     );
-    const remainingBase = Math.max(0, round2Pos(cartTotals.total - prevBaseSum));
+    const remainingBase = Math.max(0, round2Pos(netPayableBase - prevBaseSum));
     const last = rows[rows.length - 1];
     const nextAmount = isCardPaymentMethod(last.method)
       ? calcCardGrossAmount(remainingBase, cardSurchargeEnabled, cardSurchargePercent)
@@ -1255,25 +1486,43 @@ export function PosTerminalView({
       });
       return;
     }
-    if (cartTotals.discountTotal > 0 && !verifiedSupervisor) {
+    if (advanceDepositApplied > cartTotals.total + 0.01) {
       setFeedback({
         type: 'error',
-        text: 'El descuento aplicado requiere autorización previa con PIN de supervisor.',
+        text: `El adelanto aplicado (${formatPEN(advanceDepositApplied)}) supera el total actual del carrito (${formatPEN(cartTotals.total)}).`,
+      });
+      return;
+    }
+    const discountPct =
+      cartTotals.subtotal > 0 ? (cartTotals.discountTotal / cartTotals.subtotal) * 100 : 0;
+    const maxFreeDiscountPct =
+      typeof companySettings.maxDiscountWithoutPinPercent === 'number'
+        ? companySettings.maxDiscountWithoutPinPercent
+        : 0;
+    const discountRequiresPin = cartTotals.discountTotal > 0 && discountPct > maxFreeDiscountPct;
+    if (discountRequiresPin && !verifiedSupervisor) {
+      setFeedback({
+        type: 'error',
+        text: `El descuento aplicado (${discountPct.toFixed(1)}%) supera el límite directo de ${maxFreeDiscountPct}% y requiere autorización previa con PIN de supervisor.`,
       });
       openPinAuthModal();
       return;
     }
     const newKey = `sale_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     setIdempotencyKey(newKey);
-    setPaymentRows([
-      {
-        method: 'efectivo',
-        baseAmount: cartTotals.total,
-        amount: cartTotals.total,
-        referenceCode: '',
-      },
-    ]);
-    setCashTenderedInput(String(cartTotals.total));
+    setPaymentRows(
+      netPayableBase > 0
+        ? [
+            {
+              method: 'efectivo',
+              baseAmount: netPayableBase,
+              amount: netPayableBase,
+              referenceCode: '',
+            },
+          ]
+        : []
+    );
+    setCashTenderedInput(netPayableBase > 0 ? String(netPayableBase) : '');
     setCheckoutModalOpen(true);
   };
 
@@ -1299,8 +1548,8 @@ export function PosTerminalView({
   }, [hasCardPayment, paymentRows]);
 
   const payableTotal = useMemo(
-    () => round2Pos(cartTotals.total + cardSurcharge),
-    [cartTotals.total, cardSurcharge]
+    () => round2Pos(netPayableBase + cardSurcharge),
+    [netPayableBase, cardSurcharge]
   );
 
   const cashRowAmount = useMemo(
@@ -1341,8 +1590,18 @@ export function PosTerminalView({
     if (!profile || !activeBranch || !activeWarehouse || !activeRegister || !activeSession || !activeSeries) {
       return;
     }
-    if (cartTotals.discountTotal > 0 && !verifiedSupervisor) {
-      setFeedback({ type: 'error', text: 'Autoriza el descuento con PIN de supervisor antes de cobrar.' });
+    const discountPct =
+      cartTotals.subtotal > 0 ? (cartTotals.discountTotal / cartTotals.subtotal) * 100 : 0;
+    const maxFreeDiscountPct =
+      typeof companySettings.maxDiscountWithoutPinPercent === 'number'
+        ? companySettings.maxDiscountWithoutPinPercent
+        : 0;
+    const discountRequiresPin = cartTotals.discountTotal > 0 && discountPct > maxFreeDiscountPct;
+    if (discountRequiresPin && !verifiedSupervisor) {
+      setFeedback({
+        type: 'error',
+        text: `Autoriza el descuento (${discountPct.toFixed(1)}% supera ${maxFreeDiscountPct}%) con PIN de supervisor antes de cobrar.`,
+      });
       return;
     }
     if (processing) return;
@@ -1413,9 +1672,19 @@ export function PosTerminalView({
       setVerifiedSupervisor(null);
       setSelectedCustomerId('varios');
       setActiveHeldOrderId(undefined);
+      setActiveHeldOrderSnapshot(null);
       receiptSaleIdRef.current = res.sale.id;
       setReceiptSunatDoc(null);
       setReceiptSale(res.sale);
+      if (companySettings.autoPrintReceiptOnSale) {
+        setTimeout(() => {
+          try {
+            window.print();
+          } catch {
+            // fallback silencioso si los diálogos de impresión están deshabilitados
+          }
+        }, 350);
+      }
       setFeedback({
         type: 'success',
         text: res.alreadyExisted
@@ -1529,7 +1798,7 @@ export function PosTerminalView({
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
           >
             <Clock className="w-4 h-4 text-amber-600" />
-            En espera ({branchPendingOrders.length})
+            Espera / Proformas ({branchPendingOrders.length})
           </button>
 
           <button
@@ -1707,6 +1976,47 @@ export function PosTerminalView({
             </div>
           </div>
 
+          {/* Barra superior de Favoritos fijados en POS */}
+          {branchFavoriteProducts.length > 0 && selectedCategoryId !== '__packs__' && (
+            <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
+                  Favoritos de rotación ({branchFavoriteProducts.length})
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  Acceso rápido 1 clic · toca ★ para fijar/quitar
+                </span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {branchFavoriteProducts.map(({ product, effSalePrice, effWholesale, stock }) => {
+                  const displayPrice =
+                    isWholesaleCustomer && effWholesale > 0 ? effWholesale : effSalePrice;
+                  return (
+                    <button
+                      key={`fav_${product.id}`}
+                      type="button"
+                      onClick={() => addProductToCart(product, effSalePrice, stock, effWholesale)}
+                      className={`shrink-0 w-36 text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                        stock <= 0
+                          ? 'bg-slate-50 border-slate-200 opacity-60'
+                          : 'bg-amber-50/40 border-amber-200 hover:border-amber-400 hover:bg-amber-50'
+                      }`}
+                    >
+                      <p className="text-[11px] font-semibold text-slate-900 truncate">{product.name}</p>
+                      <div className="flex items-center justify-between gap-1 mt-1 font-mono text-[11px]">
+                        <span className="font-bold text-indigo-700">{formatPEN(displayPrice)}</span>
+                        <span className={stock <= 0 ? 'text-red-600' : 'text-slate-500'}>
+                          Stk {stock}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {filteredCatalog.length === 0 && filteredPacks.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
               <Search className="w-8 h-8 text-slate-300 mx-auto" />
@@ -1730,7 +2040,7 @@ export function PosTerminalView({
               }`}
             >
               {filteredPacks.map(({ pack, availableStock }) => {
-                const outOfStock = availableStock <= 0;
+                const outOfStock = availableStock <= 0 && !companySettings.allowNegativeStock;
                 const displayPrice =
                   isWholesaleCustomer && pack.wholesalePackPrice > 0
                     ? pack.wholesalePackPrice
@@ -1809,8 +2119,9 @@ export function PosTerminalView({
                   </button>
                 );
               })}
-              {filteredCatalog.map(({ product, effSalePrice, effWholesale, stock }) => {
-                const outOfStock = stock <= 0;
+              {filteredCatalog.map(({ product, effSalePrice, effWholesale, stock, reserved }) => {
+                const outOfStock = stock <= 0 && !companySettings.allowNegativeStock;
+                const fav = isProductFavorite(product);
                 const displayPrice =
                   isWholesaleCustomer && effWholesale > 0 ? effWholesale : effSalePrice;
                 const cardPad =
@@ -1821,16 +2132,36 @@ export function PosTerminalView({
                       : 'p-3.5 gap-2.5';
                 const hasWholesale = effWholesale > 0 && effWholesale !== effSalePrice;
                 return (
-                  <button
+                  <div
                     key={product.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => addProductToCart(product, effSalePrice, stock, effWholesale)}
-                    className={`group text-center ${cardPad} rounded-xl border transition-all flex flex-col justify-between cursor-pointer ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        addProductToCart(product, effSalePrice, stock, effWholesale);
+                      }
+                    }}
+                    className={`relative group text-center ${cardPad} rounded-xl border transition-all flex flex-col justify-between cursor-pointer ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-65 hover:border-slate-300'
                         : 'bg-white border-slate-200 hover:border-emerald-600 hover:shadow-sm'
                     }`}
                   >
+                    <button
+                      type="button"
+                      onClick={(e) => void handleToggleFavorite(e, product)}
+                      title={fav ? 'Quitar de favoritos arriba en POS' : 'Fijar en favoritos arriba en POS'}
+                      className={`absolute top-2 right-2 z-10 p-1 rounded-md border transition-colors cursor-pointer ${
+                        fav
+                          ? 'bg-amber-50 border-amber-300 text-amber-500'
+                          : 'bg-white/90 border-slate-200 text-slate-400 opacity-75 group-hover:opacity-100 hover:text-amber-500'
+                      }`}
+                    >
+                      <Star className={`w-3.5 h-3.5 ${fav ? 'fill-amber-400' : ''}`} />
+                    </button>
+
                     <div className="space-y-1.5 w-full">
                       <PosProductThumb
                         src={product.imageUrl}
@@ -1872,10 +2203,15 @@ export function PosTerminalView({
                                 ? 'text-amber-700 font-semibold border-amber-200 bg-amber-50/60'
                                 : 'text-slate-600'
                           }`}
-                          title={`Stock disponible: ${stock}`}
+                          title={
+                            reserved > 0
+                              ? `Stock libre: ${stock} · Reservado en pedidos: ${reserved}`
+                              : `Stock disponible: ${stock}`
+                          }
                         >
                           <Package className="w-3 h-3 shrink-0" />
                           {stock}
+                          {reserved > 0 ? ` (${reserved}r)` : ''}
                         </span>
                         <span
                           className="py-1 px-1.5 rounded border border-slate-200 bg-slate-50/70 text-slate-600 inline-flex items-center justify-center gap-1 truncate"
@@ -1886,7 +2222,7 @@ export function PosTerminalView({
                         </span>
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1913,7 +2249,7 @@ export function PosTerminalView({
                   </span>
                 )}
               </div>
-              {(cart.length > 0 || cartPacks.length > 0) && (
+              {(cart.length > 0 || cartPacks.length > 0 || activeLoadedHeldOrder) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1926,6 +2262,7 @@ export function PosTerminalView({
                     setSaleNotes('');
                     setSelectedCustomerId('varios');
                     setActiveHeldOrderId(undefined);
+                    setActiveHeldOrderSnapshot(null);
                     setVerifiedSupervisor(null);
                   }}
                   className="text-xs font-medium text-red-600 hover:text-red-700 cursor-pointer"
@@ -1934,6 +2271,42 @@ export function PosTerminalView({
                 </button>
               )}
             </div>
+
+            {activeLoadedHeldOrder && (
+              <div
+                className={`p-2.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
+                  activeAdvanceOrder
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold truncate">
+                    {activeAdvanceOrder
+                      ? `Liquidando Adelanto ${activeAdvanceOrder.code}`
+                      : activeLoadedHeldOrder.orderKind === 'proforma'
+                        ? `Convirtiendo Proforma ${activeLoadedHeldOrder.code}`
+                        : `Pedido en espera ${activeLoadedHeldOrder.code}`}
+                  </p>
+                  {activeAdvanceOrder && (
+                    <p className="font-mono">
+                      Seña abonada: -{formatPEN(advanceDepositApplied)}
+                      {activeAdvanceOrder.reserveStock ? ' · Stock reservado' : ''}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveHeldOrderId(undefined);
+                    setActiveHeldOrderSnapshot(null);
+                  }}
+                  className="px-2 py-1 text-[10px] font-medium bg-white border border-slate-300 rounded hover:bg-slate-50 cursor-pointer shrink-0"
+                >
+                  Desvincular
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-1.5">
               {(['boleta', 'factura', 'ticket'] as const).map((dt) => (
@@ -2104,9 +2477,35 @@ export function PosTerminalView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-slate-900 truncate">{line.product.name}</p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {line.product.internalCode} · {formatPEN(line.unitPrice)} c/u
-                        </p>
+                        {companySettings.allowManualUnitPriceEditInPos ? (
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {line.product.internalCode} · P.U: S/
+                            </span>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.1"
+                              value={line.unitPrice}
+                              onChange={(e) => {
+                                const val = Math.max(0.01, Number(e.target.value) || 0.01);
+                                setCart((prev) =>
+                                  prev.map((c) =>
+                                    c.product.id === line.product.id
+                                      ? { ...c, unitPrice: val }
+                                      : c
+                                  )
+                                );
+                              }}
+                              className="w-16 px-1.5 py-0.5 font-mono text-xs font-semibold border border-indigo-200 rounded bg-indigo-50/50 text-indigo-900 text-right"
+                              title="Editar precio unitario manualmente para esta venta"
+                            />
+                          </div>
+                        ) : (
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {line.product.internalCode} · {formatPEN(line.unitPrice)} c/u
+                          </p>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -2206,35 +2605,49 @@ export function PosTerminalView({
 
           {/* Descuentos autorizados con PIN + Totales + Botones */}
           <div className="p-4 border-t border-slate-200 bg-slate-50 space-y-3">
-            {cartTotals.discountTotal > 0 && (
-              <div
-                className={`p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-                  verifiedSupervisor
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    : 'bg-amber-50 border-amber-200 text-amber-800'
-                }`}
-              >
-                <div className="min-w-0">
-                  {verifiedSupervisor ? (
-                    <span>
-                      Autorizado por: <strong className="text-emerald-950">{verifiedSupervisor.name}</strong>
-                    </span>
-                  ) : (
-                    <span>
-                      Descuento de {formatPEN(cartTotals.discountTotal)} requiere PIN de supervisor
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={openPinAuthModal}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white text-slate-800 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
+            {cartTotals.discountTotal > 0 && (() => {
+              const discountPct =
+                cartTotals.subtotal > 0 ? (cartTotals.discountTotal / cartTotals.subtotal) * 100 : 0;
+              const maxFreePct =
+                typeof companySettings.maxDiscountWithoutPinPercent === 'number'
+                  ? companySettings.maxDiscountWithoutPinPercent
+                  : 0;
+              const requiresPin = discountPct > maxFreePct;
+
+              return (
+                <div
+                  className={`p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+                    verifiedSupervisor || !requiresPin
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
                 >
-                  <KeyRound className="w-3 h-3" />
-                  {verifiedSupervisor ? 'Cambiar' : 'Autorizar PIN'}
-                </button>
-              </div>
-            )}
+                  <div className="min-w-0">
+                    {verifiedSupervisor ? (
+                      <span>
+                        Autorizado por: <strong className="text-emerald-950">{verifiedSupervisor.name}</strong>
+                      </span>
+                    ) : !requiresPin ? (
+                      <span>
+                        Descuento de {formatPEN(cartTotals.discountTotal)} ({discountPct.toFixed(1)}%) directo (Límite sin PIN: {maxFreePct}%)
+                      </span>
+                    ) : (
+                      <span>
+                        Descuento de {formatPEN(cartTotals.discountTotal)} ({discountPct.toFixed(1)}%) supera el límite de {maxFreePct}% y requiere PIN
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openPinAuthModal}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white text-slate-800 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
+                  >
+                    <KeyRound className="w-3 h-3" />
+                    {verifiedSupervisor ? 'Cambiar PIN' : requiresPin ? 'Autorizar PIN' : 'Supervisión'}
+                  </button>
+                </div>
+              );
+            })()}
 
             <div className="space-y-1 text-xs">
               <div className="flex justify-between text-slate-600">
@@ -2251,32 +2664,67 @@ export function PosTerminalView({
                 <span>IGV (18% incluido)</span>
                 <span className="font-mono tabular-nums">{formatPEN(cartTotals.taxTotal)}</span>
               </div>
+              {advanceDepositApplied > 0 && (
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <span>Adelanto previo ({activeAdvanceOrder?.code})</span>
+                  <span className="font-mono tabular-nums">-{formatPEN(advanceDepositApplied)}</span>
+                </div>
+              )}
               <div className="flex justify-between items-baseline pt-2 border-t border-slate-200">
-                <span className="text-sm font-semibold text-slate-900">TOTAL A COBRAR</span>
+                <span className="text-sm font-semibold text-slate-900">
+                  {advanceDepositApplied > 0 ? 'SALDO A COBRAR HOY' : 'TOTAL A COBRAR'}
+                </span>
                 <span className="font-mono tabular-nums text-2xl font-bold text-emerald-700">
-                  {formatPEN(cartTotals.total)}
+                  {formatPEN(advanceDepositApplied > 0 ? netPayableBase : cartTotals.total)}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 pt-1">
-              <button
-                type="button"
-                disabled={(cart.length === 0 && cartPacks.length === 0) || processing || !canCreateSale}
-                onClick={openHoldOrderModal}
-                className="col-span-1 py-3 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-xl hover:bg-slate-100 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-1.5"
-              >
-                <PauseCircle className="w-4 h-4" />
-                Espera
-              </button>
+            <div className="space-y-2 pt-1">
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  disabled={(cart.length === 0 && cartPacks.length === 0) || processing || !canCreateSale}
+                  onClick={() => openHoldOrderModal('espera')}
+                  className="py-2 px-2 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-1"
+                  title="Guardar en espera (F8)"
+                >
+                  <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                  Espera
+                </button>
+                <button
+                  type="button"
+                  disabled={(cart.length === 0 && cartPacks.length === 0) || processing || !canCreateSale}
+                  onClick={() => openHoldOrderModal('proforma')}
+                  className="py-2 px-2 text-[11px] font-medium text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg hover:bg-indigo-100 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-1"
+                  title="Generar cotización o proforma sin descontar stock"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Proforma
+                </button>
+                <button
+                  type="button"
+                  disabled={(cart.length === 0 && cartPacks.length === 0) || processing || !canCreateSale}
+                  onClick={() => openHoldOrderModal('pedido_adelanto')}
+                  className="py-2 px-2 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-1"
+                  title="Separar pedido con adelanto a cuenta"
+                >
+                  <Wallet className="w-3.5 h-3.5" />
+                  Adelanto
+                </button>
+              </div>
               <button
                 type="button"
                 disabled={(cart.length === 0 && cartPacks.length === 0) || !activeSession || !isOnline || processing || !canCreateSale}
                 onClick={openCheckoutModal}
-                className="col-span-2 py-3 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-2"
+                className="w-full py-3 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl hover:bg-emerald-700 disabled:opacity-40 cursor-pointer inline-flex items-center justify-center gap-2"
               >
                 <CreditCard className="w-4 h-4" />
-                {!activeSession ? 'Abre caja para cobrar' : `Cobrar ${formatPEN(cartTotals.total)}`}
+                {!activeSession
+                  ? 'Abre caja para cobrar'
+                  : advanceDepositApplied > 0
+                    ? `Cobrar saldo ${formatPEN(netPayableBase)} (Facturar ${formatPEN(cartTotals.total)})`
+                    : `Cobrar ${formatPEN(cartTotals.total)}`}
               </button>
             </div>
           </div>
@@ -2527,11 +2975,25 @@ export function PosTerminalView({
 
             <form onSubmit={handleConfirmSale} className="p-6 space-y-4 overflow-y-auto text-xs">
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                {advanceDepositApplied > 0 && (
+                  <div className="pb-2 border-b border-slate-200 space-y-1 text-[11px]">
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Comprobante total (100% SUNAT):</span>
+                      <span className="font-mono font-semibold">{formatPEN(cartTotals.total + cardSurcharge)}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-emerald-700 font-semibold">
+                      <span>Adelanto previo ({activeAdvanceOrder?.code}):</span>
+                      <span className="font-mono">-{formatPEN(advanceDepositApplied)}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-slate-600 font-medium">
                     {cardSurcharge > 0
-                      ? `TOTAL A COBRAR (INC. ${cardSurchargePercent}% TARJETA REDONDEADO)`
-                      : 'TOTAL A PAGAR'}
+                      ? `${advanceDepositApplied > 0 ? 'SALDO A COBRAR HOY' : 'TOTAL A COBRAR'} (INC. ${cardSurchargePercent}% TARJETA)`
+                      : advanceDepositApplied > 0
+                        ? 'SALDO RESTANTE A COBRAR'
+                        : 'TOTAL A PAGAR'}
                   </span>
                   <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
                     {formatPEN(payableTotal)}
@@ -2540,7 +3002,7 @@ export function PosTerminalView({
                 {cardSurcharge > 0 && (
                   <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800">
                     <span>
-                      Subtotal productos: <strong className="font-mono">{formatPEN(cartTotals.total)}</strong>
+                      Base productos: <strong className="font-mono">{formatPEN(netPayableBase)}</strong>
                     </span>
                     <span className="font-mono font-semibold">
                       Recargo {cardSurchargePercent}% tarjeta (redondeado): +{formatPEN(cardSurcharge)}
@@ -2560,7 +3022,7 @@ export function PosTerminalView({
                           const baseUsed = round2Pos(
                             prev.reduce((acc, p) => acc + (Number(p.baseAmount) || 0), 0)
                           );
-                          const remainingBase = Math.max(0, round2Pos(cartTotals.total - baseUsed));
+                          const remainingBase = Math.max(0, round2Pos(netPayableBase - baseUsed));
                           const nextMethod: PaymentMethodType = prev.some((p) => p.method === 'yape')
                             ? 'efectivo'
                             : 'yape';
@@ -2899,14 +3361,26 @@ export function PosTerminalView({
         </div>
       )}
 
-      {/* MODAL GUARDAR PEDIDO EN ESPERA CON NOMBRE */}
+      {/* MODAL GUARDAR EN ESPERA / PROFORMA / NOTA DE PEDIDO CON ADELANTO */}
       {holdNameModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <PauseCircle className="w-4 h-4 text-amber-600" />
-                <h2 className="text-base font-semibold text-slate-900">Poner pedido en espera</h2>
+                {holdOrderKind === 'proforma' ? (
+                  <FileText className="w-4 h-4 text-indigo-600" />
+                ) : holdOrderKind === 'pedido_adelanto' ? (
+                  <Wallet className="w-4 h-4 text-amber-600" />
+                ) : (
+                  <PauseCircle className="w-4 h-4 text-amber-600" />
+                )}
+                <h2 className="text-base font-semibold text-slate-900">
+                  {holdOrderKind === 'proforma'
+                    ? 'Generar Proforma / Cotización'
+                    : holdOrderKind === 'pedido_adelanto'
+                      ? 'Nota de Pedido con Adelanto'
+                      : 'Poner pedido en espera'}
+                </h2>
               </div>
               <button
                 type="button"
@@ -2916,12 +3390,41 @@ export function PosTerminalView({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={(e) => void handleHoldCurrentCart(e)} className="p-6 space-y-4 text-xs">
+            <form onSubmit={(e) => void handleHoldCurrentCart(e)} className="p-6 space-y-4 overflow-y-auto text-xs">
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: 'espera' as const, label: 'En Espera' },
+                  { id: 'proforma' as const, label: 'Proforma / Cotiz.' },
+                  { id: 'pedido_adelanto' as const, label: 'Pedido c/ Adelanto' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setHoldOrderKind(opt.id);
+                      if (opt.id === 'pedido_adelanto' && !advanceDepositInput) {
+                        setAdvanceDepositInput(String(Math.max(10, Math.round(cartTotals.total * 0.3))));
+                      }
+                    }}
+                    className={`py-2 px-2 rounded-lg border font-medium cursor-pointer transition-colors ${
+                      holdOrderKind === opt.id
+                        ? 'bg-slate-900 border-slate-900 text-white'
+                        : 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <span className="text-slate-600">
-                  {cart.length + cartPacks.length} {cart.length + cartPacks.length === 1 ? 'ítem' : 'ítems'} en carrito
-                </span>
-                <span className="font-mono text-sm font-bold text-emerald-700">
+                <div>
+                  <p className="font-semibold text-slate-800">{selectedCustomer.fullName}</p>
+                  <p className="text-slate-500">
+                    {cart.length + cartPacks.length} {cart.length + cartPacks.length === 1 ? 'ítem' : 'ítems'} · Doc: {selectedCustomer.documentNumber}
+                  </p>
+                </div>
+                <span className="font-mono text-base font-bold text-emerald-700">
                   {formatPEN(cartTotals.total)}
                 </span>
               </div>
@@ -2937,24 +3440,131 @@ export function PosTerminalView({
                   maxLength={80}
                   value={holdOrderNameInput}
                   onChange={(e) => setHoldOrderNameInput(e.target.value)}
-                  placeholder="Ej. Sra. María, Mesa 3, Cliente polo azul"
+                  placeholder="Ej. Sra. María, Cotización remodelación, Recoge 5pm"
                   className="w-full px-3 py-2.5 text-sm bg-white text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
                 />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Este nombre aparecerá en la lista de pedidos en espera para retomarlo rápido.
-                </p>
               </div>
 
+              {holdOrderKind === 'proforma' && (
+                <div className="p-3 rounded-lg bg-indigo-50/70 border border-indigo-200 space-y-2.5">
+                  <p className="text-indigo-900 font-medium">
+                    La proforma no descuenta stock ni ingresa dinero a caja. Puedes imprimirla y convertirla a venta luego en 1 clic.
+                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="font-medium text-indigo-950">Vigencia de precios (días)</label>
+                    <div className="flex items-center gap-1.5">
+                      {['3', '5', '7', '15'].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setProformaValidityDaysInput(d)}
+                          className={`px-2 py-1 rounded border text-[11px] font-mono cursor-pointer ${
+                            proformaValidityDaysInput === d
+                              ? 'bg-indigo-700 border-indigo-700 text-white'
+                              : 'bg-white border-indigo-200 text-indigo-800'
+                          }`}
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                      <input
+                        type="number"
+                        min={1}
+                        max={90}
+                        value={proformaValidityDaysInput}
+                        onChange={(e) => setProformaValidityDaysInput(e.target.value)}
+                        className="w-16 px-2 py-1 text-right font-mono bg-white border border-indigo-200 rounded"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {holdOrderKind === 'pedido_adelanto' && (
+                <div className="p-3.5 rounded-lg bg-amber-50/70 border border-amber-200 space-y-3">
+                  {!activeSession && (
+                    <div className="p-2 rounded bg-red-50 border border-red-200 text-red-700">
+                      Debes abrir turno de caja para poder recibir el adelanto.
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Adelanto recibido (S/) *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        max={Math.max(0.1, cartTotals.total - 0.01)}
+                        required
+                        value={advanceDepositInput}
+                        onChange={(e) => setAdvanceDepositInput(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+                      />
+                      <div className="flex gap-1 mt-1.5">
+                        {[0.2, 0.3, 0.5].map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() =>
+                              setAdvanceDepositInput(String(round2Pos(cartTotals.total * pct)))
+                            }
+                            className="px-2 py-0.5 text-[10px] font-mono bg-white border border-amber-300 text-amber-800 rounded hover:bg-amber-100 cursor-pointer"
+                          >
+                            {Math.round(pct * 100)}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Medio de pago de seña *</label>
+                      <select
+                        value={advanceDepositMethod}
+                        onChange={(e) => setAdvanceDepositMethod(e.target.value as PaymentMethodType)}
+                        className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
+                      >
+                        {PAYMENT_METHOD_OPTIONS.map((m) => (
+                          <option key={m.id} value={m.id}>{m.label}</option>
+                        ))}
+                      </select>
+                      <input
+                        type="text"
+                        value={advanceDepositRefInput}
+                        onChange={(e) => setAdvanceDepositRefInput(e.target.value)}
+                        placeholder={advanceDepositMethod === 'efectivo' ? 'Nota opcional' : 'N° operación'}
+                        className="w-full mt-1.5 px-2.5 py-1.5 bg-white text-slate-900 border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2 cursor-pointer text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={advanceReserveStock}
+                      onChange={(e) => setAdvanceReserveStock(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300"
+                    />
+                    <span>
+                      <strong>Reservar stock en almacén</strong> (evita que otra caja venda estas unidades; se descuenta definitivamente al facturar el saldo).
+                    </span>
+                  </label>
+
+                  <div className="pt-2 border-t border-amber-200 flex items-center justify-between text-[11px]">
+                    <span className="text-amber-900">Saldo pendiente cuando recoja:</span>
+                    <span className="font-mono text-sm font-bold text-slate-900">
+                      {formatPEN(Math.max(0, cartTotals.total - (Number(advanceDepositInput) || 0)))}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Nota adicional (opcional)
-                </label>
+                <label className="block font-medium text-slate-700 mb-1">Nota adicional (opcional)</label>
                 <input
                   type="text"
                   maxLength={240}
                   value={holdOrderNotesInput}
                   onChange={(e) => setHoldOrderNotesInput(e.target.value)}
-                  placeholder="Ej. Regresa en 10 minutos o paga con Yape"
+                  placeholder="Ej. Recoge mañana en tienda o entrega a domicilio"
                   className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
                 />
               </div>
@@ -2969,10 +3579,20 @@ export function PosTerminalView({
                 </button>
                 <button
                   type="submit"
-                  disabled={processing || !holdOrderNameInput.trim()}
-                  className="px-4 py-2 font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 disabled:opacity-40 cursor-pointer"
+                  disabled={
+                    processing ||
+                    !holdOrderNameInput.trim() ||
+                    (holdOrderKind === 'pedido_adelanto' && (!activeSession || !(Number(advanceDepositInput) > 0)))
+                  }
+                  className="px-4 py-2 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                 >
-                  {processing ? 'Guardando...' : 'Guardar en espera'}
+                  {processing
+                    ? 'Guardando...'
+                    : holdOrderKind === 'proforma'
+                      ? 'Guardar e imprimir Proforma'
+                      : holdOrderKind === 'pedido_adelanto'
+                        ? 'Registrar Adelanto e imprimir'
+                        : 'Guardar en espera'}
                 </button>
               </div>
             </form>
@@ -2980,64 +3600,314 @@ export function PosTerminalView({
         </div>
       )}
 
-      {/* MODAL PEDIDOS EN ESPERA */}
+      {/* MODAL LISTA PEDIDOS EN ESPERA, PROFORMAS Y ADELANTOS */}
       {heldModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 max-h-[85vh] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full text-slate-900 max-h-[85vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Pedidos en espera ({activeBranch?.code})</h2>
+              <h2 className="text-base font-semibold text-slate-900">
+                Pedidos en espera, Proformas y Adelantos ({activeBranch?.code})
+              </h2>
               <button type="button" onClick={() => setHeldModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <div className="px-6 pt-3 flex flex-wrap gap-1.5 border-b border-slate-200 pb-3">
+              {[
+                { id: 'all' as const, label: `Todos (${branchPendingOrders.length})` },
+                {
+                  id: 'pedido_adelanto' as const,
+                  label: `Con Adelanto (${branchPendingOrders.filter((o) => o.orderKind === 'pedido_adelanto').length})`,
+                },
+                {
+                  id: 'proforma' as const,
+                  label: `Proformas (${branchPendingOrders.filter((o) => o.orderKind === 'proforma').length})`,
+                },
+                {
+                  id: 'espera' as const,
+                  label: `En espera (${branchPendingOrders.filter((o) => (o.orderKind || 'espera') === 'espera').length})`,
+                },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setHeldListTab(t.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                    heldListTab === t.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
             <div className="p-6 space-y-3 overflow-y-auto text-xs">
-              {branchPendingOrders.length === 0 ? (
-                <p className="text-center text-slate-500 py-6">No hay pedidos pendientes en esta sede.</p>
+              {filteredHeldOrders.length === 0 ? (
+                <p className="text-center text-slate-500 py-6">No hay documentos pendientes en esta categoría.</p>
               ) : (
-                branchPendingOrders.map((order) => (
-                  <div key={order.id} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {order.orderName || order.customerName}
-                        </p>
-                        <p className="font-mono text-[11px] font-medium text-amber-700">
-                          {order.code}
-                          {order.orderName && order.customerName !== 'Clientes Varios'
-                            ? ` · ${order.customerName}`
-                            : ''}
-                        </p>
+                filteredHeldOrders.map((order) => {
+                  const kind = order.orderKind || 'espera';
+                  const depAmt = Number(order.depositAmount) || 0;
+                  const balanceDue = Math.max(0, round2Pos(order.total - depAmt));
+                  return (
+                    <div key={order.id} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                                kind === 'pedido_adelanto'
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : kind === 'proforma'
+                                    ? 'bg-indigo-100 text-indigo-900'
+                                    : 'bg-slate-200 text-slate-800'
+                              }`}
+                            >
+                              {kind === 'pedido_adelanto'
+                                ? 'Con Adelanto'
+                                : kind === 'proforma'
+                                  ? 'Proforma'
+                                  : 'Espera'}
+                            </span>
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {order.orderName || order.customerName}
+                            </p>
+                          </div>
+                          <p className="font-mono text-[11px] font-medium text-slate-600 mt-0.5">
+                            {order.code}
+                            {order.orderName && order.customerName !== 'Clientes Varios'
+                              ? ` · ${order.customerName}`
+                              : ''}
+                            {kind === 'proforma' && order.validUntilIso
+                              ? ` · Válido hasta ${new Date(order.validUntilIso).toLocaleDateString('es-PE', { timeZone: 'America/Lima' })}`
+                              : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="font-mono font-bold text-sm text-emerald-700 block">
+                            {formatPEN(order.total)}
+                          </span>
+                          {kind === 'pedido_adelanto' && depAmt > 0 && (
+                            <span className="font-mono text-[11px] text-amber-800 font-semibold">
+                              Adelanto -{formatPEN(depAmt)} · Saldo {formatPEN(balanceDue)}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span className="font-mono font-bold text-sm text-emerald-700 shrink-0">
-                        {formatPEN(order.total)}
-                      </span>
+                      <p className="text-slate-600">
+                        {order.items.length} ítems · {order.sellerName}
+                        {order.reserveStock ? ' · Stock reservado en almacén' : ''}
+                      </p>
+                      {order.notes &&
+                        ![
+                          'Pedido en espera desde POS',
+                          'Cotización / Proforma POS',
+                          'Nota de pedido con adelanto',
+                        ].includes(order.notes) && (
+                          <p className="text-[11px] text-slate-500 italic">Nota: {order.notes}</p>
+                        )}
+                      <div className="flex flex-wrap justify-end gap-2 pt-1">
+                        {(kind === 'proforma' || kind === 'pedido_adelanto') && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewHeldOrder(order)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Imprimir / PDF
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (
+                              kind === 'pedido_adelanto' &&
+                              order.depositMethod === 'efectivo' &&
+                              !window.confirm(
+                                `Al descartar ${order.code}${order.reserveStock ? ' se liberará el stock reservado' : ''}. Si devuelves S/ ${(order.depositAmount || 0).toFixed(2)} en efectivo al cliente, recuerda registrar un Retiro manual en Caja.`
+                              )
+                            ) {
+                              return;
+                            }
+                            if (profile) {
+                              void cancelHeldOrder({ actorUid: profile.uid, actorName: profile.fullName, order });
+                            }
+                          }}
+                          className="px-2.5 py-1 text-red-600 border border-red-200 rounded hover:bg-red-50 cursor-pointer"
+                        >
+                          {order.reserveStock ? 'Anular y liberar stock' : 'Descartar'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleClaimHeldOrder(order)}
+                          className="px-3 py-1 font-medium text-white bg-emerald-600 rounded hover:bg-emerald-700 cursor-pointer"
+                        >
+                          {kind === 'pedido_adelanto'
+                            ? 'Cobrar saldo y facturar'
+                            : kind === 'proforma'
+                              ? 'Convertir a venta'
+                              : 'Cargar en caja'}
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-slate-600">
-                      {order.items.length} productos · Vendedor: {order.sellerName}
-                    </p>
-                    {order.notes && order.notes !== 'Pedido en espera desde POS' && (
-                      <p className="text-[11px] text-slate-500 italic">Nota: {order.notes}</p>
-                    )}
-                    <div className="flex justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => profile && void cancelHeldOrder({ actorUid: profile.uid, actorName: profile.fullName, order })}
-                        className="px-2.5 py-1 text-red-600 border border-red-200 rounded hover:bg-red-50 cursor-pointer"
-                      >
-                        Descartar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleClaimHeldOrder(order)}
-                        className="px-3 py-1 font-medium text-white bg-emerald-600 rounded hover:bg-emerald-700 cursor-pointer"
-                      >
-                        Cargar en caja
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PREVISUALIZACIÓN E IMPRESIÓN DE PROFORMA / NOTA DE PEDIDO CON ADELANTO */}
+      {previewHeldOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
+          <div className="bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
+              <span className="text-xs font-semibold text-indigo-700 inline-flex items-center gap-1.5">
+                <FileText className="w-4 h-4" />
+                {previewHeldOrder.orderKind === 'pedido_adelanto'
+                  ? `Nota de Pedido · ${previewHeldOrder.code}`
+                  : `Proforma / Cotización · ${previewHeldOrder.code}`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewHeldOrder(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {(() => {
+              const docTitle =
+                previewHeldOrder.orderKind === 'pedido_adelanto'
+                  ? 'Nota de Pedido con Adelanto'
+                  : 'Proforma / Cotización';
+              const depAmt = Number(previewHeldOrder.depositAmount) || 0;
+              const pendingBalance =
+                previewHeldOrder.orderKind === 'pedido_adelanto'
+                  ? Math.max(0, round2Pos(previewHeldOrder.total - depAmt))
+                  : undefined;
+              const advMethodLabel = previewHeldOrder.depositMethod
+                ? PAYMENT_METHOD_OPTIONS.find((m) => m.id === previewHeldOrder.depositMethod)?.label ??
+                  previewHeldOrder.depositMethod
+                : undefined;
+              const validityLabel =
+                previewHeldOrder.orderKind === 'proforma' && previewHeldOrder.validUntilIso
+                  ? `Vigencia hasta: ${new Date(previewHeldOrder.validUntilIso).toLocaleDateString('es-PE', {
+                      timeZone: 'America/Lima',
+                    })} (${previewHeldOrder.validityDays ?? 5} días)`
+                  : previewHeldOrder.reserveStock
+                    ? 'Stock reservado en almacén para recojo en tienda'
+                    : undefined;
+              const taxIncluded = round2Pos(previewHeldOrder.total - previewHeldOrder.total / 1.18);
+
+              return (
+                <>
+                  <div className="p-4 sm:p-6 overflow-y-auto print:overflow-visible print:p-0">
+                    <PrintableReceiptDocument
+                      enablePrintPageRule
+                      template={activeFiscalCompany.ticketTemplate}
+                      paperSize={activeFiscalCompany.ticketPaperSize}
+                      companyName={activeFiscalCompany.tradeName || activeFiscalCompany.businessName}
+                      legalBusinessName={activeFiscalCompany.businessName}
+                      ruc={activeFiscalCompany.ruc}
+                      fiscalAddress={activeFiscalCompany.fiscalAddress}
+                      phone={activeFiscalCompany.phone}
+                      email={activeFiscalCompany.email}
+                      branchCode={previewHeldOrder.branchCode}
+                      registerCode={previewHeldOrder.depositRegisterCode}
+                      documentTitle={docTitle}
+                      fullNumber={previewHeldOrder.code}
+                      dateTimeLabel={formatLimaDateTime(previewHeldOrder.createdAt)}
+                      customerName={previewHeldOrder.customerName}
+                      customerDocNumber={previewHeldOrder.customerDocNumber}
+                      cashierName={previewHeldOrder.sellerName}
+                      notes={previewHeldOrder.notes}
+                      validityLabel={validityLabel}
+                      nonFiscalNotice="NO VÁLIDO COMO COMPROBANTE DE PAGO SUNAT"
+                      items={previewHeldOrder.items.map((it) => ({
+                        name: it.productName,
+                        quantity: it.quantity,
+                        unitPrice: it.unitPrice,
+                        discountAmount: it.discountAmount,
+                        lineTotal: round2Pos(Math.max(0, it.quantity * it.unitPrice - it.discountAmount)),
+                      }))}
+                      taxTotal={taxIncluded}
+                      total={previewHeldOrder.total}
+                      advanceOrderCode={previewHeldOrder.code}
+                      advanceDepositAmount={depAmt}
+                      advanceDepositMethodLabel={advMethodLabel}
+                      pendingBalanceAmount={pendingBalance}
+                      footer={activeFiscalCompany.ticketFooter}
+                    />
+                  </div>
+                  <div className="px-5 py-3 border-t border-slate-200 flex flex-wrap justify-end gap-2 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void downloadReceiptPdf({
+                          companyName: activeFiscalCompany.tradeName || activeFiscalCompany.businessName,
+                          legalBusinessName: activeFiscalCompany.businessName,
+                          ruc: activeFiscalCompany.ruc,
+                          fiscalAddress: activeFiscalCompany.fiscalAddress,
+                          phone: activeFiscalCompany.phone,
+                          email: activeFiscalCompany.email,
+                          branchCode: previewHeldOrder.branchCode,
+                          registerCode: previewHeldOrder.depositRegisterCode,
+                          documentTitle: docTitle,
+                          fullNumber: previewHeldOrder.code,
+                          dateTimeLabel: formatLimaDateTime(previewHeldOrder.createdAt),
+                          customerName: previewHeldOrder.customerName,
+                          customerDocNumber: previewHeldOrder.customerDocNumber,
+                          cashierName: previewHeldOrder.sellerName,
+                          notes: previewHeldOrder.notes,
+                          validityLabel,
+                          nonFiscalNotice: 'NO VÁLIDO COMO COMPROBANTE DE PAGO SUNAT',
+                          paperSize: activeFiscalCompany.ticketPaperSize,
+                          template: activeFiscalCompany.ticketTemplate,
+                          items: previewHeldOrder.items.map((it) => ({
+                            name: it.productName,
+                            quantity: it.quantity,
+                            unitPrice: it.unitPrice,
+                            lineTotal: round2Pos(Math.max(0, it.quantity * it.unitPrice - it.discountAmount)),
+                          })),
+                          taxTotal: taxIncluded,
+                          total: previewHeldOrder.total,
+                          advanceOrderCode: previewHeldOrder.code,
+                          advanceDepositAmount: depAmt,
+                          advanceDepositMethodLabel: advMethodLabel,
+                          pendingBalanceAmount: pendingBalance,
+                          footer: activeFiscalCompany.ticketFooter,
+                          filename: `${previewHeldOrder.code}-${previewHeldOrder.customerDocNumber}`,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" />
+                      Descargar PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      Imprimir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleClaimHeldOrder(previewHeldOrder)}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 cursor-pointer"
+                    >
+                      {previewHeldOrder.orderKind === 'pedido_adelanto'
+                        ? 'Cobrar saldo y facturar'
+                        : 'Convertir a Venta'}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -3129,6 +3999,14 @@ export function PosTerminalView({
                     cardSurchargePercent={receiptSale.cardSurchargePercent}
                     taxTotal={receiptSale.taxTotal}
                     total={receiptSale.total}
+                    advanceOrderCode={receiptSale.advanceOrderCode}
+                    advanceDepositAmount={receiptSale.advanceDepositAmount}
+                    advanceDepositMethodLabel={
+                      receiptSale.advanceDepositMethod
+                        ? PAYMENT_METHOD_OPTIONS.find((m) => m.id === receiptSale.advanceDepositMethod)?.label ??
+                          receiptSale.advanceDepositMethod
+                        : undefined
+                    }
                     payments={receiptSale.payments.map((p) => ({
                       label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
                       amount: p.amount,
@@ -3213,6 +4091,12 @@ export function PosTerminalView({
                     cardSurchargePercent: receiptSale.cardSurchargePercent,
                     taxTotal: receiptSale.taxTotal,
                     total: receiptSale.total,
+                    advanceOrderCode: receiptSale.advanceOrderCode,
+                    advanceDepositAmount: receiptSale.advanceDepositAmount,
+                    advanceDepositMethodLabel: receiptSale.advanceDepositMethod
+                      ? PAYMENT_METHOD_OPTIONS.find((m) => m.id === receiptSale.advanceDepositMethod)?.label ??
+                        receiptSale.advanceDepositMethod
+                      : undefined,
                     payments: receiptSale.payments.map((p) => ({
                       label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
                       amount: p.amount,

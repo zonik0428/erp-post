@@ -323,6 +323,8 @@ export async function saveBranch(params: {
   logoUrl?: string;
   ticketTemplate?: Branch['ticketTemplate'];
   ticketPaperSize?: Branch['ticketPaperSize'];
+  cardSurchargeEnabled?: boolean;
+  cardSurchargePercent?: number;
   isMain: boolean;
   isActive: boolean;
 }): Promise<void> {
@@ -344,6 +346,14 @@ export async function saveBranch(params: {
     params.ticketTemplate ?? params.existing?.ticketTemplate;
   const resolvedPaperSize =
     params.ticketPaperSize ?? params.existing?.ticketPaperSize;
+  const resolvedSurchargeEnabled =
+    typeof params.cardSurchargeEnabled === 'boolean'
+      ? params.cardSurchargeEnabled
+      : params.existing?.cardSurchargeEnabled;
+  const resolvedSurchargePercent =
+    typeof params.cardSurchargePercent === 'number'
+      ? params.cardSurchargePercent
+      : params.existing?.cardSurchargePercent;
 
   const fiscalFields: Record<string, unknown> = {
     ruc: cleanRuc,
@@ -359,6 +369,12 @@ export async function saveBranch(params: {
     logoUrl: truncate(resolvedLogoUrl, 400),
     ...(resolvedTemplate ? { ticketTemplate: resolvedTemplate } : {}),
     ...(resolvedPaperSize ? { ticketPaperSize: resolvedPaperSize } : {}),
+    ...(typeof resolvedSurchargeEnabled === 'boolean'
+      ? { cardSurchargeEnabled: resolvedSurchargeEnabled }
+      : {}),
+    ...(typeof resolvedSurchargePercent === 'number' && Number.isFinite(resolvedSurchargePercent)
+      ? { cardSurchargePercent: Math.min(25, Math.max(0, resolvedSurchargePercent)) }
+      : {}),
   };
 
   try {

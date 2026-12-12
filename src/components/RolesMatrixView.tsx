@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Plus, Save, Shield, X } from 'lucide-react';
+import { Check, Plus, RefreshCw, Save, Shield, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
-import { saveRoleDefinition } from '../services/erpStage1Service.ts';
+import { ensureInitialRolesSeeded, saveRoleDefinition } from '../services/erpStage1Service.ts';
 import {
   ERP_ACTIONS,
   ERP_MODULES,
+  INITIAL_ROLES_SEED,
   type ErpActionId,
   type ErpModuleId,
   type ErpRole,
@@ -29,7 +30,29 @@ export function RolesMatrixView({ roles }: RolesMatrixViewProps) {
   const [isActive, setIsActive] = useState(true);
   const [permissions, setPermissions] = useState<RolePermissionsMap>({});
   const [saving, setSaving] = useState(false);
+  const [syncingRoles, setSyncingRoles] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const missingSystemRoles = INITIAL_ROLES_SEED.filter(
+    (seed) => !roles.some((r) => r.id === seed.id)
+  );
+
+  const handleSyncMissingRoles = async () => {
+    if (!profile) return;
+    setSyncingRoles(true);
+    setFeedback(null);
+    try {
+      await ensureInitialRolesSeeded(profile.uid, profile.fullName);
+      setFeedback({
+        type: 'success',
+        text: `Roles predefinidos sincronizados (${missingSystemRoles.map((r) => r.name).join(', ')}).`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSyncingRoles(false);
+    }
+  };
 
   const activeRole = creatingNew ? null : roles.find((r) => r.id === selectedRoleId) ?? roles[0] ?? null;
 
@@ -116,16 +139,31 @@ export function RolesMatrixView({ roles }: RolesMatrixViewProps) {
           <p className="text-xs font-medium text-slate-500">Seguridad Granular por Módulo y Operación</p>
           <h1 className="mt-1 text-2xl font-semibold text-slate-900">Roles y Matriz de Permisos</h1>
         </div>
-        {canCreateRoles && (
-          <button
-            type="button"
-            onClick={startNewRole}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            Crear nuevo rol
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canCreateRoles && missingSystemRoles.length > 0 && (
+            <button
+              type="button"
+              disabled={syncingRoles}
+              onClick={() => void handleSyncMissingRoles()}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingRoles ? 'animate-spin' : ''}`} />
+              {syncingRoles
+                ? 'Sincronizando...'
+                : `Añadir roles faltantes (${missingSystemRoles.map((r) => r.name).join(', ')})`}
+            </button>
+          )}
+          {canCreateRoles && (
+            <button
+              type="button"
+              onClick={startNewRole}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Crear nuevo rol
+            </button>
+          )}
+        </div>
       </div>
 
       {feedback && (

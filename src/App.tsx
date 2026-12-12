@@ -32,6 +32,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { UiSettingsProvider, useUiSettings } from './context/UiSettingsContext.tsx';
 import { extractReadableError } from './lib/firestoreErrors.ts';
 import {
+  ensureInitialRolesSeeded,
   saveSupervisorPin,
   subscribeAuditLogs,
   subscribeRoles,
@@ -75,6 +76,7 @@ import {
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
+  INITIAL_ROLES_SEED,
   type AuditLogEntry,
   type Branch,
   type BranchProductConfig,
@@ -170,7 +172,7 @@ function ErpWorkspaceShell({
   onActiveTabChange?: (tab: WorkspaceTab) => void;
 }) {
   const { profile, role, logout, can, changeOwnPassword, hasPasswordAuth } = useAuth();
-  const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass } =
+  const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass, isDarkTheme } =
     useUiSettings();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
@@ -409,12 +411,20 @@ function ErpWorkspaceShell({
       label: 'Configuración e Interfaz',
       subtitle: 'Empresa, SUNAT y tema',
       icon: <Settings className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('panel_admin', 'ver'),
+      visible: isAdmin || can('panel_admin', 'editar'),
     },
   ];
 
   const visibleNav = navItems.filter((item) => item.visible);
-  const isDarkSidebar = uiPreferences.sidebarTheme === 'dark_slate';
+  const visibleTabSet = new Set(visibleNav.map((item) => item.id));
+
+  useEffect(() => {
+    if (!role && !isAdmin) return;
+    if (!visibleTabSet.has(activeTab)) {
+      setActiveTab('overview');
+    }
+  }, [activeTab, role, isAdmin, visibleNav.length]);
+  const isDarkSidebar = uiPreferences.sidebarTheme === 'dark_slate' || isDarkTheme;
   const isDesktopExpanded = sidebarPinned || sidebarHovered;
 
   const renderSidebarInner = (expanded: boolean, showPinToggle: boolean) => (
@@ -478,7 +488,7 @@ function ErpWorkspaceShell({
                 type="button"
                 title={`${item.label} — ${item.subtitle}`}
                 onClick={() => handleNavigate(item.id)}
-                className={`w-12 h-12 mx-auto rounded-xl border flex items-center justify-center transition-all cursor-pointer ${
+                className={`erp-nav-item w-12 h-12 mx-auto rounded-xl border flex items-center justify-center cursor-pointer ${
                   active
                     ? `${accent.navActive} border-transparent shadow-sm`
                     : isDarkSidebar
@@ -496,7 +506,7 @@ function ErpWorkspaceShell({
               key={item.id}
               type="button"
               onClick={() => handleNavigate(item.id)}
-              className={`group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+              className={`erp-nav-item group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left cursor-pointer ${
                 active
                   ? `${accent.navActive} border-transparent shadow-sm`
                   : isDarkSidebar
@@ -780,7 +790,9 @@ function ErpWorkspaceShell({
               preferredSubTab={adminSubTab}
             />
           )}
-          {activeTab === 'settings' && <SettingsAppearanceView branches={data.branches} />}
+          {activeTab === 'settings' && (isAdmin || can('panel_admin', 'editar')) && (
+            <SettingsAppearanceView branches={data.branches} />
+          )}
         </main>
       </div>
 
@@ -1056,6 +1068,17 @@ function ErpWorkspace() {
       unsubs.forEach((u) => u());
     };
   }, [workspaceReady, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
+
+  const missingRolesSeedAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (!workspaceReady || !profileIsSuperAdmin || !profile || roles.length === 0) return;
+    if (missingRolesSeedAttemptedRef.current) return;
+    const hasMissing = INITIAL_ROLES_SEED.some((seed) => !roles.some((r) => r.id === seed.id));
+    if (hasMissing) {
+      missingRolesSeedAttemptedRef.current = true;
+      void ensureInitialRolesSeeded(profile.uid, profile.fullName).catch(() => undefined);
+    }
+  }, [workspaceReady, profileIsSuperAdmin, profile?.uid, roles]);
 
   // 2. Suscripciones bajo demanda para POS y Catálogo (packs, precios por sede)
   useEffect(() => {

@@ -44,6 +44,12 @@ export interface ReceiptPdfParams {
   hash?: string;
   pseMessage?: string;
   footer?: string;
+  validityLabel?: string;
+  nonFiscalNotice?: string;
+  advanceOrderCode?: string;
+  advanceDepositAmount?: number;
+  advanceDepositMethodLabel?: string;
+  pendingBalanceAmount?: number;
   filename: string;
 }
 
@@ -208,6 +214,11 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
     if (params.notes) addLeft(`Ref.: ${params.notes}`, 7.8, true, 3.3);
     if (params.relatedFullNumber) addLeft(`Comprobante ref.: ${params.relatedFullNumber}`, 7.8, true, 3.3);
     if (params.creditNoteReason) addLeft(`Motivo: ${params.creditNoteReason}`, 7.8, false, 3.3);
+    if (params.validityLabel) addLeft(params.validityLabel, 7.6, true, 3.3);
+    if (params.nonFiscalNotice) {
+      y += 0.5;
+      addCentered(params.nonFiscalNotice.toUpperCase(), 7.4, true, 3.4);
+    }
 
     addDivider();
 
@@ -243,6 +254,17 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
 
     if ((params.cardSurcharge ?? 0) > 0) {
       addLeft(`* Incluye recargo del ${surchargePctLabel}% por pago con tarjeta (redondeado).`, 6.8, false, 3.0);
+    }
+
+    if ((params.advanceDepositAmount ?? 0) > 0) {
+      y += 1;
+      const advLabel = `Adelanto${params.advanceOrderCode ? ` (${params.advanceOrderCode})` : ''}${
+        params.advanceDepositMethodLabel ? ` · ${params.advanceDepositMethodLabel}` : ''
+      }:`;
+      addRow(advLabel, `-${formatPEN(params.advanceDepositAmount ?? 0)}`, 7.6, true, 3.5);
+      if (typeof params.pendingBalanceAmount === 'number' && params.pendingBalanceAmount > 0) {
+        addRow('SALDO PENDIENTE:', formatPEN(params.pendingBalanceAmount), 8.5, true, 4.0);
+      }
     }
 
     if (params.payments && params.payments.length > 0) {

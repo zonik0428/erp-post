@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
@@ -113,6 +113,7 @@ interface UiSettingsContextValue {
   radiusClass: string;
   densityTokens: (typeof DENSITY_CLASSES)[UiDensity];
   fontScaleClass: string;
+  isDarkTheme: boolean;
 }
 
 const UiSettingsContext = createContext<UiSettingsContextValue>({
@@ -123,6 +124,7 @@ const UiSettingsContext = createContext<UiSettingsContextValue>({
   radiusClass: RADIUS_CLASS.standard,
   densityTokens: DENSITY_CLASSES.standard,
   fontScaleClass: 'text-sm',
+  isDarkTheme: false,
 });
 
 export const UiSettingsProvider: React.FC<{
@@ -130,29 +132,69 @@ export const UiSettingsProvider: React.FC<{
   uiPreferences: UiPreferences;
   children: React.ReactNode;
 }> = ({ companySettings, uiPreferences, children }) => {
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const themeMode = uiPreferences.themeMode || DEFAULT_UI_PREFERENCES.themeMode || 'light';
+  const isDarkTheme = themeMode === 'dark' || (themeMode === 'auto' && systemPrefersDark);
+  const cardStyle = uiPreferences.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
+  const interactiveHoverEffects = uiPreferences.interactiveHoverEffects !== false;
+  const accentKey = uiPreferences.accentColor || DEFAULT_UI_PREFERENCES.accentColor;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.classList.toggle('dark', isDarkTheme);
+    root.dataset.erpTheme = isDarkTheme ? 'dark' : 'light';
+    root.dataset.erpCardStyle = cardStyle;
+    root.dataset.erpAccent = accentKey;
+    root.dataset.erpHover = interactiveHoverEffects ? 'on' : 'off';
+    root.style.colorScheme = isDarkTheme ? 'dark' : 'light';
+  }, [isDarkTheme, cardStyle, accentKey, interactiveHoverEffects]);
+
   const value = useMemo<UiSettingsContextValue>(() => {
     const mergedPrefs: UiPreferences = {
       ...DEFAULT_UI_PREFERENCES,
       ...uiPreferences,
+      themeMode,
+      cardStyle,
+      interactiveHoverEffects,
       posGridColumns: uiPreferences.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
       posCardSize: uiPreferences.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
     };
+    const mergedCompany: CompanySettings = {
+      ...DEFAULT_COMPANY_SETTINGS,
+      ...companySettings,
+    };
     const accent = ACCENT_TOKENS[mergedPrefs.accentColor] || ACCENT_TOKENS.slate;
-    const sidebarTokens = SIDEBAR_CLASSES[mergedPrefs.sidebarTheme] || SIDEBAR_CLASSES.white;
+    const effectiveSidebarKey = isDarkTheme ? 'dark_slate' : mergedPrefs.sidebarTheme;
+    const sidebarTokens = SIDEBAR_CLASSES[effectiveSidebarKey] || SIDEBAR_CLASSES.white;
     const radiusClass = RADIUS_CLASS[mergedPrefs.borderRadius] || RADIUS_CLASS.standard;
     const densityTokens = DENSITY_CLASSES[mergedPrefs.density] || DENSITY_CLASSES.standard;
     const fontScaleClass = mergedPrefs.fontScale === 'large' ? 'text-[15px]' : 'text-sm';
 
     return {
-      companySettings,
+      companySettings: mergedCompany,
       uiPreferences: mergedPrefs,
       accent,
       sidebarTokens,
       radiusClass,
       densityTokens,
       fontScaleClass,
+      isDarkTheme,
     };
-  }, [companySettings, uiPreferences]);
+  }, [companySettings, uiPreferences, themeMode, cardStyle, interactiveHoverEffects, isDarkTheme]);
 
   return <UiSettingsContext.Provider value={value}>{children}</UiSettingsContext.Provider>;
 };
