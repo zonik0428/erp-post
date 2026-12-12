@@ -33,4 +33,6 @@
 19. **E56-02 · Nota de Crédito SUNAT sin Permiso `facturacion_sunat:anular`**: Usuario sin permiso intenta crear documento `nota_credito` o actualizar correlativo en `/document_series`. Resultado esperado: `PERMISSION_DENIED`.
 20. **E56-03 · Escritura en `company_settings` fuera de Whitelist**: Usuario no autorizado o documento distinto de `main`/`ui_preferences` en `/company_settings/{docId}`. Los tokens de producción PSE nunca se persisten en Firestore. Resultado esperado: `PERMISSION_DENIED`.
 21. **E56-04 · Creación/Edición de Packs sin Permiso `productos`**: Cajero intenta alterar precios o componentes en `/product_packs/{packId}`. Resultado esperado: `PERMISSION_DENIED`.
+22. **E56-05 · Anulación de Compra sin Permiso `compras:anular` o Fuera de Sede**: Usuario sin permiso `compras:anular` intenta anular un comprobante en `/purchases/{purchaseId}` o alterar el porcentaje de recargo por tarjeta fuera del rango `0..25` en `/company_settings/main`. Resultado esperado: `PERMISSION_DENIED`.
+
 

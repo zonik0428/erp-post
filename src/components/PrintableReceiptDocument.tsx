@@ -90,6 +90,7 @@ export interface PrintableReceiptDocumentProps {
   items: PrintableReceiptItem[];
   discountTotal?: number;
   cardSurcharge?: number;
+  cardSurchargePercent?: number;
   taxTotal: number;
   total: number;
   payments?: PrintableReceiptPayment[];
@@ -127,6 +128,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     items,
     discountTotal = 0,
     cardSurcharge = 0,
+    cardSurchargePercent,
     taxTotal,
     total,
     payments = [],
@@ -186,6 +188,8 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
   const fontFamilyClass = isModern || isDetailed ? 'font-sans' : 'font-mono';
   const qrSize = is58 ? 88 : isA4 ? 120 : 108;
   const opGravada = Math.max(0, total - taxTotal);
+  const surchargePctLabel =
+    typeof cardSurchargePercent === 'number' && cardSurchargePercent > 0 ? cardSurchargePercent : 5;
 
   const showLegalSubtitle =
     legalBusinessName &&
@@ -410,7 +414,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         )}
         {cardSurcharge > 0 && (
           <div className="flex justify-between font-semibold">
-            <span>Recargo 5% pago con tarjeta:</span>
+            <span>Recargo {surchargePctLabel}% pago con tarjeta:</span>
             <span className="font-mono tabular-nums">+{formatPEN(cardSurcharge)}</span>
           </div>
         )}
@@ -424,7 +428,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         </div>
         {cardSurcharge > 0 && (
           <p className="text-[9.5px] font-sans pt-0.5 leading-tight">
-            * Incluye recargo del 5% por pago con tarjeta (monto redondeado).
+            * Incluye recargo del {surchargePctLabel}% por pago con tarjeta (monto redondeado).
           </p>
         )}
       </div>

@@ -510,6 +510,7 @@ export interface SaleRecord {
   subtotal: number;
   discountTotal: number;
   cardSurcharge?: number;
+  cardSurchargePercent?: number;
   taxTotal: number;
   total: number;
   cashReceived: number;
@@ -824,6 +825,9 @@ export interface PurchaseRecord {
   totalLandedPen: number;
   orderId: string;
   status: 'confirmada' | 'anulada';
+  voidReason?: string;
+  voidedByUid?: string;
+  voidedByName?: string;
   notes: string;
   actorUid: string;
   actorName: string;
@@ -922,6 +926,8 @@ export interface CompanySettings {
   logoUrl: string;
   ticketTemplate?: TicketTemplateId;
   ticketPaperSize?: TicketPaperSize;
+  cardSurchargeEnabled?: boolean;
+  cardSurchargePercent?: number;
   pseProvider: SunatPseProvider;
   pseMode: 'sandbox' | 'produccion';
   pseEndpointUrl: string;
@@ -974,6 +980,8 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   logoUrl: '',
   ticketTemplate: 'classic',
   ticketPaperSize: '80mm',
+  cardSurchargeEnabled: true,
+  cardSurchargePercent: 5,
   pseProvider: 'sunat_beta',
   pseMode: 'sandbox',
   pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
@@ -1062,6 +1070,12 @@ export function resolveBranchFiscalCompany(
     logoUrl: branch?.logoUrl !== undefined ? branch.logoUrl : globalCompany.logoUrl,
     ticketTemplate: branch?.ticketTemplate || globalCompany.ticketTemplate || 'classic',
     ticketPaperSize: branch?.ticketPaperSize || globalCompany.ticketPaperSize || '80mm',
+    cardSurchargeEnabled: globalCompany.cardSurchargeEnabled !== false,
+    cardSurchargePercent:
+      typeof globalCompany.cardSurchargePercent === 'number' &&
+      Number.isFinite(globalCompany.cardSurchargePercent)
+        ? Math.min(25, Math.max(0, globalCompany.cardSurchargePercent))
+        : 5,
     ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
     department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
     province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',

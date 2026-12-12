@@ -160,10 +160,19 @@ const round2Pos = (n: number): number => Math.round(n * 100) / 100;
 const isCardPaymentMethod = (method: PaymentMethodType): boolean =>
   method === 'tarjeta_debito' || method === 'tarjeta_credito';
 
-// Recargo 5% por pago con tarjeta redondeado a 10 céntimos (ej. 165.90 -> 174.20)
-const calcCardGrossAmount = (baseAmount: number): number => {
+// Recargo configurable por pago con tarjeta redondeado a 10 céntimos
+const calcCardGrossAmount = (
+  baseAmount: number,
+  surchargeEnabled = true,
+  surchargePercent = 5
+): number => {
   if (baseAmount <= 0) return 0;
-  return Math.max(round2Pos(baseAmount), round2Pos(Math.round(baseAmount * 1.05 * 10) / 10));
+  const cleanPct = surchargeEnabled ? Math.min(25, Math.max(0, surchargePercent)) : 0;
+  if (cleanPct <= 0) return round2Pos(baseAmount);
+  return Math.max(
+    round2Pos(baseAmount),
+    round2Pos(Math.round(baseAmount * (1 + cleanPct / 100) * 10) / 10)
+  );
 };
 
 function PosProductThumb({
@@ -228,6 +237,13 @@ export function PosTerminalView({
   const { companySettings, uiPreferences } = useUiSettings();
   const posGridColumns = uiPreferences.posGridColumns || 'auto';
   const posCardSize = uiPreferences.posCardSize || 'large';
+  const cardSurchargeEnabled = companySettings.cardSurchargeEnabled !== false;
+  const cardSurchargePercent = Math.min(
+    25,
+    Math.max(0, round2Pos(Number(companySettings.cardSurchargePercent ?? 5) || 0))
+  );
+  const cardSurchargeFactor =
+    cardSurchargeEnabled && cardSurchargePercent > 0 ? 1 + cardSurchargePercent / 100 : 1;
   const isAdmin = Boolean(profile?.isSuperAdmin);
   const canCreateSale = isAdmin || can('pos_ventas', 'crear');
 
@@ -1219,7 +1235,7 @@ export function PosTerminalView({
     const remainingBase = Math.max(0, round2Pos(cartTotals.total - prevBaseSum));
     const last = rows[rows.length - 1];
     const nextAmount = isCardPaymentMethod(last.method)
-      ? calcCardGrossAmount(remainingBase)
+      ? calcCardGrossAmount(remainingBase, cardSurchargeEnabled, cardSurchargePercent)
       : remainingBase;
     return [
       ...rows.slice(0, -1),
@@ -2513,7 +2529,9 @@ export function PosTerminalView({
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-slate-600 font-medium">
-                    {cardSurcharge > 0 ? 'TOTAL A COBRAR (INC. 5% TARJETA REDONDEADO)' : 'TOTAL A PAGAR'}
+                    {cardSurcharge > 0
+                      ? `TOTAL A COBRAR (INC. ${cardSurchargePercent}% TARJETA REDONDEADO)`
+                      : 'TOTAL A PAGAR'}
                   </span>
                   <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
                     {formatPEN(payableTotal)}
@@ -2525,7 +2543,7 @@ export function PosTerminalView({
                       Subtotal productos: <strong className="font-mono">{formatPEN(cartTotals.total)}</strong>
                     </span>
                     <span className="font-mono font-semibold">
-                      Recargo 5% tarjeta (redondeado): +{formatPEN(cardSurcharge)}
+                      Recargo {cardSurchargePercent}% tarjeta (redondeado): +{formatPEN(cardSurcharge)}
                     </span>
                   </div>
                 )}
@@ -2547,7 +2565,7 @@ export function PosTerminalView({
                             ? 'efectivo'
                             : 'yape';
                           const nextAmount = isCardPaymentMethod(nextMethod)
-                            ? calcCardGrossAmount(remainingBase)
+                            ? calcCardGrossAmount(remainingBase, cardSurchargeEnabled, cardSurchargePercent)
                             : remainingBase;
                           return [
                             ...prev,
@@ -2582,7 +2600,7 @@ export function PosTerminalView({
                               const next = prev.map((r, i) => {
                                 if (i !== idx) return r;
                                 const nextAmount = isCardPaymentMethod(nextMethod)
-                                  ? calcCardGrossAmount(r.baseAmount)
+                                  ? calcCardGrossAmount(r.baseAmount, cardSurchargeEnabled, cardSurchargePercent)
                                   : round2Pos(r.baseAmount);
                                 return { ...r, method: nextMethod, amount: nextAmount };
                               });
@@ -2608,7 +2626,7 @@ export function PosTerminalView({
                               const updated = prev.map((r, i) => {
                                 if (i !== idx) return r;
                                 const nextBase = isCardPaymentMethod(r.method)
-                                  ? round2Pos(val / 1.05)
+                                  ? round2Pos(val / cardSurchargeFactor)
                                   : round2Pos(val);
                                 return { ...r, baseAmount: nextBase, amount: round2Pos(val) };
                               });
@@ -2649,12 +2667,16 @@ export function PosTerminalView({
                           </button>
                         )}
                       </div>
-                      {rowIsCard && row.amount > 0 && (
-                        <p className="text-[11px] text-amber-800 px-1">
-                          Base {formatPEN(row.baseAmount)} + recargo 5% tarjeta (redondeado):{' '}
-                          <strong className="font-mono">+{formatPEN(Math.max(0, round2Pos(row.amount - row.baseAmount)))}</strong>
-                        </p>
-                      )}
+                      {rowIsCard &&
+                        row.amount > 0 &&
+                        Math.max(0, round2Pos(row.amount - row.baseAmount)) > 0 && (
+                          <p className="text-[11px] text-amber-800 px-1">
+                            Base {formatPEN(row.baseAmount)} + recargo {cardSurchargePercent}% tarjeta (redondeado):{' '}
+                            <strong className="font-mono">
+                              +{formatPEN(Math.max(0, round2Pos(row.amount - row.baseAmount)))}
+                            </strong>
+                          </p>
+                        )}
                     </div>
                   );
                 })}
@@ -3104,6 +3126,7 @@ export function PosTerminalView({
                     }))}
                     discountTotal={receiptSale.discountTotal}
                     cardSurcharge={receiptSale.cardSurcharge}
+                    cardSurchargePercent={receiptSale.cardSurchargePercent}
                     taxTotal={receiptSale.taxTotal}
                     total={receiptSale.total}
                     payments={receiptSale.payments.map((p) => ({
@@ -3187,6 +3210,7 @@ export function PosTerminalView({
                     })),
                     discountTotal: receiptSale.discountTotal,
                     cardSurcharge: receiptSale.cardSurcharge,
+                    cardSurchargePercent: receiptSale.cardSurchargePercent,
                     taxTotal: receiptSale.taxTotal,
                     total: receiptSale.total,
                     payments: receiptSale.payments.map((p) => ({

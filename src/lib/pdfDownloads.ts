@@ -34,6 +34,7 @@ export interface ReceiptPdfParams {
   }>;
   discountTotal?: number;
   cardSurcharge?: number;
+  cardSurchargePercent?: number;
   taxTotal: number;
   total: number;
   payments?: Array<{ label: string; amount: number }>;
@@ -230,14 +231,18 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
     if ((params.discountTotal ?? 0) > 0) {
       addRow('Descuento:', `-${formatPEN(params.discountTotal ?? 0)}`, 7.8, false, 3.4);
     }
+    const surchargePctLabel =
+      typeof params.cardSurchargePercent === 'number' && params.cardSurchargePercent > 0
+        ? params.cardSurchargePercent
+        : 5;
     if ((params.cardSurcharge ?? 0) > 0) {
-      addRow('Recargo 5% tarjeta:', `+${formatPEN(params.cardSurcharge ?? 0)}`, 7.8, false, 3.4);
+      addRow(`Recargo ${surchargePctLabel}% tarjeta:`, `+${formatPEN(params.cardSurcharge ?? 0)}`, 7.8, false, 3.4);
     }
     y += 0.5;
     addRow('IMPORTE TOTAL:', formatPEN(params.total), 9.4, true, 4.4);
 
     if ((params.cardSurcharge ?? 0) > 0) {
-      addLeft('* Incluye recargo del 5% por pago con tarjeta (redondeado).', 6.8, false, 3.0);
+      addLeft(`* Incluye recargo del ${surchargePctLabel}% por pago con tarjeta (redondeado).`, 6.8, false, 3.0);
     }
 
     if (params.payments && params.payments.length > 0) {

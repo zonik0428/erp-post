@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  Ban,
   Building2,
   Calculator,
   ClipboardList,
@@ -30,6 +32,7 @@ import {
   createSupplierReturn,
   saveSupplier,
   updatePurchaseOrderStatus,
+  voidConfirmedPurchase,
   type ProrationLineInput,
 } from '../services/erpStage5Service.ts';
 import {
@@ -87,6 +90,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const canCreate = Boolean(profile?.isSuperAdmin) || can('compras', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('compras', 'editar');
   const canAuthorize = Boolean(profile?.isSuperAdmin) || can('compras', 'autorizar');
+  const canVoid = Boolean(profile?.isSuperAdmin) || can('compras', 'anular');
   const canCreateProduct =
     Boolean(profile?.isSuperAdmin) || can('productos', 'crear') || can('compras', 'crear');
 
@@ -127,6 +131,10 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const [productSearch, setProductSearch] = useState('');
   const [lines, setLines] = useState<ProrationLineInput[]>([]);
   const [detailPurchase, setDetailPurchase] = useState<PurchaseRecord | null>(null);
+  const [voidTarget, setVoidTarget] = useState<PurchaseRecord | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [voidError, setVoidError] = useState<string | null>(null);
+  const [voidBusy, setVoidBusy] = useState(false);
 
   // Modal de creación rápida de producto desde Compras
   const [quickProdModalOpen, setQuickProdModalOpen] = useState(false);
@@ -377,6 +385,42 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al registrar compra.' });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openVoidModal = (purchase: PurchaseRecord) => {
+    setVoidTarget(purchase);
+    setVoidReason('');
+    setVoidError(null);
+  };
+
+  const handleConfirmVoidPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !profile || !voidTarget) return;
+    setVoidBusy(true);
+    setVoidError(null);
+    try {
+      const hasReturns = supplierReturns.some((r) => r.purchaseId === voidTarget.id);
+      await voidConfirmedPurchase({
+        actorUid: user.uid,
+        actorName: profile.fullName,
+        purchase: voidTarget,
+        reason: voidReason,
+        hasSupplierReturns: hasReturns,
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Compra ${voidTarget.code} anulada. Se revirtió el stock en ${voidTarget.warehouseCode} y se registró el movimiento de ajuste en Kárdex.`,
+      });
+      if (detailPurchase?.id === voidTarget.id) {
+        setDetailPurchase(null);
+      }
+      setVoidTarget(null);
+      setVoidReason('');
+    } catch (err) {
+      setVoidError(err instanceof Error ? err.message : 'No se pudo anular la compra.');
+    } finally {
+      setVoidBusy(false);
     }
   };
 
@@ -1035,48 +1079,77 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {purchases.map((p) => (
-                    <tr key={p.id} className="hover:bg-slate-50/60">
-                      <td className="px-3 py-2.5">
-                        <p className="font-mono font-semibold text-slate-900">{p.code}</p>
-                        <p className="text-[11px] text-slate-500">{formatTs(p.createdAt)}</p>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-medium capitalize text-slate-800">
-                          {p.purchaseType === 'nacional' ? 'Compra Nacional' : p.purchaseType} ·{' '}
-                          {p.documentType.toUpperCase()}
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {p.documentNumber} (S/ PEN)
-                        </p>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <p className="font-medium text-slate-800">{p.supplierName}</p>
-                        <p className="font-mono text-[11px] text-slate-500">{p.supplierDocNumber}</p>
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-slate-700">
-                        {p.branchCode} · {p.warehouseCode}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                        S/ {p.subtotalGoodsPen.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono text-amber-700 tabular-nums">
-                        +S/ {p.extraCostsTotalPen.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums">
-                        S/ {p.totalLandedPen.toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setDetailPurchase(p)}
-                          className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                          Ver ítems
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {purchases.map((p) => {
+                    const isVoided = p.status === 'anulada';
+                    return (
+                      <tr key={p.id} className={isVoided ? 'bg-rose-50/40 opacity-75' : 'hover:bg-slate-50/60'}>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <p className={`font-mono font-semibold ${isVoided ? 'line-through text-slate-500' : 'text-slate-900'}`}>
+                              {p.code}
+                            </p>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                isVoided
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {isVoided ? 'Anulada' : 'Confirmada'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500">{formatTs(p.createdAt)}</p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <p className="font-medium capitalize text-slate-800">
+                            {p.purchaseType === 'nacional' ? 'Compra Nacional' : p.purchaseType} ·{' '}
+                            {p.documentType.toUpperCase()}
+                          </p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {p.documentNumber} (S/ PEN)
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <p className="font-medium text-slate-800">{p.supplierName}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{p.supplierDocNumber}</p>
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-slate-700">
+                          {p.branchCode} · {p.warehouseCode}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                          S/ {p.subtotalGoodsPen.toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono text-amber-700 tabular-nums">
+                          +S/ {p.extraCostsTotalPen.toFixed(2)}
+                        </td>
+                        <td className={`px-3 py-2.5 text-right font-mono font-semibold tabular-nums ${isVoided ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                          S/ {p.totalLandedPen.toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailPurchase(p)}
+                              className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                            >
+                              Ver ítems
+                            </button>
+                            {!isVoided && canVoid && (
+                              <button
+                                type="button"
+                                onClick={() => openVoidModal(p)}
+                                className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 cursor-pointer"
+                                title="Anular compra y revertir stock"
+                              >
+                                <Ban className="h-3 w-3" />
+                                Anular
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {purchases.length === 0 && (
                     <tr>
                       <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
@@ -1538,11 +1611,13 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
               >
                 <option value="">Selecciona la compra de origen...</option>
-                {purchases.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.code} — {p.supplierName} ({p.warehouseCode} · S/ {p.totalLandedPen.toFixed(2)})
-                  </option>
-                ))}
+                {purchases
+                  .filter((p) => p.status !== 'anulada')
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.code} — {p.supplierName} ({p.warehouseCode} · S/ {p.totalLandedPen.toFixed(2)})
+                    </option>
+                  ))}
               </select>
 
               {selectedReturnPurchase && (
@@ -1663,10 +1738,21 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           <div className={`${radiusClass} w-full max-w-3xl bg-white p-6 shadow-xl space-y-4`}>
             <div className="flex items-start justify-between border-b border-slate-200 pb-3">
               <div>
-                <p className="font-mono text-xs text-slate-500">
-                  {detailPurchase.code} · {detailPurchase.documentType.toUpperCase()}{' '}
-                  {detailPurchase.documentNumber}
-                </p>
+                <div className="flex items-center gap-2">
+                  <p className="font-mono text-xs text-slate-500">
+                    {detailPurchase.code} · {detailPurchase.documentType.toUpperCase()}{' '}
+                    {detailPurchase.documentNumber}
+                  </p>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      detailPurchase.status === 'anulada'
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    {detailPurchase.status === 'anulada' ? 'Anulada' : 'Confirmada'}
+                  </span>
+                </div>
                 <h4 className="text-lg font-semibold text-slate-900">
                   {detailPurchase.supplierName}
                 </h4>
@@ -1679,6 +1765,19 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {detailPurchase.status === 'anulada' && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-0.5">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <Ban className="h-3.5 w-3.5" />
+                  Compra anulada — Stock y costo promedio revertidos en {detailPurchase.warehouseCode}
+                </p>
+                <p>
+                  Motivo: {detailPurchase.voidReason || 'Sin detalle'}{' '}
+                  {detailPurchase.voidedByName ? `· Por ${detailPurchase.voidedByName}` : ''}
+                </p>
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-3 rounded-lg bg-slate-50 p-3 text-xs">
               <div>
@@ -1740,6 +1839,98 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   .join(' · ')}
               </div>
             )}
+
+            {detailPurchase.status !== 'anulada' && canVoid && (
+              <div className="flex justify-end border-t border-slate-200 pt-3">
+                <button
+                  type="button"
+                  onClick={() => openVoidModal(detailPurchase)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  Anular compra y revertir stock
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal confirmar anulación de compra */}
+      {voidTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4">
+          <div className={`${radiusClass} w-full max-w-lg bg-white p-6 shadow-xl space-y-4`}>
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-100 text-rose-700">
+                  <AlertTriangle className="h-5 w-5" />
+                </div>
+                <div>
+                  <h4 className="text-base font-semibold text-slate-900">
+                    Anular Compra {voidTarget.code}
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    {voidTarget.supplierName} · S/ {voidTarget.totalLandedPen.toFixed(2)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVoidTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed">
+              Esta acción descontará las {voidTarget.items.reduce((a, i) => a + i.quantity, 0)} unidades
+              ingresadas en el almacén <strong>{voidTarget.warehouseCode}</strong>, recalculará el costo
+              promedio, registrará la salida en Kárdex y reabrirá la orden asociada si corresponde.
+            </div>
+
+            {voidError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {voidError}
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmVoidPurchase} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  Motivo obligatorio de anulación *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={4}
+                  maxLength={240}
+                  value={voidReason}
+                  onChange={(e) => setVoidReason(e.target.value)}
+                  placeholder="Ej. Comprobante duplicado, error de cantidades ingresadas o factura anulada por el proveedor..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setVoidTarget(null)}
+                  disabled={voidBusy}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={voidBusy || voidReason.trim().length < 4}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-700 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-50"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  {voidBusy ? 'Revirtiendo stock...' : 'Confirmar Anulación'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

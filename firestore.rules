@@ -289,7 +289,7 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time &&
         (
           ((isAdmin() || hasPerms('productos', ['editar'])) && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 60000 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'updatedAt'])) ||
-          (hasPerms('compras', ['crear']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['purchasePrice', 'averageCost', 'updatedAt']))
+          (hasPerms('compras', ['crear', 'anular']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['purchasePrice', 'averageCost', 'updatedAt']))
         );
       allow delete: if false;
     }
@@ -330,7 +330,7 @@ service cloud.firestore {
         request.resource.data.quantity is number && request.resource.data.quantity >= 0 &&
         request.resource.data.updatedAt == request.time;
       allow update: if balanceId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
-        (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
+        (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
         request.resource.data.quantity is number && request.resource.data.quantity >= 0 &&
         request.resource.data.updatedAt == request.time &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productCode', 'productName', 'barcode', 'quantity', 'minStock', 'averageCost', 'updatedAt']);
@@ -340,7 +340,7 @@ service cloud.firestore {
     match /inventory_movements/{movementId} {
       allow read: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
-        (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear']) || hasPerms('productos', ['crear']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
+        (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('productos', ['crear']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
         request.resource.data.keys().hasOnly(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
         request.resource.data.movementType in ['entrada', 'salida', 'ajuste_positivo', 'ajuste_negativo', 'conteo_fisico', 'transferencia_salida', 'transferencia_entrada'] &&
@@ -423,7 +423,8 @@ service cloud.firestore {
       allow create: if saleId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
-        request.resource.data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'cardSurcharge', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'emitterRuc', 'emitterBusinessName', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'cardSurcharge', 'cardSurchargePercent', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'discountAuthorizedByUid', 'emitterRuc', 'emitterBusinessName', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
+        (!('cardSurchargePercent' in request.resource.data) || (request.resource.data.cardSurchargePercent is number && request.resource.data.cardSurchargePercent >= 0 && request.resource.data.cardSurchargePercent <= 25)) &&
         request.resource.data.documentType in ['boleta', 'factura', 'ticket'] &&
         request.resource.data.items is list && request.resource.data.items.size() >= 1 && request.resource.data.items.size() <= 60 &&
         request.resource.data.total is number && request.resource.data.total > 0 &&
@@ -490,7 +491,7 @@ service cloud.firestore {
         request.resource.data.keys().hasOnly(['code', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'status', 'items', 'totalEstimatedPen', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
         request.resource.data.status == 'pendiente' && request.resource.data.createdByUid == request.auth.uid &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
-      allow update: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (hasPerms('compras', ['editar', 'autorizar', 'crear']) && hasBranch(resource.data.branchCode))) &&
+      allow update: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (hasPerms('compras', ['editar', 'autorizar', 'crear', 'anular']) && hasBranch(resource.data.branchCode))) &&
         request.resource.data.status in ['pendiente', 'aprobada', 'recibida', 'anulada'] &&
         request.resource.data.updatedAt == request.time &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'notes', 'updatedAt']);
@@ -505,7 +506,17 @@ service cloud.firestore {
         request.resource.data.keys().hasOnly(['code', 'supplierId', 'supplierDocNumber', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'purchaseType', 'documentType', 'documentNumber', 'currency', 'exchangeRate', 'prorationMethod', 'extraCosts', 'items', 'subtotalGoodsPen', 'extraCostsTotalPen', 'totalLandedPen', 'orderId', 'status', 'notes', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
         request.resource.data.status == 'confirmada' && request.resource.data.actorUid == request.auth.uid &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
-      allow update, delete: if false;
+      allow update: if purchaseId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || (hasPerms('compras', ['anular']) && hasBranch(resource.data.branchCode))) &&
+        resource.data.status == 'confirmada' &&
+        request.resource.data.status == 'anulada' &&
+        request.resource.data.voidReason is string &&
+        request.resource.data.voidReason.size() >= 4 &&
+        request.resource.data.voidReason.size() <= 240 &&
+        request.resource.data.voidedByUid == request.auth.uid &&
+        request.resource.data.updatedAt == request.time &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'voidReason', 'voidedByUid', 'voidedByName', 'updatedAt']);
+      allow delete: if false;
     }
 
     match /supplier_returns/{returnId} {
@@ -543,10 +554,12 @@ service cloud.firestore {
           (
             docId == 'main' &&
             request.resource.data.keys().hasAll(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
             request.resource.data.ruc is string && request.resource.data.ruc.matches('^[0-9]{11}$') &&
             (!('ticketTemplate' in request.resource.data) || request.resource.data.ticketTemplate in ['classic', 'modern', 'compact', 'detailed']) &&
             (!('ticketPaperSize' in request.resource.data) || request.resource.data.ticketPaperSize in ['80mm', '58mm', 'a4']) &&
+            (!('cardSurchargeEnabled' in request.resource.data) || request.resource.data.cardSurchargeEnabled is bool) &&
+            (!('cardSurchargePercent' in request.resource.data) || (request.resource.data.cardSurchargePercent is number && request.resource.data.cardSurchargePercent >= 0 && request.resource.data.cardSurchargePercent <= 25)) &&
             request.resource.data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
             request.resource.data.pseMode in ['sandbox', 'produccion'] &&
             request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time

@@ -2713,3 +2713,148 @@ export async function importProductsChunked(params: {
   };
 }
 
+export interface ReportCatalogSnapshot {
+  products: Product[];
+  balances: InventoryBalance[];
+  productsTruncated: boolean;
+  balancesTruncated: boolean;
+}
+
+async function fetchPaginatedQueryDocs<T>(params: {
+  path: string;
+  baseConstraints: QueryConstraint[];
+  orderField: string;
+  pageSize?: number;
+  maxDocs?: number;
+  mapDoc: (id: string, data: DocumentData) => T;
+}): Promise<{ items: T[]; truncated: boolean }> {
+  const pageSize = params.pageSize ?? 1000;
+  const maxDocs = params.maxDocs ?? 15000;
+  const items: T[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+  let truncated = false;
+
+  while (items.length < maxDocs) {
+    const remaining = Math.min(pageSize, maxDocs - items.length);
+    const constraints: QueryConstraint[] = [
+      ...params.baseConstraints,
+      orderBy(params.orderField, 'asc'),
+      ...(lastDoc ? [startAfter(lastDoc)] : []),
+      limit(remaining),
+    ];
+    const snap = await getDocs(query(collection(db, params.path), ...constraints));
+    for (const d of snap.docs) {
+      items.push(params.mapDoc(d.id, d.data()));
+    }
+    if (snap.docs.length < remaining) {
+      break;
+    }
+    lastDoc = snap.docs[snap.docs.length - 1];
+    if (items.length >= maxDocs) {
+      truncated = true;
+      break;
+    }
+  }
+
+  return { items, truncated };
+}
+
+export async function fetchAllCatalogAndBalancesForReport(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter: string;
+}): Promise<ReportCatalogSnapshot> {
+  const hasGlobalScope = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  const productsMap = new Map<string, Product>();
+  const balancesMap = new Map<string, InventoryBalance>();
+  let productsTruncated = false;
+  let balancesTruncated = false;
+
+  try {
+    if (hasGlobalScope) {
+      const prodRes = await fetchPaginatedQueryDocs<Product>({
+        path: 'products',
+        baseConstraints: [],
+        orderField: 'nameLower',
+        mapDoc: (id, data) => ({ id, ...(data as Omit<Product, 'id'>) }),
+      });
+      prodRes.items.forEach((p) => productsMap.set(p.id, p));
+      productsTruncated = prodRes.truncated;
+    } else {
+      const globalProdRes = await fetchPaginatedQueryDocs<Product>({
+        path: 'products',
+        baseConstraints: [where('isGlobal', '==', true)],
+        orderField: 'nameLower',
+        mapDoc: (id, data) => ({ id, ...(data as Omit<Product, 'id'>) }),
+      });
+      globalProdRes.items.forEach((p) => productsMap.set(p.id, p));
+      productsTruncated = globalProdRes.truncated;
+
+      const targetBranches =
+        params.branchFilter !== 'ALL'
+          ? scopes.includes(params.branchFilter)
+            ? [params.branchFilter]
+            : []
+          : scopes;
+
+      for (const bCode of targetBranches) {
+        const brProdRes = await fetchPaginatedQueryDocs<Product>({
+          path: 'products',
+          baseConstraints: [where('exclusiveBranchCode', '==', bCode)],
+          orderField: 'nameLower',
+          mapDoc: (id, data) => ({ id, ...(data as Omit<Product, 'id'>) }),
+        });
+        brProdRes.items.forEach((p) => productsMap.set(p.id, p));
+        if (brProdRes.truncated) productsTruncated = true;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+
+  try {
+    if (hasGlobalScope && params.branchFilter === 'ALL') {
+      const balRes = await fetchPaginatedQueryDocs<InventoryBalance>({
+        path: 'inventory_balances',
+        baseConstraints: [],
+        orderField: 'productName',
+        mapDoc: (id, data) => ({ id, ...(data as Omit<InventoryBalance, 'id'>) }),
+      });
+      balRes.items.forEach((b) => balancesMap.set(b.id, b));
+      balancesTruncated = balRes.truncated;
+    } else {
+      const targetBranches =
+        params.branchFilter !== 'ALL'
+          ? hasGlobalScope || scopes.includes(params.branchFilter)
+            ? [params.branchFilter]
+            : []
+          : scopes;
+
+      for (const bCode of targetBranches) {
+        const balRes = await fetchPaginatedQueryDocs<InventoryBalance>({
+          path: 'inventory_balances',
+          baseConstraints: [where('branchCode', '==', bCode)],
+          orderField: 'productName',
+          mapDoc: (id, data) => ({ id, ...(data as Omit<InventoryBalance, 'id'>) }),
+        });
+        balRes.items.forEach((b) => balancesMap.set(b.id, b));
+        if (balRes.truncated) balancesTruncated = true;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'inventory_balances');
+  }
+
+  const products = Array.from(productsMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'es')
+  );
+  const balances = Array.from(balancesMap.values()).sort((a, b) =>
+    a.productName.localeCompare(b.productName, 'es')
+  );
+
+  return { products, balances, productsTruncated, balancesTruncated };
+}
+
+

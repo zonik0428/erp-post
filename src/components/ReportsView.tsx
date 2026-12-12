@@ -13,6 +13,7 @@ import {
   PackageSearch,
   PiggyBank,
   Printer,
+  RefreshCw,
   ShoppingBag,
   TrendingDown,
   TrendingUp,
@@ -27,6 +28,10 @@ import {
   downloadManagerialReportPdf,
   downloadRankingReportPdf,
 } from '../lib/pdfDownloads.ts';
+import {
+  fetchAllCatalogAndBalancesForReport,
+  type ReportCatalogSnapshot,
+} from '../services/erpStage3Service.ts';
 import {
   fetchReportPeriodData,
   type ReportPeriodFetchResult,
@@ -167,7 +172,14 @@ export function ReportsView({
   const [periodError, setPeriodError] = useState<string | null>(null);
   const [reloadPeriodTick, setReloadPeriodTick] = useState(0);
 
+  const [catalogSnapshot, setCatalogSnapshot] = useState<ReportCatalogSnapshot | null>(null);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [reloadCatalogTick, setReloadCatalogTick] = useState(0);
+
   const hasDateRangeFilter = Boolean(fromDate || toDate);
+  const needsFullCatalog =
+    tab === 'items' || tab === 'investment' || tab === 'stock_alerts' || tab === 'kardex';
 
   useEffect(() => {
     if (!hasDateRangeFilter) {
@@ -211,10 +223,40 @@ export function ReportsView({
     };
   }, [hasDateRangeFilter, isAdmin, profile?.branchScope, branchFilter, fromDate, toDate, reloadPeriodTick]);
 
+  useEffect(() => {
+    if (!needsFullCatalog) return;
+    let cancelled = false;
+    setLoadingCatalog(true);
+    setCatalogError(null);
+
+    fetchAllCatalogAndBalancesForReport({
+      isAdminUser: isAdmin,
+      branchScope: profile?.branchScope ?? [],
+      branchFilter,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setCatalogSnapshot(res);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setCatalogError(extractReadableError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCatalog(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsFullCatalog, isAdmin, profile?.branchScope, branchFilter, reloadCatalogTick]);
+
   const activeSales = hasDateRangeFilter && periodData ? periodData.sales : sales;
   const activePurchases = hasDateRangeFilter && periodData ? periodData.purchases : purchases;
   const activeCashSessions = hasDateRangeFilter && periodData ? periodData.cashSessions : cashSessions;
   const activeMovements = hasDateRangeFilter && periodData ? periodData.movements : movements;
+  const activeProducts = catalogSnapshot ? catalogSnapshot.products : products;
+  const activeBalances = catalogSnapshot ? catalogSnapshot.balances : balances;
 
   const authorizedBranches = useMemo(() => {
     const active = branches.filter((b) => b.isActive);
@@ -294,9 +336,9 @@ export function ReportsView({
 
   const productsById = useMemo(() => {
     const map = new Map<string, Product>();
-    for (const p of products) map.set(p.id, p);
+    for (const p of activeProducts) map.set(p.id, p);
     return map;
-  }, [products]);
+  }, [activeProducts]);
 
   const inDateRange = (ts?: { toDate?: () => Date } | null) => {
     if (!fromDate && !toDate) return true;
@@ -383,7 +425,7 @@ export function ReportsView({
   // 2. KÁRDEX VALORIZADO
   const filteredBalances = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return balances.filter((b) => {
+    return activeBalances.filter((b) => {
       if (branchFilter !== 'ALL' && b.branchCode !== branchFilter) return false;
       if (warehouseFilter !== 'ALL' && b.warehouseId !== warehouseFilter) return false;
       if (!q) return true;
@@ -393,7 +435,7 @@ export function ReportsView({
         b.barcode.toLowerCase().includes(q)
       );
     });
-  }, [balances, branchFilter, warehouseFilter, searchTerm]);
+  }, [activeBalances, branchFilter, warehouseFilter, searchTerm]);
 
   const totalInventoryValuation = useMemo(
     () =>
@@ -477,7 +519,7 @@ export function ReportsView({
   const zeroSaleProducts = useMemo(() => {
     const soldIds = new Set(consolidatedItemsAll.map((r) => r.productId));
     const q = searchTerm.trim().toLowerCase();
-    return products
+    return activeProducts
       .filter((p) => {
         if (!p.isActive) return false;
         if (!p.isGlobal && branchFilter !== 'ALL' && p.exclusiveBranchCode !== branchFilter) {
@@ -492,7 +534,7 @@ export function ReportsView({
         );
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [products, consolidatedItemsAll, branchFilter, searchTerm]);
+  }, [activeProducts, consolidatedItemsAll, branchFilter, searchTerm]);
 
   const consolidatedItems = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -520,6 +562,7 @@ export function ReportsView({
   const filteredPurchases = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return activePurchases.filter((p) => {
+      if (p.status === 'anulada') return false;
       if (branchFilter !== 'ALL' && p.branchCode !== branchFilter) return false;
       if (!inDateRange(p.createdAt)) return false;
       if (!q) return true;
@@ -817,7 +860,7 @@ export function ReportsView({
 
     const seenProductsInScope = new Set<string>();
 
-    for (const b of balances) {
+    for (const b of activeBalances) {
       if (branchFilter !== 'ALL' && b.branchCode !== branchFilter) continue;
       if (warehouseFilter !== 'ALL' && b.warehouseId !== warehouseFilter) continue;
       seenProductsInScope.add(b.productId);
@@ -858,7 +901,7 @@ export function ReportsView({
 
     // Productos activos sin registro de saldo aún en el ámbito actual -> Stock 0
     if (warehouseFilter === 'ALL') {
-      for (const p of products) {
+      for (const p of activeProducts) {
         if (!p.isActive) continue;
         if (!p.isGlobal && branchFilter !== 'ALL' && p.exclusiveBranchCode !== branchFilter) {
           continue;
@@ -914,7 +957,7 @@ export function ReportsView({
       lowCount,
       restockEstimatedTotal,
     };
-  }, [balances, products, productsById, branchFilter, warehouseFilter, searchTerm, stockAlertMode]);
+  }, [activeBalances, activeProducts, productsById, branchFilter, warehouseFilter, searchTerm, stockAlertMode]);
 
   // 7. VALIDADOR DE CONSISTENCIA SUNAT Y CORRELATIVOS
   const sunatValidation = useMemo(() => {
@@ -1722,6 +1765,35 @@ export function ReportsView({
               })}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              {needsFullCatalog && loadingCatalog && (
+                <span className="inline-flex items-center gap-1.5 text-slate-600">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Cargando catálogo y saldos completos...
+                </span>
+              )}
+              {needsFullCatalog && !loadingCatalog && catalogSnapshot && (
+                <button
+                  type="button"
+                  onClick={() => setReloadCatalogTick((n) => n + 1)}
+                  className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  title="Actualizar catálogo y saldos completos desde servidor"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Catálogo 100%: {catalogSnapshot.products.length} SKUs · {catalogSnapshot.balances.length} saldos
+                  {(catalogSnapshot.productsTruncated || catalogSnapshot.balancesTruncated)
+                    ? ' (límite 15,000)'
+                    : ''}
+                </button>
+              )}
+              {needsFullCatalog && !loadingCatalog && catalogError && (
+                <button
+                  type="button"
+                  onClick={() => setReloadCatalogTick((n) => n + 1)}
+                  className="text-amber-700 underline cursor-pointer"
+                >
+                  Error catálogo · Reintentar
+                </button>
+              )}
               {loadingPeriod && (
                 <span className="inline-flex items-center gap-1.5 text-slate-600">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

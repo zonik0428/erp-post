@@ -962,6 +962,163 @@ export async function confirmPurchaseWithProration(params: {
   }
 }
 
+export async function voidConfirmedPurchase(params: {
+  actorUid: string;
+  actorName: string;
+  purchase: PurchaseRecord;
+  reason: string;
+  hasSupplierReturns?: boolean;
+}): Promise<void> {
+  const cleanReason = truncate(params.reason, 240);
+  if (cleanReason.length < 4) {
+    throw new Error('Ingresa un motivo válido de anulación (mínimo 4 caracteres).');
+  }
+  if (params.purchase.status === 'anulada') {
+    throw new Error(`La compra ${params.purchase.code} ya fue anulada previamente.`);
+  }
+  if (params.hasSupplierReturns) {
+    throw new Error(
+      `La compra ${params.purchase.code} tiene devoluciones a proveedor registradas y no puede anularse por completo.`
+    );
+  }
+
+  const purchaseRef = doc(db, 'purchases', params.purchase.id);
+  const orderRef = params.purchase.orderId
+    ? doc(db, 'purchase_orders', params.purchase.orderId)
+    : null;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const purchaseSnap = await tx.get(purchaseRef);
+      if (!purchaseSnap.exists()) {
+        throw new Error('El comprobante de compra no existe.');
+      }
+      const latestPurchase = purchaseSnap.data() as PurchaseRecord;
+      if (latestPurchase.status === 'anulada') {
+        throw new Error(`La compra ${latestPurchase.code} ya fue anulada previamente.`);
+      }
+
+      const sortedItems = [...latestPurchase.items].sort((a, b) =>
+        a.productId.localeCompare(b.productId)
+      );
+
+      const reads = await Promise.all(
+        sortedItems.map(async (item) => {
+          const prodRef = doc(db, 'products', item.productId);
+          const balId = sanitizeDocId(`${latestPurchase.warehouseId}_${item.productId}`);
+          const balRef = doc(db, 'inventory_balances', balId);
+          const [prodSnap, balSnap] = await Promise.all([tx.get(prodRef), tx.get(balRef)]);
+          return { item, prodRef, prodSnap, balRef, balSnap };
+        })
+      );
+
+      let orderShouldReopen = false;
+      if (orderRef) {
+        const ordSnap = await tx.get(orderRef);
+        if (ordSnap.exists() && (ordSnap.data() as PurchaseOrder).status === 'recibida') {
+          orderShouldReopen = true;
+        }
+      }
+
+      for (const { item, prodRef, prodSnap, balRef, balSnap } of reads) {
+        const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+        if (!balSnap.exists() || prevQty < item.quantity) {
+          throw new Error(
+            `Stock insuficiente en ${latestPurchase.warehouseCode} para anular ${item.productCode} (stock actual ${prevQty}, ingreso de compra ${item.quantity}).`
+          );
+        }
+        const prevAvg = balSnap.exists() ? (balSnap.data() as InventoryBalance).averageCost : 0;
+        const newQty = round3(prevQty - item.quantity);
+
+        let revertedAvg = prevAvg;
+        if (newQty > 0) {
+          const remainingVal = prevQty * prevAvg - item.quantity * item.landedUnitCostPen;
+          if (remainingVal >= 0) {
+            revertedAvg = round2(remainingVal / newQty);
+          }
+        }
+
+        tx.update(balRef, {
+          quantity: newQty,
+          averageCost: Math.max(0, revertedAvg),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (prodSnap.exists()) {
+          const prodData = prodSnap.data() as Product;
+          tx.update(prodRef, {
+            purchasePrice: prodData.purchasePrice,
+            averageCost: Math.max(0, revertedAvg > 0 ? revertedAvg : prodData.averageCost),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const movRef = doc(collection(db, 'inventory_movements'));
+        tx.set(movRef, {
+          branchId: latestPurchase.branchId,
+          branchCode: latestPurchase.branchCode,
+          warehouseId: latestPurchase.warehouseId,
+          warehouseCode: latestPurchase.warehouseCode,
+          productId: item.productId,
+          productCode: item.productCode,
+          productName: truncate(item.productName, 160),
+          movementType: 'ajuste_negativo',
+          quantityDelta: -item.quantity,
+          previousQuantity: prevQty,
+          newQuantity: newQty,
+          unitCost: round2(item.landedUnitCostPen),
+          referenceType: 'anulacion_compra',
+          referenceId: params.purchase.id,
+          notes: truncate(`Anulación ${latestPurchase.code}: ${cleanReason}`, 300),
+          actorUid: params.actorUid,
+          actorName: truncate(params.actorName, 120),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (orderRef && orderShouldReopen) {
+        tx.update(orderRef, {
+          status: 'aprobada',
+          notes: truncate(`Reabierta por anulación de compra ${latestPurchase.code}`, 300),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(purchaseRef, {
+        status: 'anulada',
+        voidReason: cleanReason,
+        voidedByUid: params.actorUid,
+        voidedByName: truncate(params.actorName, 120),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'VOID_PURCHASE',
+      entityType: 'purchase',
+      entityId: params.purchase.id,
+      branchCode: params.purchase.branchCode,
+      previousValues: { status: 'confirmada', totalLandedPen: params.purchase.totalLandedPen },
+      newValues: { status: 'anulada', voidReason: cleanReason },
+      result: 'success',
+      summary: `Compra ${params.purchase.code} anulada con reversión de stock en ${params.purchase.warehouseCode}: ${cleanReason}`,
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Stock insuficiente') ||
+        error.message.includes('anulada previamente') ||
+        error.message.includes('no existe'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `purchases/${params.purchase.id}`);
+  }
+}
+
 export async function createSupplierReturn(params: {
   actorUid: string;
   actorName: string;
@@ -1488,14 +1645,18 @@ export async function emitSunatDocumentForSale(params: {
   const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const docType = params.sale.documentType as 'boleta' | 'factura';
   const cardFee = round2(params.sale.cardSurcharge || 0);
+  const cardPct =
+    typeof params.sale.cardSurchargePercent === 'number' && params.sale.cardSurchargePercent > 0
+      ? params.sale.cardSurchargePercent
+      : 5;
   const sunatItems: SaleRecord['items'] =
     cardFee > 0
       ? [
           ...params.sale.items,
           {
-            productId: 'recargo_tarjeta_5',
-            productCode: 'REC-TARJ-5',
-            productName: 'Recargo 5% por pago con tarjeta (redondeado)',
+            productId: `recargo_tarjeta_${String(cardPct).replace('.', '_')}`,
+            productCode: 'REC-TARJ',
+            productName: `Recargo ${cardPct}% por pago con tarjeta (redondeado)`,
             unitOfMeasure: 'UND',
             quantity: 1,
             unitPrice: cardFee,
@@ -1784,14 +1945,18 @@ export async function issueSunatCreditNote(params: {
     : null;
 
   const cardFee = round2(params.sale.cardSurcharge || 0);
+  const cardPct =
+    typeof params.sale.cardSurchargePercent === 'number' && params.sale.cardSurchargePercent > 0
+      ? params.sale.cardSurchargePercent
+      : 5;
   const creditItems: SaleRecord['items'] =
     cardFee > 0
       ? [
           ...params.sale.items,
           {
-            productId: 'recargo_tarjeta_5',
-            productCode: 'REC-TARJ-5',
-            productName: 'Recargo 5% por pago con tarjeta (redondeado)',
+            productId: `recargo_tarjeta_${String(cardPct).replace('.', '_')}`,
+            productCode: 'REC-TARJ',
+            productName: `Recargo ${cardPct}% por pago con tarjeta (redondeado)`,
             unitOfMeasure: 'UND',
             quantity: 1,
             unitPrice: cardFee,
@@ -2105,6 +2270,11 @@ export async function saveCompanySettings(params: {
     throw new Error('Ingresa la Razón Social de la empresa.');
   }
 
+  const cardSurchargeEnabled = params.settings.cardSurchargeEnabled !== false;
+  const cardSurchargePercent = round2(
+    Math.min(25, Math.max(0, Number(params.settings.cardSurchargePercent ?? 5) || 0))
+  );
+
   try {
     await setDoc(doc(db, 'company_settings', 'main'), {
       ruc: cleanRuc,
@@ -2117,6 +2287,8 @@ export async function saveCompanySettings(params: {
       logoUrl: truncate(params.settings.logoUrl, 400),
       ticketTemplate: params.settings.ticketTemplate || 'classic',
       ticketPaperSize: params.settings.ticketPaperSize || '80mm',
+      cardSurchargeEnabled,
+      cardSurchargePercent,
       pseProvider: params.settings.pseProvider,
       pseMode: params.settings.pseMode,
       pseEndpointUrl: truncate(params.settings.pseEndpointUrl, 300),
@@ -2139,9 +2311,11 @@ export async function saveCompanySettings(params: {
         pseMode: params.settings.pseMode,
         ticketTemplate: params.settings.ticketTemplate || 'classic',
         ticketPaperSize: params.settings.ticketPaperSize || '80mm',
+        cardSurchargeEnabled,
+        cardSurchargePercent,
       },
       result: 'success',
-      summary: `Configuración fiscal y PSE actualizada (RUC ${cleanRuc}, ${params.settings.pseProvider}).`,
+      summary: `Configuración de empresa y POS actualizada (RUC ${cleanRuc}, recargo tarjeta ${cardSurchargeEnabled ? `${cardSurchargePercent}%` : 'desactivado'}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/main');
@@ -2208,6 +2382,11 @@ export async function saveBranchCompanyAndTicket(params: {
         logoUrl: truncate(params.globalCompanyForMainSync.logoUrl || '', 400),
         ticketTemplate: params.ticketTemplate,
         ticketPaperSize: params.ticketPaperSize,
+        cardSurchargeEnabled: params.globalCompanyForMainSync.cardSurchargeEnabled !== false,
+        cardSurchargePercent:
+          typeof params.globalCompanyForMainSync.cardSurchargePercent === 'number'
+            ? params.globalCompanyForMainSync.cardSurchargePercent
+            : 5,
         pseProvider: params.globalCompanyForMainSync.pseProvider,
         pseMode: params.globalCompanyForMainSync.pseMode,
         pseEndpointUrl: truncate(params.globalCompanyForMainSync.pseEndpointUrl || '', 300),

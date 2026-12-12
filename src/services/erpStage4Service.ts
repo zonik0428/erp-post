@@ -659,6 +659,7 @@ export async function createPosSale(params: {
   const saleRef = doc(db, 'sales', saleId);
   const sessionRef = doc(db, 'cash_sessions', params.session.id);
   const seriesRef = doc(db, 'document_series', params.series.id);
+  const settingsRef = doc(db, 'company_settings', 'main');
   const heldRef = params.heldOrderId ? doc(db, 'held_orders', params.heldOrderId) : null;
 
   const sortedInputs = [...params.items]
@@ -675,7 +676,7 @@ export async function createPosSale(params: {
 
   try {
     await runTransaction(db, async (tx) => {
-      // 1-4B. Lecturas paralelas de idempotencia, caja, serie, pedido en espera, packs y productos directos
+      // 1-4B. Lecturas paralelas de idempotencia, caja, serie, configuración, pedido en espera, packs y productos directos
       const directProductIds = Array.from(new Set(sortedInputs.map((l) => l.product.id))).sort();
 
       const readProductState = async (productId: string) => {
@@ -696,6 +697,7 @@ export async function createPosSale(params: {
         existingSnap,
         sessionSnap,
         seriesSnap,
+        settingsSnap,
         heldSnap,
         packSnaps,
         directProductSnaps,
@@ -703,6 +705,7 @@ export async function createPosSale(params: {
         tx.get(saleRef),
         tx.get(sessionRef),
         tx.get(seriesRef),
+        tx.get(settingsRef),
         heldRef ? tx.get(heldRef) : Promise.resolve(null),
         Promise.all(
           validPacks.map(async (pl) => {
@@ -951,7 +954,7 @@ export async function createPosSale(params: {
         throw new Error('El total de la venta debe ser mayor a S/ 0.00.');
       }
 
-      // 7. Validar desglose de pagos multi-método y recargo 5% por tarjeta
+      // 7. Validar desglose de pagos multi-método y recargo configurable por tarjeta
       const cleanPayments: SalePayment[] = params.payments
         .filter((p) => p.amount > 0)
         .slice(0, 6)
@@ -965,18 +968,34 @@ export async function createPosSale(params: {
         throw new Error('Registra al menos un medio de pago válido.');
       }
 
+      const settingsData = settingsSnap.exists()
+        ? (settingsSnap.data() as { cardSurchargeEnabled?: boolean; cardSurchargePercent?: number })
+        : null;
+      const surchargeEnabled = settingsData ? settingsData.cardSurchargeEnabled !== false : true;
+      const configuredSurchargePct =
+        settingsData && typeof settingsData.cardSurchargePercent === 'number' && Number.isFinite(settingsData.cardSurchargePercent)
+          ? Math.min(25, Math.max(0, round2(settingsData.cardSurchargePercent)))
+          : 5;
+
       const cardPaymentTotal = round2(
         cleanPayments
           .filter((p) => p.method === 'tarjeta_debito' || p.method === 'tarjeta_credito')
           .reduce((acc, p) => acc + p.amount, 0)
       );
       const cardSurcharge = round2(Math.max(0, Number(params.cardSurcharge) || 0));
+      if (cardSurcharge > 0 && !surchargeEnabled) {
+        throw new Error('El recargo por pago con tarjeta está desactivado en la configuración de la empresa.');
+      }
       if (cardSurcharge > 0 && cardPaymentTotal <= 0) {
-        throw new Error('El recargo del 5% solo aplica cuando existe un pago con tarjeta.');
+        throw new Error('El recargo por tarjeta solo aplica cuando existe un pago con tarjeta.');
       }
-      if (cardSurcharge > round2(baseTotal * 0.1 + 1)) {
-        throw new Error('El recargo por tarjeta excede el límite permitido (5% redondeado).');
+      const maxAllowedSurcharge = round2(baseTotal * (configuredSurchargePct / 100) + 0.5);
+      if (cardSurcharge > maxAllowedSurcharge) {
+        throw new Error(
+          `El recargo por tarjeta excede el límite configurado (${configuredSurchargePct}% redondeado).`
+        );
       }
+      const appliedCardSurchargePercent = cardSurcharge > 0 ? configuredSurchargePct : 0;
 
       const total = round2(baseTotal + cardSurcharge);
       // IGV 18% desglosado conforme a normativa tributaria peruana
@@ -1087,6 +1106,7 @@ export async function createPosSale(params: {
         subtotal,
         discountTotal,
         cardSurcharge,
+        cardSurchargePercent: appliedCardSurchargePercent,
         taxTotal,
         total,
         cashReceived,

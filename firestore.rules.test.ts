@@ -188,5 +188,14 @@ export const ETAPA_5_6_SECURITY_VECTORS: SecurityVector[] = [
     expected: 'PERMISSION_DENIED',
     payload: { code: 'PACK-HACK', packPrice: 0.01 },
   },
+  {
+    id: 'E56-05',
+    title: 'Anulación de compra sin permiso compras:anular o recargo tarjeta fuera de rango',
+    collection: 'purchases/pur_001',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    payload: { status: 'anulada', voidReason: 'Intento sin autorización' },
+  },
 ];
+
 

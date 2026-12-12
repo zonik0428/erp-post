@@ -2961,6 +2961,7 @@ export function CashControlSalesView({
                   }))}
                   discountTotal={previewSale.discountTotal}
                   cardSurcharge={previewSale.cardSurcharge}
+                  cardSurchargePercent={previewSale.cardSurchargePercent}
                   taxTotal={previewSale.taxTotal}
                   total={previewSale.total}
                   payments={previewSale.payments.map((p) => ({
@@ -3040,6 +3041,7 @@ export function CashControlSalesView({
                     })),
                     discountTotal: previewSale.discountTotal,
                     cardSurcharge: previewSale.cardSurcharge,
+                    cardSurchargePercent: previewSale.cardSurchargePercent,
                     taxTotal: previewSale.taxTotal,
                     total: previewSale.total,
                     payments: previewSale.payments.map((p) => ({
@@ -3176,6 +3178,7 @@ export function CashControlSalesView({
                   items={itemsToRender}
                   discountTotal={linkedSale?.discountTotal}
                   cardSurcharge={linkedSale?.cardSurcharge}
+                  cardSurchargePercent={linkedSale?.cardSurchargePercent}
                   taxTotal={previewSunatDoc.taxTotal}
                   total={previewSunatDoc.total}
                   payments={
@@ -3312,6 +3315,7 @@ export function CashControlSalesView({
                     items: pdfItems,
                     discountTotal: linkedSale?.discountTotal,
                     cardSurcharge: linkedSale?.cardSurcharge,
+                    cardSurchargePercent: linkedSale?.cardSurchargePercent,
                     taxTotal: previewSunatDoc.taxTotal,
                     total: previewSunatDoc.total,
                     payments:
