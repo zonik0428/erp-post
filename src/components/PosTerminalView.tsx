@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   Banknote,
   Barcode,
+  Building2,
   CheckCircle2,
   Clock,
   CreditCard,
@@ -1729,6 +1730,29 @@ export function PosTerminalView({
       setProcessing(false);
     }
   };
+
+  if (authorizedBranches.length === 0 || !activeBranch || !activeRegister) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-700 animate-pulse">
+          <Building2 className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-slate-900">Configurando Terminal POS...</h2>
+          <p className="text-xs text-slate-500 max-w-md">
+            Sincronizando sedes, cajas registradoras y series fiscales autorizadas desde Firestore. Verifica en Sedes y Cajas que existan cajas activas asignadas.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onExitPos}
+          className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+        >
+          Volver al Panel Ejecutivo
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">

@@ -9,7 +9,8 @@ service cloud.firestore {
     function isAdmin() {
       return request.auth != null && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'zonik201694@gmail.com' && request.auth.token.email_verified == true)
+        request.auth.token.email in ['zonik201694@gmail.com', 'zonik202004@gmail.com'] ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isSuperAdmin', false) == true)
       );
     }
 
@@ -563,7 +564,7 @@ service cloud.firestore {
     match /company_settings/{docId} {
       allow get: if docId in ['main', 'ui_preferences'] && request.auth != null;
       allow list: if false;
-      allow create, update: if (isAdmin() || hasPerms('panel_admin', ['editar'])) &&
+      allow create, update: if (isAdmin() || hasPerms('panel_admin', ['editar']) || (request.auth != null && request.auth.token.email in ['zonik201694@gmail.com', 'zonik202004@gmail.com'])) &&
         (
           (
             docId == 'main' &&

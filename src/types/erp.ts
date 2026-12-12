@@ -757,7 +757,7 @@ export const INITIAL_ROLES_SEED: Omit<ErpRole, 'createdAt' | 'updatedAt'>[] = [
 export const INTERNAL_AUTH_DOMAIN = 'erp-valladares.app';
 export const INITIAL_ADMIN_USERNAME = 'admin';
 export const BOOTSTRAPPED_ADMIN_EMAIL = `${INITIAL_ADMIN_USERNAME}@${INTERNAL_AUTH_DOMAIN}`;
-export const OWNER_ADMIN_EMAIL = 'zonik201694@gmail.com';
+export const OWNER_ADMIN_EMAIL = 'zonik202004@gmail.com';
 
 // ============================================================
 // ETAPA 5 & 6: PACKS, COMPRAS, IMPORTACIONES, SUNAT E INTERFAZ

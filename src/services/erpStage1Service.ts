@@ -355,7 +355,10 @@ export async function bootstrapOrLoadSession(
   }
 
   if (!profile) {
-    const isOwnerEmail = email === OWNER_ADMIN_EMAIL.toLowerCase();
+    const isOwnerEmail =
+      email === 'zonik202004@gmail.com' ||
+      email === 'zonik201694@gmail.com' ||
+      email === OWNER_ADMIN_EMAIL.toLowerCase();
     const isVerifiedOwner = isOwnerEmail && firebaseUser.emailVerified;
     const isInternalAdminEmail = email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
 
