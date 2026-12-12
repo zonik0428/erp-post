@@ -673,8 +673,46 @@ export async function createPosSale(params: {
 
   try {
     await runTransaction(db, async (tx) => {
+      // 1-4B. Lecturas paralelas de idempotencia, caja, serie, pedido en espera, packs y productos directos
+      const directProductIds = Array.from(new Set(sortedInputs.map((l) => l.product.id))).sort();
+
+      const readProductState = async (productId: string) => {
+        const prodRef = doc(db, 'products', productId);
+        const cfgId = sanitizeDocId(`${params.branch.code}_${productId}`);
+        const cfgRef = doc(db, 'branch_product_configs', cfgId);
+        const balId = sanitizeDocId(`${params.warehouse.id}_${productId}`);
+        const balRef = doc(db, 'inventory_balances', balId);
+        const [prodSnap, cfgSnap, balSnap] = await Promise.all([
+          tx.get(prodRef),
+          tx.get(cfgRef),
+          tx.get(balRef),
+        ]);
+        return { productId, prodSnap, cfgSnap, balRef, balSnap };
+      };
+
+      const [
+        existingSnap,
+        sessionSnap,
+        seriesSnap,
+        heldSnap,
+        packSnaps,
+        directProductSnaps,
+      ] = await Promise.all([
+        tx.get(saleRef),
+        tx.get(sessionRef),
+        tx.get(seriesRef),
+        heldRef ? tx.get(heldRef) : Promise.resolve(null),
+        Promise.all(
+          validPacks.map(async (pl) => {
+            const packRef = doc(db, 'product_packs', pl.pack.id);
+            const snap = await tx.get(packRef);
+            return { pl, snap };
+          })
+        ),
+        Promise.all(directProductIds.map((productId) => readProductState(productId))),
+      ]);
+
       // 1. Verificación de idempotencia ante doble clic o reintento de red
-      const existingSnap = await tx.get(saleRef);
       if (existingSnap.exists()) {
         alreadyExisted = true;
         resultSale = { id: existingSnap.id, ...(existingSnap.data() as Omit<SaleRecord, 'id'>) };
@@ -682,7 +720,6 @@ export async function createPosSale(params: {
       }
 
       // 2. Verificar sesión de caja abierta
-      const sessionSnap = await tx.get(sessionRef);
       if (!sessionSnap.exists()) {
         throw new Error('No se encontró la sesión de caja activa.');
       }
@@ -692,7 +729,6 @@ export async function createPosSale(params: {
       }
 
       // 3. Leer serie documental para reservar correlativo único
-      const seriesSnap = await tx.get(seriesRef);
       if (!seriesSnap.exists()) {
         throw new Error('Serie documental no encontrada.');
       }
@@ -703,10 +739,9 @@ export async function createPosSale(params: {
       const nextCorrelative = Math.trunc(seriesData.currentCorrelative) + 1;
       const fullNumber = `${seriesData.series}-${String(nextCorrelative).padStart(8, '0')}`;
 
-      // 4. Si proviene de pedido en espera, leer y validar atómicamente ANTES de escribir
+      // 4. Si proviene de pedido en espera, validar estado
       if (heldRef) {
-        const heldSnap = await tx.get(heldRef);
-        if (!heldSnap.exists()) {
+        if (!heldSnap || !heldSnap.exists()) {
           throw new Error('El pedido en espera ya no existe.');
         }
         const heldData = heldSnap.data() as Omit<HeldOrder, 'id'>;
@@ -715,18 +750,9 @@ export async function createPosSale(params: {
         }
       }
 
-      // 4B. Leer packs solicitados si existen
-      const packSnaps = await Promise.all(
-        validPacks.map(async (pl) => {
-          const packRef = doc(db, 'product_packs', pl.pack.id);
-          const snap = await tx.get(packRef);
-          return { pl, snap };
-        })
-      );
-
-      // Reunir todos los productIds involucrados (directos + componentes de packs) sin duplicar lecturas
-      const allProductIdsSet = new Set<string>();
-      for (const l of sortedInputs) allProductIdsSet.add(l.product.id);
+      // 4B. Validar packs y detectar productos adicionales de packs no leídos aún
+      const directSet = new Set(directProductIds);
+      const extraPackProductIdsSet = new Set<string>();
       const resolvedPacks: { pl: CartPackSaleLineInput; packData: Omit<ProductPack, 'id'> }[] = [];
       for (const { pl, snap } of packSnaps) {
         if (!snap.exists()) {
@@ -741,13 +767,22 @@ export async function createPosSale(params: {
         }
         resolvedPacks.push({ pl, packData });
         for (const comp of packData.items) {
-          allProductIdsSet.add(comp.productId);
+          if (!directSet.has(comp.productId)) {
+            extraPackProductIdsSet.add(comp.productId);
+          }
         }
       }
 
-      const sortedProductIds = Array.from(allProductIdsSet).sort();
+      const extraProductSnaps =
+        extraPackProductIdsSet.size > 0
+          ? await Promise.all(
+              Array.from(extraPackProductIdsSet)
+                .sort()
+                .map((productId) => readProductState(productId))
+            )
+          : [];
 
-      // 5. Leer productos, tarifas por sede y saldos de almacén ANTES de cualquier escritura
+      // 5. Consolidar productos, tarifas por sede y saldos de almacén ANTES de cualquier escritura
       const productStateMap = new Map<
         string,
         {
@@ -761,57 +796,48 @@ export async function createPosSale(params: {
         }
       >();
 
-      await Promise.all(
-        sortedProductIds.map(async (productId) => {
-          const prodRef = doc(db, 'products', productId);
-          const cfgId = sanitizeDocId(`${params.branch.code}_${productId}`);
-          const cfgRef = doc(db, 'branch_product_configs', cfgId);
-          const balId = sanitizeDocId(`${params.warehouse.id}_${productId}`);
-          const balRef = doc(db, 'inventory_balances', balId);
-          const [prodSnap, cfgSnap, balSnap] = await Promise.all([
-            tx.get(prodRef),
-            tx.get(cfgRef),
-            tx.get(balRef),
-          ]);
-          if (!prodSnap.exists()) {
-            throw new Error(`El producto ${productId} no existe en el catálogo central.`);
-          }
-          const prodData = prodSnap.data() as Omit<Product, 'id'>;
-          if (!prodData.isActive) {
-            throw new Error(`El producto ${prodData.internalCode} (${prodData.name}) está desactivado.`);
-          }
-          if (!prodData.isGlobal && prodData.exclusiveBranchCode !== params.branch.code) {
-            throw new Error(`El producto ${prodData.internalCode} no está habilitado para ${params.branch.code}.`);
-          }
-          const cfgData = cfgSnap.exists() ? (cfgSnap.data() as Omit<BranchProductConfig, 'id'>) : null;
-          if (cfgData && !cfgData.isEnabled) {
-            throw new Error(`El producto ${prodData.internalCode} fue deshabilitado en ${params.branch.code}.`);
-          }
-          const retailRate = cfgData && cfgData.salePrice > 0 ? cfgData.salePrice : prodData.salePrice;
-          const wholesaleRate =
-            cfgData && cfgData.wholesalePrice > 0 ? cfgData.wholesalePrice : prodData.wholesalePrice;
-          const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
-          const unitCostSnapshot = balSnap.exists()
-            ? (balSnap.data() as InventoryBalance).averageCost
-            : prodData.averageCost || prodData.purchasePrice;
+      for (const { productId, prodSnap, cfgSnap, balRef, balSnap } of [
+        ...directProductSnaps,
+        ...extraProductSnaps,
+      ]) {
+        if (!prodSnap.exists()) {
+          throw new Error(`El producto ${productId} no existe en el catálogo central.`);
+        }
+        const prodData = prodSnap.data() as Omit<Product, 'id'>;
+        if (!prodData.isActive) {
+          throw new Error(`El producto ${prodData.internalCode} (${prodData.name}) está desactivado.`);
+        }
+        if (!prodData.isGlobal && prodData.exclusiveBranchCode !== params.branch.code) {
+          throw new Error(`El producto ${prodData.internalCode} no está habilitado para ${params.branch.code}.`);
+        }
+        const cfgData = cfgSnap.exists() ? (cfgSnap.data() as Omit<BranchProductConfig, 'id'>) : null;
+        if (cfgData && !cfgData.isEnabled) {
+          throw new Error(`El producto ${prodData.internalCode} fue deshabilitado en ${params.branch.code}.`);
+        }
+        const retailRate = cfgData && cfgData.salePrice > 0 ? cfgData.salePrice : prodData.salePrice;
+        const wholesaleRate =
+          cfgData && cfgData.wholesalePrice > 0 ? cfgData.wholesalePrice : prodData.wholesalePrice;
+        const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+        const unitCostSnapshot = balSnap.exists()
+          ? (balSnap.data() as InventoryBalance).averageCost
+          : prodData.averageCost || prodData.purchasePrice;
 
-          if (!balSnap.exists()) {
-            throw new Error(
-              `Stock insuficiente en ${params.warehouse.code} para ${prodData.internalCode} (${prodData.name}): disponible 0.`
-            );
-          }
+        if (!balSnap.exists()) {
+          throw new Error(
+            `Stock insuficiente en ${params.warehouse.code} para ${prodData.internalCode} (${prodData.name}): disponible 0.`
+          );
+        }
 
-          productStateMap.set(productId, {
-            prodData,
-            cfgData,
-            balRef,
-            prevQty,
-            unitCostSnapshot,
-            retailRate,
-            wholesaleRate,
-          });
-        })
-      );
+        productStateMap.set(productId, {
+          prodData,
+          cfgData,
+          balRef,
+          prevQty,
+          unitCostSnapshot,
+          retailRate,
+          wholesaleRate,
+        });
+      }
 
       // 6. Construir líneas de venta y acumular consumo total de stock por producto
       let subtotal = 0;
@@ -971,7 +997,10 @@ export async function createPosSale(params: {
         else digitalSalesDelta = round2(digitalSalesDelta + p.amount);
       }
 
-      const cashReceived = round2(Math.max(cashSalesDelta, params.cashTenderedTotal || cashSalesDelta));
+      const cashReceived =
+        cashSalesDelta > 0
+          ? round2(Math.max(cashSalesDelta, params.cashTenderedTotal || cashSalesDelta))
+          : 0;
       const changeAmount = cashSalesDelta > 0 ? round2(Math.max(0, cashReceived - cashSalesDelta)) : 0;
 
       // 8. Ejecutar todas las escrituras atómicas: stock acumulado por producto, kardex, correlativo, caja, held_order y venta
@@ -1086,7 +1115,8 @@ export async function createPosSale(params: {
     if (!alreadyExisted && resultSale) {
       const finalizedSale = resultSale as SaleRecord;
 
-      await recordAuditLog({
+      // Registrar auditoría en segundo plano para no retrasar la emisión del comprobante en POS
+      void recordAuditLog({
         actorUid: params.actorUid,
         actorName: params.actorName,
         module: 'pos_ventas',
@@ -1105,7 +1135,7 @@ export async function createPosSale(params: {
         },
         result: 'success',
         summary: `Venta POS ${finalizedSale.fullNumber} por S/ ${finalizedSale.total.toFixed(2)} en ${params.register.code}.`,
-      });
+      }).catch(() => undefined);
     }
 
     if (!resultSale) {

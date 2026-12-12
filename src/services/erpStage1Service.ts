@@ -65,6 +65,34 @@ function sanitizeId(raw: string): string {
 
 const CACHED_PROFILE_PREFIX = 'erp_cached_profile_v1_';
 const CACHED_ROLE_PREFIX = 'erp_cached_role_v1_';
+const TAB_SESSION_PREFIX = 'erp_tab_session_v1_';
+
+export function getTabSessionId(uid: string): string | null {
+  if (!uid || typeof window === 'undefined') return null;
+  try {
+    return window.sessionStorage.getItem(`${TAB_SESSION_PREFIX}${uid}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setTabSessionId(uid: string, sessionId: string): void {
+  if (!uid || !sessionId || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(`${TAB_SESSION_PREFIX}${uid}`, sessionId);
+  } catch {
+    // Ignorar error de almacenamiento de sesión
+  }
+}
+
+export function clearTabSessionId(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(`${TAB_SESSION_PREFIX}${uid}`);
+  } catch {
+    // Ignorar error de almacenamiento de sesión
+  }
+}
 
 export function getCachedUserProfile(uid: string): UserProfile | null {
   if (!uid || typeof window === 'undefined') return null;
@@ -112,6 +140,7 @@ export function clearCachedAuthData(uid: string): void {
   } catch {
     // Ignorar error de almacenamiento local
   }
+  clearTabSessionId(uid);
 }
 
 function generateLogId(prefix = 'log'): string {
@@ -278,10 +307,14 @@ export async function resendOwnerVerificationEmail(): Promise<void> {
   await sendEmailVerification(auth.currentUser);
 }
 
-export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promise<{
+export async function bootstrapOrLoadSession(
+  firebaseUser: FirebaseUser,
+  options?: { reuseTabSession?: boolean }
+): Promise<{
   profile: UserProfile | null;
+  role?: ErpRole | null;
   sessionId: string | null;
-  deniedReason?: 'no_account' | 'blocked' | 'inactive' | 'must_change_password' | 'verify_owner_email';
+  deniedReason?: 'no_account' | 'blocked' | 'inactive' | 'must_change_password' | 'verify_owner_email' | 'revoked';
 }> {
   const uid = firebaseUser.uid;
   const email = (firebaseUser.email ?? '').trim().toLowerCase();
@@ -513,26 +546,64 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
 
   setCachedUserProfile(uid, profile);
 
+  let loadedRole: ErpRole | null = getCachedUserRole(uid);
   const offlineBoot = typeof navigator !== 'undefined' && !navigator.onLine;
   if (offlineBoot) {
-    return { profile, sessionId: `offline_${uid}` };
+    return { profile, role: loadedRole, sessionId: `offline_${uid}` };
   }
 
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      lastLoginAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    if (isFirestoreOfflineError(error)) {
-      return { profile, sessionId: `offline_${uid}` };
+  // Cargar el rol en paralelo si no está cacheado aún (para que permisos estén listos de inmediato)
+  const rolePromise =
+    !loadedRole || loadedRole.id !== profile.roleId
+      ? getDoc(doc(db, 'roles', profile.roleId))
+          .then((rSnap) => {
+            if (rSnap.exists()) {
+              const r = { id: rSnap.id, ...(rSnap.data() as Omit<ErpRole, 'id'>) };
+              setCachedUserRole(uid, r);
+              return r;
+            }
+            return null;
+          })
+          .catch(() => null)
+      : Promise.resolve(loadedRole);
+
+  const existingTabSessionId =
+    options?.reuseTabSession !== false ? getTabSessionId(uid) : null;
+
+  if (existingTabSessionId && !existingTabSessionId.startsWith('offline_')) {
+    const [resolvedRole, existingSesSnap] = await Promise.all([
+      rolePromise,
+      getDocFromServer(doc(db, 'sessions', existingTabSessionId)).catch(() => null),
+    ]);
+    loadedRole = resolvedRole ?? loadedRole;
+
+    if (existingSesSnap && existingSesSnap.exists()) {
+      const sesData = existingSesSnap.data() as UserSession;
+      if (sesData.status === 'revoked') {
+        clearTabSessionId(uid);
+        return { profile, role: loadedRole, sessionId: null, deniedReason: 'revoked' };
+      }
+      if (sesData.status === 'active') {
+        void updateDoc(doc(db, 'sessions', existingTabSessionId), {
+          lastActivityAt: serverTimestamp(),
+        }).catch(() => undefined);
+        return { profile, role: loadedRole, sessionId: existingTabSessionId };
+      }
     }
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
+  } else {
+    loadedRole = (await rolePromise) ?? loadedRole;
   }
 
   const sessionId = generateLogId('ses');
-  try {
-    await setDoc(doc(db, 'sessions', sessionId), {
+  setTabSessionId(uid, sessionId);
+
+  // Ejecutar registro de último ingreso, documento de sesión y bitácora sin bloquear la entrada al ERP
+  void Promise.all([
+    updateDoc(doc(db, 'users', uid), {
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+    setDoc(doc(db, 'sessions', sessionId), {
       uid,
       userFullName: profile.fullName,
       roleName: profile.roleName,
@@ -540,9 +611,8 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
       status: 'active',
       startedAt: serverTimestamp(),
       lastActivityAt: serverTimestamp(),
-    });
-
-    await recordAuditLog({
+    }),
+    recordAuditLog({
       actorUid: uid,
       actorName: profile.fullName,
       module: 'auditoria',
@@ -555,15 +625,10 @@ export async function bootstrapOrLoadSession(firebaseUser: FirebaseUser): Promis
       newValues: { username: profile.username, device: getDeviceLabel() },
       result: 'success',
       summary: `Inicio de sesión de ${profile.fullName} (@${profile.username}, ${profile.roleName}).`,
-    });
-  } catch (error) {
-    if (isFirestoreOfflineError(error)) {
-      return { profile, sessionId: `offline_${uid}` };
-    }
-    handleFirestoreError(error, OperationType.CREATE, `sessions/${sessionId}`);
-  }
+    }),
+  ]).catch(() => undefined);
 
-  return { profile, sessionId };
+  return { profile, role: loadedRole, sessionId };
 }
 
 export async function endSessionCleanly(sessionId: string, uid: string, actorName: string): Promise<void> {

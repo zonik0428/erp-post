@@ -746,6 +746,7 @@ function ErpWorkspaceShell({ data }: { data: WorkspaceData }) {
             <ReportsView
               branches={data.branches}
               warehouses={data.warehouses}
+              products={data.products}
               sales={data.sales}
               purchases={data.purchases}
               cashSessions={data.cashSessions}
@@ -1030,10 +1031,7 @@ function ErpWorkspace() {
   if (screenState === 'loading') {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 border-2 border-slate-900 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-sm font-medium text-slate-700">Verificando credenciales y permisos...</p>
-        </div>
+        <div className="w-6 h-6 border-2 border-slate-900 border-t-transparent rounded-full animate-spin" />
       </div>
     );
   }

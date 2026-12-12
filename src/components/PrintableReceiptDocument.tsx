@@ -93,6 +93,7 @@ export interface PrintableReceiptDocumentProps {
   taxTotal: number;
   total: number;
   payments?: PrintableReceiptPayment[];
+  cashReceived?: number;
   changeAmount?: number;
   qrValue?: string;
   hash?: string;
@@ -129,6 +130,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     taxTotal,
     total,
     payments = [],
+    cashReceived = 0,
     changeAmount = 0,
     qrValue,
     hash,
@@ -440,6 +442,12 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
               <span className="font-mono font-semibold shrink-0 tabular-nums">{formatPEN(p.amount)}</span>
             </div>
           ))}
+          {cashReceived > 0 && (
+            <div className="flex justify-between gap-2">
+              <span>Efectivo entregado:</span>
+              <span className="font-mono font-semibold shrink-0 tabular-nums">{formatPEN(cashReceived)}</span>
+            </div>
+          )}
           {changeAmount > 0 && (
             <div className="flex justify-between font-bold">
               <span>Vuelto entregado:</span>

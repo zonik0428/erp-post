@@ -232,6 +232,7 @@ export function PosTerminalView({
   const canCreateSale = isAdmin || can('pos_ventas', 'crear');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const receiptSaleIdRef = useRef<string | null>(null);
 
   // Estado de conectividad obligatorio (100% online)
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
@@ -1373,32 +1374,18 @@ export function PosTerminalView({
         packLines: packLinesInput,
         payments: cleanPayments,
         cardSurcharge,
-        cashTenderedTotal: Number(cashTenderedInput) || cashRowAmount,
+        cashTenderedTotal: cashRowAmount > 0 ? Number(cashTenderedInput) || cashRowAmount : 0,
         discountAuthorizedBy: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.name ?? '') : '',
         discountAuthorizedByUid: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.uid ?? '') : '',
         notes: saleNotes,
         heldOrderId: activeHeldOrderId,
       });
 
-      let pseNotice = '';
-      let createdSunatDoc: SunatDocumentRecord | null = null;
-      if (!res.alreadyExisted && res.sale.documentType !== 'ticket') {
-        try {
-          const sunatRec = await emitSunatDocumentForSale({
-            sale: res.sale,
-            company: { ...activeFiscalCompany, updatedByUid: profile.uid },
-            branch: activeBranch,
-            actorUid: profile.uid,
-            actorName: profile.fullName,
-          });
-          if (sunatRec) {
-            createdSunatDoc = sunatRec;
-            pseNotice = ` · SUNAT: ${sunatRec.pseStatus === 'sent_accepted' ? 'Aceptado' : 'Pendiente'}`;
-          }
-        } catch {
-          pseNotice = ' · Comprobante pendiente de envío SUNAT (revisar módulo SUNAT)';
-        }
-      }
+      const isFiscal = !res.alreadyExisted && res.sale.documentType !== 'ticket';
+      const fiscalCompanySnapshot = { ...activeFiscalCompany, updatedByUid: profile.uid };
+      const fiscalBranchSnapshot = activeBranch;
+      const actorUidSnapshot = profile.uid;
+      const actorNameSnapshot = profile.fullName;
 
       setCheckoutModalOpen(false);
       setPaymentRows([]);
@@ -1410,14 +1397,47 @@ export function PosTerminalView({
       setVerifiedSupervisor(null);
       setSelectedCustomerId('varios');
       setActiveHeldOrderId(undefined);
-      setReceiptSunatDoc(createdSunatDoc);
+      receiptSaleIdRef.current = res.sale.id;
+      setReceiptSunatDoc(null);
       setReceiptSale(res.sale);
       setFeedback({
         type: 'success',
         text: res.alreadyExisted
           ? `Venta ${res.sale.fullNumber} recuperada de forma idempotente (sin duplicar cobro).`
-          : `Venta ${res.sale.fullNumber} registrada por ${formatPEN(res.sale.total)}${pseNotice}.`,
+          : `Venta ${res.sale.fullNumber} registrada por ${formatPEN(res.sale.total)}${
+              isFiscal ? ' · Emitiendo comprobante SUNAT...' : '.'
+            }`,
       });
+
+      if (isFiscal) {
+        void emitSunatDocumentForSale({
+          sale: res.sale,
+          company: fiscalCompanySnapshot,
+          branch: fiscalBranchSnapshot,
+          actorUid: actorUidSnapshot,
+          actorName: actorNameSnapshot,
+        })
+          .then((sunatRec) => {
+            if (!sunatRec) return;
+            if (receiptSaleIdRef.current === res.sale.id) {
+              setReceiptSunatDoc(sunatRec);
+            }
+            setFeedback({
+              type: 'success',
+              text: `Venta ${res.sale.fullNumber} registrada por ${formatPEN(res.sale.total)} · SUNAT: ${
+                sunatRec.pseStatus === 'sent_accepted' ? 'Aceptado' : 'Pendiente'
+              }.`,
+            });
+          })
+          .catch(() => {
+            setFeedback({
+              type: 'success',
+              text: `Venta ${res.sale.fullNumber} registrada por ${formatPEN(
+                res.sale.total
+              )} · Comprobante pendiente de envío SUNAT (revisar módulo SUNAT).`,
+            });
+          });
+      }
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
     } finally {
@@ -3090,10 +3110,16 @@ export function PosTerminalView({
                       label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
                       amount: p.amount,
                     }))}
+                    cashReceived={receiptSale.cashReceived}
                     changeAmount={receiptSale.changeAmount}
                     qrValue={qrVal}
                     hash={receiptSunatDoc?.pseHash}
-                    pseMessage={receiptSunatDoc?.pseMessage}
+                    pseMessage={
+                      receiptSunatDoc?.pseMessage ||
+                      (receiptSale.documentType !== 'ticket'
+                        ? 'Comprobante registrado · sincronizando estado SUNAT...'
+                        : undefined)
+                    }
                     footer={receiptCompany.ticketFooter}
                   />
                 </div>
@@ -3167,6 +3193,7 @@ export function PosTerminalView({
                       label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
                       amount: p.amount,
                     })),
+                    cashReceived: receiptSale.cashReceived,
                     changeAmount: receiptSale.changeAmount,
                     qrValue: qrVal,
                     hash: receiptSunatDoc?.pseHash,

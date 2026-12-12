@@ -22,7 +22,9 @@ import {
   completeOwnPasswordChange,
   endSessionCleanly,
   evaluatePermission,
+  getCachedUserProfile,
   getCachedUserRole,
+  getTabSessionId,
   provisionInitialAdmin,
   resendOwnerVerificationEmail,
   sendResetPasswordToEmail,
@@ -93,25 +95,59 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     profileRef.current = profile;
   }, [profile]);
 
-  const hydrateUser = useCallback(async (fbUser: FirebaseUser) => {
+  const hydrateUser = useCallback(async (fbUser: FirebaseUser, options?: { reuseTabSession?: boolean }) => {
     if (hydratingRef.current && hydratingRef.current.uid === fbUser.uid) {
       return hydratingRef.current.promise;
     }
 
-    const run = (async () => {
-      setScreenState('loading');
+    const cachedProfile = getCachedUserProfile(fbUser.uid);
+    const cachedRole = getCachedUserRole(fbUser.uid);
+    const tabSessionId = getTabSessionId(fbUser.uid);
+    const canOptimisticEnter =
+      Boolean(cachedProfile) &&
+      cachedProfile!.status === 'active' &&
+      !cachedProfile!.mustChangePassword;
+
+    if (canOptimisticEnter && cachedProfile) {
       setAuthError(null);
-      const cachedRole = getCachedUserRole(fbUser.uid);
+      setProfile(cachedProfile);
       if (cachedRole) {
         setRole(cachedRole);
       }
+      if (tabSessionId) {
+        setSessionId(tabSessionId);
+      }
+      setFailedAttempts(0);
+      setLockoutUntilMs(0);
+      setScreenState('ready');
+    } else {
+      setAuthError(null);
+      if (cachedRole) {
+        setRole(cachedRole);
+      }
+    }
+
+    const run = (async () => {
       try {
-        const result = await bootstrapOrLoadSession(fbUser);
+        const result = await bootstrapOrLoadSession(fbUser, {
+          reuseTabSession: options?.reuseTabSession ?? true,
+        });
         if (result.deniedReason) {
+          if (result.deniedReason === 'revoked') {
+            setAuthError('Tu sesión fue cerrada remotamente por el Administrador General.');
+            setProfile(null);
+            setSessionId(null);
+            setScreenState('signed_out');
+            void signOut(auth);
+            return;
+          }
           setProfile(result.profile);
           setSessionId(null);
           setScreenState(result.deniedReason);
           return;
+        }
+        if (result.role) {
+          setRole(result.role);
         }
         setProfile(result.profile);
         setSessionId(result.sessionId);
@@ -119,10 +155,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLockoutUntilMs(0);
         setScreenState('ready');
       } catch (error) {
-        setAuthError(extractReadableError(error));
-        setProfile(null);
-        setSessionId(null);
-        setScreenState('signed_out');
+        if (!canOptimisticEnter) {
+          setAuthError(extractReadableError(error));
+          setProfile(null);
+          setSessionId(null);
+          setScreenState('signed_out');
+        }
       } finally {
         if (hydratingRef.current?.uid === fbUser.uid) {
           hydratingRef.current = null;
@@ -131,7 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
 
     hydratingRef.current = { uid: fbUser.uid, promise: run };
-    return run;
+    return canOptimisticEnter ? Promise.resolve() : run;
   }, []);
 
   useEffect(() => {
@@ -248,7 +286,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const cred = await signInWithEmailAndPassword(auth, resolved.email, password);
         setFailedAttempts(0);
         setLockoutUntilMs(0);
-        await hydrateUser(cred.user);
+        await hydrateUser(cred.user, { reuseTabSession: false });
       } catch (err) {
         const raw = err instanceof Error ? err.message : String(err);
         if (raw.includes('operation-not-allowed')) {
@@ -280,7 +318,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithPopup(auth, provider);
       setFailedAttempts(0);
       setLockoutUntilMs(0);
-      await hydrateUser(cred.user);
+      await hydrateUser(cred.user, { reuseTabSession: false });
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err);
       let friendly = extractReadableError(err);

@@ -2967,6 +2967,7 @@ export function CashControlSalesView({
                     label: `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` (${p.referenceCode})` : ''}`,
                     amount: p.amount,
                   }))}
+                  cashReceived={previewSale.cashReceived}
                   changeAmount={previewSale.changeAmount}
                   qrValue={qrVal}
                   hash={matchedSunat?.pseHash}
@@ -3045,6 +3046,7 @@ export function CashControlSalesView({
                       label: PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method,
                       amount: p.amount,
                     })),
+                    cashReceived: previewSale.cashReceived,
                     changeAmount: previewSale.changeAmount,
                     qrValue: qrVal,
                     hash: matchedSunat?.pseHash,
@@ -3182,6 +3184,7 @@ export function CashControlSalesView({
                       amount: p.amount,
                     })) ?? []
                   }
+                  cashReceived={linkedSale?.cashReceived}
                   changeAmount={linkedSale?.changeAmount}
                   qrValue={qrVal}
                   hash={previewSunatDoc.pseHash}
@@ -3311,6 +3314,13 @@ export function CashControlSalesView({
                     cardSurcharge: linkedSale?.cardSurcharge,
                     taxTotal: previewSunatDoc.taxTotal,
                     total: previewSunatDoc.total,
+                    payments:
+                      linkedSale?.payments.map((p) => ({
+                        label: `${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` (${p.referenceCode})` : ''}`,
+                        amount: p.amount,
+                      })) ?? [],
+                    cashReceived: linkedSale?.cashReceived,
+                    changeAmount: linkedSale?.changeAmount,
                     qrValue: qrVal,
                     hash: previewSunatDoc.pseHash,
                     pseMessage: previewSunatDoc.pseMessage,

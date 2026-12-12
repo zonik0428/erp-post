@@ -37,6 +37,7 @@ export interface ReceiptPdfParams {
   taxTotal: number;
   total: number;
   payments?: Array<{ label: string; amount: number }>;
+  cashReceived?: number;
   changeAmount?: number;
   qrValue?: string;
   hash?: string;
@@ -243,6 +244,9 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
       addDivider();
       for (const p of params.payments) {
         addRow(p.label, formatPEN(p.amount), 7.5, false, 3.3);
+      }
+      if ((params.cashReceived ?? 0) > 0) {
+        addRow('Efectivo entregado:', formatPEN(params.cashReceived ?? 0), 7.5, false, 3.3);
       }
       if ((params.changeAmount ?? 0) > 0) {
         addRow('Vuelto entregado:', formatPEN(params.changeAmount ?? 0), 7.5, true, 3.3);
@@ -632,3 +636,233 @@ export function downloadRankingReportPdf(params: {
 
   doc.save('ranking-cajeros.pdf');
 }
+
+export interface ManagerialReportKpi {
+  label: string;
+  value: string;
+}
+
+export interface ManagerialReportHighlight {
+  title: string;
+  primary: string;
+  detail: string;
+}
+
+export interface ManagerialReportColumn {
+  header: string;
+  width: number;
+  align?: 'left' | 'right';
+}
+
+export interface ManagerialReportPdfParams {
+  headerSubtitle: string;
+  title: string;
+  subtitle?: string;
+  metaLines: string[];
+  kpis?: ManagerialReportKpi[];
+  highlights?: ManagerialReportHighlight[];
+  columns: ManagerialReportColumn[];
+  rows: string[][];
+  totalsRow?: string[];
+  emptyMessage?: string;
+  generatedAtLabel: string;
+  filename: string;
+}
+
+export function downloadManagerialReportPdf(params: ManagerialReportPdfParams): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const margin = 14;
+  const pageW = 210;
+  const contentW = pageW - margin * 2;
+  let y = 16;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > 280) {
+      doc.addPage();
+      y = 16;
+      return true;
+    }
+    return false;
+  };
+
+  // Cabecera corporativa
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(params.headerSubtitle, margin, y);
+  y += 5.5;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text(params.title, margin, y);
+  y += 5;
+
+  if (params.subtitle) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(params.subtitle, margin, y);
+    y += 4.5;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  for (const line of params.metaLines) {
+    doc.text(line, margin, y);
+    y += 4;
+  }
+
+  y += 1;
+  doc.setDrawColor(203, 213, 225);
+  doc.line(margin, y, pageW - margin, y);
+  y += 5.5;
+
+  // KPIs
+  if (params.kpis && params.kpis.length > 0) {
+    const kpiCount = Math.min(4, params.kpis.length);
+    const gap = 3;
+    const boxW = (contentW - gap * (kpiCount - 1)) / kpiCount;
+    const boxH = 14.5;
+
+    for (let i = 0; i < params.kpis.length; i += kpiCount) {
+      ensureSpace(boxH + 3);
+      const slice = params.kpis.slice(i, i + kpiCount);
+      slice.forEach((kpi, idx) => {
+        const bx = margin + idx * (boxW + gap);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(bx, y, boxW, boxH, 1.5, 1.5, 'FD');
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(100, 116, 139);
+        const labelTxt = (doc.splitTextToSize(kpi.label, boxW - 4) as string[])[0] || '';
+        doc.text(labelTxt, bx + 2.5, y + 5);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.8);
+        doc.setTextColor(15, 23, 42);
+        const valTxt = (doc.splitTextToSize(kpi.value, boxW - 4) as string[])[0] || '';
+        doc.text(valTxt, bx + 2.5, y + 11.2);
+      });
+      y += boxH + 3.5;
+    }
+  }
+
+  // Highlights
+  if (params.highlights && params.highlights.length > 0) {
+    const count = Math.min(2, params.highlights.length);
+    const gap = 3.5;
+    const boxW = (contentW - gap * (count - 1)) / count;
+    const boxH = 17;
+
+    for (let i = 0; i < params.highlights.length; i += count) {
+      ensureSpace(boxH + 3);
+      const slice = params.highlights.slice(i, i + count);
+      slice.forEach((hl, idx) => {
+        const bx = margin + idx * (boxW + gap);
+        doc.setFillColor(241, 245, 249);
+        doc.setDrawColor(203, 213, 225);
+        doc.roundedRect(bx, y, boxW, boxH, 1.5, 1.5, 'FD');
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.2);
+        doc.setTextColor(71, 85, 105);
+        doc.text((doc.splitTextToSize(hl.title.toUpperCase(), boxW - 5) as string[])[0] || '', bx + 3, y + 4.8);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text((doc.splitTextToSize(hl.primary, boxW - 5) as string[])[0] || '', bx + 3, y + 9.8);
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.4);
+        doc.setTextColor(51, 65, 85);
+        doc.text((doc.splitTextToSize(hl.detail, boxW - 5) as string[])[0] || '', bx + 3, y + 14.3);
+      });
+      y += boxH + 4;
+    }
+  }
+
+  // Tabla con cabecera repetida
+  const drawTableHeader = () => {
+    doc.setFillColor(15, 23, 42);
+    doc.rect(margin, y, contentW, 6.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(255, 255, 255);
+    let x = margin;
+    params.columns.forEach((col) => {
+      const txt = (doc.splitTextToSize(col.header, col.width - 2) as string[])[0] || '';
+      if (col.align === 'right') {
+        doc.text(txt, x + col.width - 1.5, y + 4.4, { align: 'right' });
+      } else {
+        doc.text(txt, x + 1.5, y + 4.4);
+      }
+      x += col.width;
+    });
+    y += 7.5;
+  };
+
+  const drawRow = (vals: string[], bold = false, shaded = false) => {
+    if (ensureSpace(6)) {
+      drawTableHeader();
+    }
+    if (shaded) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(margin, y - 3.6, contentW, 5.2, 'F');
+    }
+    doc.setFont('helvetica', bold ? 'bold' : 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    let x = margin;
+    params.columns.forEach((col, i) => {
+      const raw = vals[i] ?? '';
+      const txt = (doc.splitTextToSize(raw, col.width - 2) as string[])[0] || '';
+      if (col.align === 'right') {
+        doc.text(txt, x + col.width - 1.5, y, { align: 'right' });
+      } else {
+        doc.text(txt, x + 1.5, y);
+      }
+      x += col.width;
+    });
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, y + 1.4, pageW - margin, y + 1.4);
+    y += 5.2;
+  };
+
+  if (params.rows.length === 0) {
+    ensureSpace(12);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text(params.emptyMessage || 'Sin registros para los filtros seleccionados.', margin, y + 4);
+    y += 10;
+  } else {
+    ensureSpace(14);
+    drawTableHeader();
+    params.rows.forEach((rowVals, idx) => {
+      drawRow(rowVals, false, idx % 2 === 1);
+    });
+    if (params.totalsRow) {
+      y += 0.5;
+      drawRow(params.totalsRow, true, true);
+    }
+  }
+
+  // Numeración de páginas
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Generado el ${params.generatedAtLabel}`, margin, 290);
+    doc.text(`Página ${p} de ${totalPages}`, pageW - margin, 290, { align: 'right' });
+  }
+
+  doc.save(safePdfFilename(params.filename));
+}
+

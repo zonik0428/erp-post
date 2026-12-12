@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
   Building2,
   CheckCircle2,
   FileCode2,
@@ -44,7 +46,13 @@ import {
   TICKET_TEMPLATE_OPTIONS,
 } from './PrintableReceiptDocument.tsx';
 
-type SettingsTab = 'company' | 'pse' | 'appearance';
+type SettingsSection =
+  | 'hub'
+  | 'appearance_theme'
+  | 'appearance_pos'
+  | 'company_fiscal'
+  | 'company_ticket'
+  | 'pse_sunat';
 
 interface SettingsAppearanceViewProps {
   branches?: Branch[];
@@ -64,7 +72,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const { companySettings, uiPreferences, accent, radiusClass } = useUiSettings();
   const canEdit = Boolean(profile?.isSuperAdmin) || can('panel_admin', 'editar');
 
-  const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [section, setSection] = useState<SettingsSection>('hub');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
@@ -80,7 +88,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     [branches, selectedBranchId]
   );
 
-  const [companyForm, setCompanyForm] = useState<Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>>({
+  const [companyForm, setCompanyForm] = useState<
+    Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>
+  >({
     ruc: companySettings.ruc,
     businessName: companySettings.businessName,
     tradeName: companySettings.tradeName,
@@ -191,10 +201,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   };
 
   useEffect(() => {
-    if (tab === 'pse') {
+    if (section === 'pse_sunat') {
       void refreshServerStatus();
     }
-  }, [tab]);
+  }, [section]);
 
   const handleSaveBranchCompanyTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -231,7 +241,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             ticketPaperSize: branchTicketForm.ticketPaperSize,
           },
         });
-        setFeedback({ type: 'ok', text: 'Datos de empresa y diseño de ticket guardados en tiempo real.' });
+        setFeedback({
+          type: 'ok',
+          text: 'Datos de empresa y diseño de ticket guardados en tiempo real.',
+        });
       }
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -270,7 +283,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         actorName: profile.fullName,
         prefs: uiForm,
       });
-      setFeedback({ type: 'ok', text: 'Personalización de interfaz aplicada a toda la plataforma.' });
+      setFeedback({
+        type: 'ok',
+        text: 'Personalización de interfaz aplicada a toda la plataforma.',
+      });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
     } finally {
@@ -278,20 +294,166 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     }
   };
 
+  const activeAccentLabel =
+    ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.label || 'Grafito';
+  const activeAccentSwatch =
+    ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.swatch || 'bg-slate-900';
+
+  const settingsCards: Array<{
+    id: Exclude<SettingsSection, 'hub'>;
+    title: string;
+    description: string;
+    badge: string;
+    icon: React.ReactNode;
+    accentBg: string;
+    summary: string;
+  }> = [
+    {
+      id: 'appearance_theme',
+      title: 'Colores, Tema y Tipografía',
+      description:
+        'Personaliza el color de acento principal, estilo de barra lateral, densidad, bordes redondeados, tamaño de fuente y subtítulo corporativo.',
+      badge: 'Interfaz Global',
+      icon: <Palette className="w-5 h-5 text-indigo-700" />,
+      accentBg: 'bg-indigo-50 border-indigo-200/70',
+      summary: `${activeAccentLabel} · Escala ${uiForm.fontScale === 'large' ? '15px' : '14px'}`,
+    },
+    {
+      id: 'appearance_pos',
+      title: 'Catálogo Visual del POS',
+      description:
+        'Ajusta cuántas columnas de productos se muestran por fila y el tamaño de imagen de cada tarjeta en la terminal de caja.',
+      badge: 'Punto de Venta',
+      icon: <LayoutGrid className="w-5 h-5 text-emerald-700" />,
+      accentBg: 'bg-emerald-50 border-emerald-200/70',
+      summary: `${
+        uiForm.posGridColumns === 'auto' ? 'Columnas Auto' : `${uiForm.posGridColumns} columnas`
+      } · Tarjeta ${
+        uiForm.posCardSize === 'compact'
+          ? 'Compacta'
+          : uiForm.posCardSize === 'standard'
+            ? 'Estándar'
+            : 'Grande'
+      }`,
+    },
+    {
+      id: 'company_fiscal',
+      title: 'Empresa y Datos Fiscales por Sede',
+      description:
+        'Administra RUC, razón social, nombre comercial, dirección fiscal, teléfono, correo y código de anexo SUNAT independiente por sede.',
+      badge: 'Multi-RUC',
+      icon: <Building2 className="w-5 h-5 text-sky-700" />,
+      accentBg: 'bg-sky-50 border-sky-200/70',
+      summary: `${selectedBranch?.code || 'Sede'} · RUC ${branchTicketForm.ruc || companyForm.ruc}`,
+    },
+    {
+      id: 'company_ticket',
+      title: 'Diseño de Ticket e Impresión',
+      description:
+        'Selecciona la plantilla visual, ancho de papel térmico (80mm, 58mm o A4) y mensaje de pie de página con vista previa en vivo.',
+      badge: 'Comprobantes',
+      icon: <Printer className="w-5 h-5 text-amber-700" />,
+      accentBg: 'bg-amber-50 border-amber-200/70',
+      summary: `${
+        TICKET_TEMPLATE_OPTIONS.find((t) => t.id === branchTicketForm.ticketTemplate)?.label ||
+        'Clásico'
+      } · ${
+        TICKET_PAPER_SIZE_OPTIONS.find((p) => p.id === branchTicketForm.ticketPaperSize)?.label ||
+        '80mm'
+      }`,
+    },
+    {
+      id: 'pse_sunat',
+      title: 'Facturación Electrónica SUNAT',
+      description:
+        'Configura el modo de emisión (SUNAT Beta, Producción con CDT o NubeFact PSE) y verifica el estado de certificados por RUC en servidor.',
+      badge: 'Tributario',
+      icon: <FileCode2 className="w-5 h-5 text-rose-700" />,
+      accentBg: 'bg-rose-50 border-rose-200/70',
+      summary:
+        companyForm.pseMode === 'produccion'
+          ? `Producción (${companyForm.pseProvider})`
+          : `Pruebas / Beta (${companyForm.pseProvider})`,
+    },
+  ];
+
+  const activeCardMeta = settingsCards.find((c) => c.id === section);
+
+  const renderBranchSelector = () => (
+    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+          <Building2 className="w-4 h-4 text-slate-700" />
+          Sede a configurar
+        </label>
+        {selectedBranch && (
+          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+            {selectedBranch.code}
+            {selectedBranch.isMain ? ' · Sede principal' : ''}
+          </span>
+        )}
+      </div>
+      {branches.length > 0 ? (
+        <select
+          value={selectedBranch?.id ?? ''}
+          onChange={(e) => setSelectedBranchId(e.target.value)}
+          className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-900"
+        >
+          {branches.map((b) => (
+            <option key={b.id} value={b.id}>
+              {b.code} · {b.name} {b.ruc ? `(RUC ${b.ruc})` : ''}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <p className="text-[11px] text-slate-500">
+          Aún no hay sedes registradas; editando configuración general de la empresa.
+        </p>
+      )}
+      <p className="text-[11px] text-slate-500">
+        Cada sede conserva su propio RUC, razón social, dirección, pie de ticket, tamaño de papel y
+        diseño de impresión.
+      </p>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       {/* Encabezado */}
-      <div className="border-b border-slate-200 pb-5">
-        <p className="text-xs font-medium text-slate-500">Identidad Corporativa, SUNAT y Apariencia</p>
-        <h1 className="mt-1 text-2xl font-semibold text-slate-900">
-          Configuración de Empresa y Personalización de Interfaz
-        </h1>
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
+        <div>
+          <p className="text-xs font-medium text-slate-500">
+            Identidad Corporativa, SUNAT y Apariencia
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold text-slate-900">
+            {section === 'hub'
+              ? 'Centro de Configuración y Personalización'
+              : activeCardMeta?.title || 'Configuración del Sistema'}
+          </h1>
+          {section !== 'hub' && activeCardMeta && (
+            <p className="mt-1 text-xs text-slate-500">{activeCardMeta.description}</p>
+          )}
+        </div>
+        {section !== 'hub' && (
+          <button
+            type="button"
+            onClick={() => {
+              setFeedback(null);
+              setSection('hub');
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 active:scale-[0.98] transition-all cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Volver a tarjetas de configuración
+          </button>
+        )}
       </div>
 
       {!canEdit && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          Tu rol tiene acceso de solo lectura. Solo el Administrador General o usuarios con permiso de edición en Panel Ejecutivo pueden guardar cambios globales.
+          Tu rol tiene acceso de solo lectura. Solo el Administrador General o usuarios con permiso
+          de edición en Panel Ejecutivo pueden guardar cambios globales.
         </div>
       )}
 
@@ -304,45 +466,111 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           }`}
         >
           <span className="inline-flex items-center gap-2">
-            {feedback.type === 'ok' ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+            {feedback.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4" />
+            ) : (
+              <AlertTriangle className="w-4 h-4" />
+            )}
             {feedback.text}
           </span>
-          <button type="button" onClick={() => setFeedback(null)} className="underline cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="underline cursor-pointer"
+          >
             Cerrar
           </button>
         </div>
       )}
 
-      {/* Pestañas */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { id: 'appearance', label: 'Personalización de Interfaz', icon: <Palette className="w-3.5 h-3.5" /> },
-          { id: 'company', label: 'Empresa y Ticket', icon: <Building2 className="w-3.5 h-3.5" /> },
-          { id: 'pse', label: 'Facturación SUNAT', icon: <FileCode2 className="w-3.5 h-3.5" /> },
-        ].map((item) => {
-          const active = tab === item.id;
-          return (
+      {/* VISTA HUB: TARJETAS INTERACTIVAS DE CONFIGURACIÓN */}
+      {section === 'hub' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {settingsCards.map((card) => (
             <button
-              key={item.id}
+              key={card.id}
               type="button"
-              onClick={() => setTab(item.id as SettingsTab)}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
-                active ? `${accent.navActive} border-transparent` : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
+              onClick={() => {
+                setFeedback(null);
+                setSection(card.id);
+              }}
+              className={`group relative text-left bg-white border border-slate-200 ${radiusClass} p-6 flex flex-col justify-between gap-5 transition-all duration-200 hover:-translate-y-1 hover:shadow-lg hover:border-slate-400 active:scale-[0.985] cursor-pointer focus:outline-none focus:ring-2 focus:ring-slate-900/20`}
             >
-              {item.icon}
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div
+                    className={`w-11 h-11 rounded-xl border flex items-center justify-center transition-transform duration-200 group-hover:scale-105 ${card.accentBg}`}
+                  >
+                    {card.icon}
+                  </div>
+                  <span className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 border border-slate-200/80">
+                    {card.badge}
+                  </span>
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900 group-hover:text-slate-950">
+                    {card.title}
+                  </h2>
+                  <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                    {card.description}
+                  </p>
+                </div>
+              </div>
 
-      {/* TAB 1: PERSONALIZACIÓN DE INTERFAZ */}
-      {tab === 'appearance' && (
-        <form onSubmit={handleSaveAppearance} className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}>
+              <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-2 text-slate-600 font-medium truncate">
+                  {card.id === 'appearance_theme' && (
+                    <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${activeAccentSwatch}`} />
+                  )}
+                  <span className="truncate">{card.summary}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-900 shrink-0">
+                  Abrir
+                  <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-1" />
+                </span>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* BARRA RÁPIDA CUANDO SE ESTÁ DENTRO DE UN APARTADO */}
+      {section !== 'hub' && (
+        <div className="flex flex-wrap gap-2">
+          {settingsCards.map((card) => {
+            const active = section === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => {
+                  setFeedback(null);
+                  setSection(card.id);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all active:scale-[0.98] cursor-pointer ${
+                  active
+                    ? `${accent.navActive} border-transparent`
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 hover:border-slate-400'
+                }`}
+              >
+                {card.title}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* APARTADO 1: COLORES, TEMA Y TIPOGRAFÍA */}
+      {section === 'appearance_theme' && (
+        <form
+          onSubmit={handleSaveAppearance}
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
+        >
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Color de acento principal</h2>
-            <p className="text-slate-500 mt-0.5">Define el color de botones principales, enlaces activos e indicadores del ERP.</p>
+            <p className="text-slate-500 mt-0.5">
+              Define el color de botones principales, enlaces activos e indicadores del ERP.
+            </p>
             <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               {ACCENT_OPTIONS.map((opt) => {
                 const selected = uiForm.accentColor === opt.id;
@@ -352,10 +580,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     type="button"
                     disabled={!canEdit}
                     onClick={() => setUiForm((p) => ({ ...p, accentColor: opt.id }))}
-                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                    className={`p-3 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
                       selected
                         ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:-translate-y-0.5'
                     }`}
                   >
                     <span className={`block w-7 h-7 rounded-lg ${opt.swatch} mb-2`} />
@@ -368,7 +596,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-slate-200">
             <div>
-              <label className="block font-semibold text-slate-800 mb-1.5">Tema de la barra lateral</label>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Tema de la barra lateral
+              </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   { id: 'white', label: 'Blanco limpio' },
@@ -379,8 +609,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     key={opt.id}
                     type="button"
                     disabled={!canEdit}
-                    onClick={() => setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))}
-                    className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer ${
+                    onClick={() =>
+                      setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))
+                    }
+                    className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
                       uiForm.sidebarTheme === opt.id
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -391,12 +623,15 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 ))}
               </div>
               <p className="text-[11px] text-slate-500 mt-1.5">
-                El Punto de Venta se mantiene siempre en modo claro de alto contraste para lectura rápida en caja.
+                El Punto de Venta se mantiene siempre en modo claro de alto contraste para lectura
+                rápida en caja.
               </p>
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-800 mb-1.5">Densidad del espacio de trabajo</label>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Densidad del espacio de trabajo
+              </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   { id: 'compact', label: 'Compacta' },
@@ -408,7 +643,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     type="button"
                     disabled={!canEdit}
                     onClick={() => setUiForm((p) => ({ ...p, density: opt.id as UiDensity }))}
-                    className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer ${
+                    className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
                       uiForm.density === opt.id
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -421,7 +656,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-800 mb-1.5">Estilo de bordes en tarjetas</label>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Estilo de bordes en tarjetas
+              </label>
               <div className="grid grid-cols-3 gap-2">
                 {[
                   { id: 'sharp', label: 'Recto' },
@@ -432,8 +669,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     key={opt.id}
                     type="button"
                     disabled={!canEdit}
-                    onClick={() => setUiForm((p) => ({ ...p, borderRadius: opt.id as UiBorderRadius }))}
-                    className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer ${
+                    onClick={() =>
+                      setUiForm((p) => ({ ...p, borderRadius: opt.id as UiBorderRadius }))
+                    }
+                    className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
                       uiForm.borderRadius === opt.id
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -446,7 +685,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </div>
 
             <div>
-              <label className="block font-semibold text-slate-800 mb-1.5">Tamaño tipográfico</label>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Tamaño tipográfico
+              </label>
               <div className="grid grid-cols-2 gap-2">
                 {[
                   { id: 'normal', label: 'Estándar (14px)' },
@@ -457,7 +698,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     type="button"
                     disabled={!canEdit}
                     onClick={() => setUiForm((p) => ({ ...p, fontScale: opt.id as UiFontScale }))}
-                    className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer ${
+                    className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
                       uiForm.fontScale === opt.id
                         ? 'bg-slate-900 text-white border-slate-900'
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -470,141 +711,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-200 space-y-4">
-            <div className="flex items-center gap-2">
-              <LayoutGrid className="w-4 h-4 text-slate-700" />
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Catálogo visual del Punto de Venta</h2>
-                <p className="text-slate-500">
-                  Ajusta cuántas columnas de productos se muestran por fila y el tamaño de imagen de cada tarjeta en caja.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div>
-                <label className="block font-semibold text-slate-800 mb-1.5">Columnas de productos por fila</label>
-                <div className="grid grid-cols-5 gap-2">
-                  {[
-                    { id: 'auto', label: 'Auto' },
-                    { id: '3', label: '3 col.' },
-                    { id: '4', label: '4 col.' },
-                    { id: '5', label: '5 col.' },
-                    { id: '6', label: '6 col.' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={!canEdit}
-                      onClick={() => setUiForm((p) => ({ ...p, posGridColumns: opt.id as UiPosGridColumns }))}
-                      className={`py-2.5 px-2 rounded-lg border font-medium cursor-pointer text-center ${
-                        uiForm.posGridColumns === opt.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1.5">
-                  En pantallas móviles o tablets se adapta automáticamente; en monitor POS aplica el número seleccionado.
-                </p>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-800 mb-1.5">Tamaño de tarjetas e imagen</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'compact', label: 'Compacta' },
-                    { id: 'standard', label: 'Estándar' },
-                    { id: 'large', label: 'Grande' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={!canEdit}
-                      onClick={() => setUiForm((p) => ({ ...p, posCardSize: opt.id as UiPosCardSize }))}
-                      className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer ${
-                        uiForm.posCardSize === opt.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1.5">
-                  La vista Grande destaca la fotografía del producto para identificación rápida al tacto.
-                </p>
-              </div>
-            </div>
-
-            {/* Vista previa en vivo del Grid POS */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-              <p className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
-                Vista previa en Punto de Venta ({uiForm.posGridColumns === 'auto' ? 'Automático 4 col.' : `${uiForm.posGridColumns} columnas`} · Tarjeta {uiForm.posCardSize === 'compact' ? 'Compacta' : uiForm.posCardSize === 'standard' ? 'Estándar' : 'Grande'})
-              </p>
-              <div
-                className={`grid gap-2.5 ${
-                  uiForm.posGridColumns === '3'
-                    ? 'grid-cols-3'
-                    : uiForm.posGridColumns === '5'
-                      ? 'grid-cols-5'
-                      : uiForm.posGridColumns === '6'
-                        ? 'grid-cols-6'
-                        : 'grid-cols-4'
-                }`}
-              >
-                {[
-                  { name: 'ADORNO NAVIDEÑO BOTA', code: 'NIU', price: 'S/ 6.50', stock: 18 },
-                  { name: 'ACIDO BORICO 100G', code: 'NIU', price: 'S/ 1.50', stock: 42 },
-                  { name: 'ADORNO FLOR ROJA', code: 'SKU-04', price: 'S/ 13.90', stock: 9 },
-                  { name: 'GLOBO NAVIDEÑO', code: 'NIU', price: 'S/ 19.90', stock: 5 },
-                  ...(uiForm.posGridColumns === '5' || uiForm.posGridColumns === '6'
-                    ? [{ name: 'CARAMELO DECO', code: 'NIU', price: 'S/ 4.90', stock: 24 }]
-                    : []),
-                  ...(uiForm.posGridColumns === '6'
-                    ? [{ name: 'ESTRELLA METAL', code: 'NIU', price: 'S/ 8.90', stock: 11 }]
-                    : []),
-                ].map((sample, idx) => (
-                  <div
-                    key={idx}
-                    className={`bg-white border border-slate-200 rounded-xl flex flex-col items-center text-center ${
-                      uiForm.posCardSize === 'compact'
-                        ? 'p-2 gap-1'
-                        : uiForm.posCardSize === 'standard'
-                          ? 'p-2.5 gap-1.5'
-                          : 'p-3 gap-2'
-                    }`}
-                  >
-                    <div
-                      className={`w-full rounded-lg bg-slate-50 border border-dashed border-slate-300 flex items-center justify-center text-slate-300 ${
-                        uiForm.posCardSize === 'compact'
-                          ? 'h-10'
-                          : uiForm.posCardSize === 'standard'
-                            ? 'h-14'
-                            : 'h-20'
-                      }`}
-                    >
-                      <Package className="w-5 h-5" />
-                    </div>
-                    <span className="text-[10px] font-mono text-slate-400">{sample.code}</span>
-                    <span className="text-[11px] font-bold text-slate-800 line-clamp-1">{sample.name}</span>
-                    <span className="text-xs font-bold font-mono text-indigo-700">{sample.price}</span>
-                    <span className="text-[10px] font-mono text-slate-500 border border-slate-200 rounded px-1.5 py-0.5">
-                      Stock: {sample.stock}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-200">
             <div>
-              <label className="block font-medium text-slate-700 mb-1">Subtítulo corporativo en menú lateral</label>
+              <label className="block font-medium text-slate-700 mb-1">
+                Subtítulo corporativo en menú lateral
+              </label>
               <input
                 type="text"
                 disabled={!canEdit}
@@ -640,151 +751,315 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         </form>
       )}
 
-      {/* TAB 2: EMPRESA Y TICKET */}
-      {tab === 'company' && (
+      {/* APARTADO 2: CATÁLOGO VISUAL DEL POS */}
+      {section === 'appearance_pos' && (
+        <form
+          onSubmit={handleSaveAppearance}
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
+        >
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Columnas de productos por fila
+              </label>
+              <div className="grid grid-cols-5 gap-2">
+                {[
+                  { id: 'auto', label: 'Auto' },
+                  { id: '3', label: '3 col.' },
+                  { id: '4', label: '4 col.' },
+                  { id: '5', label: '5 col.' },
+                  { id: '6', label: '6 col.' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setUiForm((p) => ({ ...p, posGridColumns: opt.id as UiPosGridColumns }))
+                    }
+                    className={`py-2.5 px-2 rounded-lg border font-medium cursor-pointer text-center transition-all ${
+                      uiForm.posGridColumns === opt.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                En pantallas móviles o tablets se adapta automáticamente; en monitor POS aplica el
+                número seleccionado.
+              </p>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-800 mb-1.5">
+                Tamaño de tarjetas e imagen
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { id: 'compact', label: 'Compacta' },
+                  { id: 'standard', label: 'Estándar' },
+                  { id: 'large', label: 'Grande' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setUiForm((p) => ({ ...p, posCardSize: opt.id as UiPosCardSize }))
+                    }
+                    className={`py-2.5 px-3 rounded-lg border font-medium cursor-pointer transition-all ${
+                      uiForm.posCardSize === opt.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1.5">
+                La vista Grande destaca la fotografía del producto para identificación rápida al
+                tacto.
+              </p>
+            </div>
+          </div>
+
+          {/* Vista previa en vivo del Grid POS */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <p className="text-[11px] font-semibold text-slate-600 uppercase tracking-wide">
+              Vista previa en Punto de Venta (
+              {uiForm.posGridColumns === 'auto'
+                ? 'Automático 4 col.'
+                : `${uiForm.posGridColumns} columnas`}{' '}
+              · Tarjeta{' '}
+              {uiForm.posCardSize === 'compact'
+                ? 'Compacta'
+                : uiForm.posCardSize === 'standard'
+                  ? 'Estándar'
+                  : 'Grande'}
+              )
+            </p>
+            <div
+              className={`grid gap-2.5 ${
+                uiForm.posGridColumns === '3'
+                  ? 'grid-cols-3'
+                  : uiForm.posGridColumns === '5'
+                    ? 'grid-cols-5'
+                    : uiForm.posGridColumns === '6'
+                      ? 'grid-cols-6'
+                      : 'grid-cols-4'
+              }`}
+            >
+              {[
+                { name: 'ADORNO NAVIDEÑO BOTA', code: 'NIU', price: 'S/ 6.50', stock: 18 },
+                { name: 'ACIDO BORICO 100G', code: 'NIU', price: 'S/ 1.50', stock: 42 },
+                { name: 'ADORNO FLOR ROJA', code: 'SKU-04', price: 'S/ 13.90', stock: 9 },
+                { name: 'GLOBO NAVIDEÑO', code: 'NIU', price: 'S/ 19.90', stock: 5 },
+                ...(uiForm.posGridColumns === '5' || uiForm.posGridColumns === '6'
+                  ? [{ name: 'CARAMELO DECO', code: 'NIU', price: 'S/ 4.90', stock: 24 }]
+                  : []),
+                ...(uiForm.posGridColumns === '6'
+                  ? [{ name: 'ESTRELLA METAL', code: 'NIU', price: 'S/ 8.90', stock: 11 }]
+                  : []),
+              ].map((sample, idx) => (
+                <div
+                  key={idx}
+                  className={`bg-white border border-slate-200 rounded-xl flex flex-col items-center text-center ${
+                    uiForm.posCardSize === 'compact'
+                      ? 'p-2 gap-1'
+                      : uiForm.posCardSize === 'standard'
+                        ? 'p-2.5 gap-1.5'
+                        : 'p-3 gap-2'
+                  }`}
+                >
+                  <div
+                    className={`w-full rounded-lg bg-slate-50 border border-dashed border-slate-300 flex items-center justify-center text-slate-300 ${
+                      uiForm.posCardSize === 'compact'
+                        ? 'h-10'
+                        : uiForm.posCardSize === 'standard'
+                          ? 'h-14'
+                          : 'h-20'
+                    }`}
+                  >
+                    <Package className="w-5 h-5" />
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-400">{sample.code}</span>
+                  <span className="text-[11px] font-bold text-slate-800 line-clamp-1">
+                    {sample.name}
+                  </span>
+                  <span className="text-xs font-bold font-mono text-indigo-700">{sample.price}</span>
+                  <span className="text-[10px] font-mono text-slate-500 border border-slate-200 rounded px-1.5 py-0.5">
+                    Stock: {sample.stock}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-200">
+            <button
+              type="submit"
+              disabled={!canEdit || saving}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Aplicando...' : 'Guardar configuración del POS'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* APARTADO 3: EMPRESA Y DATOS FISCALES POR SEDE */}
+      {section === 'company_fiscal' && (
+        <form
+          onSubmit={handleSaveBranchCompanyTicket}
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs max-w-4xl`}
+        >
+          {renderBranchSelector()}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">RUC (11 dígitos) *</label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                maxLength={11}
+                value={branchTicketForm.ruc}
+                onChange={(e) =>
+                  setBranchTicketForm((p) => ({
+                    ...p,
+                    ruc: e.target.value.replace(/\D/g, '').slice(0, 11),
+                  }))
+                }
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 mb-1">Razón Social *</label>
+              <input
+                type="text"
+                required
+                disabled={!canEdit}
+                value={branchTicketForm.businessName}
+                onChange={(e) =>
+                  setBranchTicketForm((p) => ({ ...p, businessName: e.target.value }))
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Nombre Comercial (encabezado POS y tickets)
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={branchTicketForm.tradeName}
+                onChange={(e) => setBranchTicketForm((p) => ({ ...p, tradeName: e.target.value }))}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Teléfono</label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={branchTicketForm.phone}
+                onChange={(e) => setBranchTicketForm((p) => ({ ...p, phone: e.target.value }))}
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 mb-1">Dirección Fiscal</label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={branchTicketForm.fiscalAddress}
+                onChange={(e) =>
+                  setBranchTicketForm((p) => ({ ...p, fiscalAddress: e.target.value }))
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">Cód. Anexo SUNAT</label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                maxLength={8}
+                value={branchTicketForm.sunatEstablishmentCode}
+                onChange={(e) =>
+                  setBranchTicketForm((p) => ({
+                    ...p,
+                    sunatEstablishmentCode: e.target.value.replace(/\D/g, '').slice(0, 8),
+                  }))
+                }
+                placeholder="0000"
+                className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Correo Corporativo</label>
+            <input
+              type="email"
+              disabled={!canEdit}
+              value={branchTicketForm.email}
+              onChange={(e) => setBranchTicketForm((p) => ({ ...p, email: e.target.value }))}
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+            />
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-200">
+            <button
+              type="submit"
+              disabled={!canEdit || saving}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
+            >
+              <Save className="w-4 h-4" />
+              {saving
+                ? 'Guardando...'
+                : selectedBranch
+                  ? `Guardar datos fiscales de ${selectedBranch.code}`
+                  : 'Guardar datos de empresa'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* APARTADO 4: DISEÑO DE TICKET E IMPRESIÓN */}
+      {section === 'company_ticket' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleSaveBranchCompanyTicket}
             className={`xl:col-span-7 bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs`}
           >
-            {/* Selector de Sede */}
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
-                  <Building2 className="w-4 h-4 text-slate-700" />
-                  Sede a configurar
-                </label>
-                {selectedBranch && (
-                  <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                    {selectedBranch.code}
-                    {selectedBranch.isMain ? ' · Sede principal' : ''}
-                  </span>
-                )}
-              </div>
-              {branches.length > 0 ? (
-                <select
-                  value={selectedBranch?.id ?? ''}
-                  onChange={(e) => setSelectedBranchId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-900"
-                >
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.code} · {b.name} {b.ruc ? `(RUC ${b.ruc})` : ''}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <p className="text-[11px] text-slate-500">
-                  Aún no hay sedes registradas; editando configuración general de la empresa.
-                </p>
-              )}
-              <p className="text-[11px] text-slate-500">
-                Cada sede conserva su propio RUC, razón social, dirección, pie de ticket, tamaño de papel y diseño de impresión.
-              </p>
-            </div>
+            {renderBranchSelector()}
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">RUC (11 dígitos) *</label>
-                <input
-                  type="text"
-                  required
-                  disabled={!canEdit}
-                  maxLength={11}
-                  value={branchTicketForm.ruc}
-                  onChange={(e) =>
-                    setBranchTicketForm((p) => ({ ...p, ruc: e.target.value.replace(/\D/g, '').slice(0, 11) }))
-                  }
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Razón Social *</label>
-                <input
-                  type="text"
-                  required
-                  disabled={!canEdit}
-                  value={branchTicketForm.businessName}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, businessName: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Nombre Comercial (encabezado POS y tickets)</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={branchTicketForm.tradeName}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, tradeName: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Teléfono</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={branchTicketForm.phone}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, phone: e.target.value }))}
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="sm:col-span-2">
-                <label className="block font-medium text-slate-700 mb-1">Dirección Fiscal</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={branchTicketForm.fiscalAddress}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, fiscalAddress: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Cód. Anexo SUNAT</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  maxLength={8}
-                  value={branchTicketForm.sunatEstablishmentCode}
-                  onChange={(e) =>
-                    setBranchTicketForm((p) => ({
-                      ...p,
-                      sunatEstablishmentCode: e.target.value.replace(/\D/g, '').slice(0, 8),
-                    }))
-                  }
-                  placeholder="0000"
-                  className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Correo Corporativo</label>
-                <input
-                  type="email"
-                  disabled={!canEdit}
-                  value={branchTicketForm.email}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, email: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Pie de página del comprobante / ticket</label>
-                <input
-                  type="text"
-                  disabled={!canEdit}
-                  value={branchTicketForm.ticketFooter}
-                  onChange={(e) => setBranchTicketForm((p) => ({ ...p, ticketFooter: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
-              </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Pie de página del comprobante / ticket
+              </label>
+              <input
+                type="text"
+                disabled={!canEdit}
+                value={branchTicketForm.ticketFooter}
+                onChange={(e) =>
+                  setBranchTicketForm((p) => ({ ...p, ticketFooter: e.target.value }))
+                }
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+              />
             </div>
 
             {/* Tamaño de impresión por defecto */}
@@ -794,7 +1069,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   <Printer className="w-4 h-4 text-slate-700" />
                   Tamaño de impresión por defecto
                 </label>
-                <span className="text-[11px] text-slate-500">Negro puro de alta nitidez térmica</span>
+                <span className="text-[11px] text-slate-500">
+                  Negro puro de alta nitidez térmica
+                </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 {TICKET_PAPER_SIZE_OPTIONS.map((opt) => {
@@ -804,15 +1081,19 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                       key={opt.id}
                       type="button"
                       disabled={!canEdit}
-                      onClick={() => setBranchTicketForm((p) => ({ ...p, ticketPaperSize: opt.id }))}
-                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      onClick={() =>
+                        setBranchTicketForm((p) => ({ ...p, ticketPaperSize: opt.id }))
+                      }
+                      className={`p-3 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
                         active
                           ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
                       <span className="font-semibold text-slate-900 block">{opt.label}</span>
-                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">{opt.hint}</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">
+                        {opt.hint}
+                      </span>
                     </button>
                   );
                 })}
@@ -833,14 +1114,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                       type="button"
                       disabled={!canEdit}
                       onClick={() => setBranchTicketForm((p) => ({ ...p, ticketTemplate: tpl.id }))}
-                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      className={`p-3 rounded-xl border text-left transition-all active:scale-[0.98] cursor-pointer ${
                         active
                           ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
                       <span className="font-semibold text-slate-900 block">{tpl.label}</span>
-                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">{tpl.description}</span>
+                      <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">
+                        {tpl.description}
+                      </span>
                     </button>
                   );
                 })}
@@ -857,8 +1140,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 {saving
                   ? 'Guardando...'
                   : selectedBranch
-                    ? `Guardar datos de ${selectedBranch.code}`
-                    : 'Guardar datos de empresa'}
+                    ? `Guardar diseño de ${selectedBranch.code}`
+                    : 'Guardar diseño de ticket'}
               </button>
             </div>
           </form>
@@ -870,8 +1153,17 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 <p className="text-xs font-semibold text-slate-900">Vista previa en tiempo real</p>
                 <p className="text-[11px] text-slate-500">
                   {selectedBranch?.code || 'PRINCIPAL'} ·{' '}
-                  {TICKET_TEMPLATE_OPTIONS.find((t) => t.id === branchTicketForm.ticketTemplate)?.label} ·{' '}
-                  {TICKET_PAPER_SIZE_OPTIONS.find((s) => s.id === branchTicketForm.ticketPaperSize)?.label}
+                  {
+                    TICKET_TEMPLATE_OPTIONS.find(
+                      (t) => t.id === branchTicketForm.ticketTemplate
+                    )?.label
+                  }{' '}
+                  ·{' '}
+                  {
+                    TICKET_PAPER_SIZE_OPTIONS.find(
+                      (s) => s.id === branchTicketForm.ticketPaperSize
+                    )?.label
+                  }
                 </p>
               </div>
             </div>
@@ -879,7 +1171,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               <PrintableReceiptDocument
                 template={branchTicketForm.ticketTemplate}
                 paperSize={branchTicketForm.ticketPaperSize}
-                companyName={branchTicketForm.tradeName || branchTicketForm.businessName || 'EMPRESA DEMO'}
+                companyName={
+                  branchTicketForm.tradeName || branchTicketForm.businessName || 'EMPRESA DEMO'
+                }
                 legalBusinessName={branchTicketForm.businessName}
                 ruc={branchTicketForm.ruc || '00000000000'}
                 fiscalAddress={branchTicketForm.fiscalAddress}
@@ -895,11 +1189,18 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 cashierName={profile?.fullName || 'Cajero'}
                 items={[
                   { name: 'AUDIFONO BLUETOOTH PRO', quantity: 1, unitPrice: 85.0, lineTotal: 85.0 },
-                  { name: 'CABLE USB-C REFORZADO 1.5M', quantity: 2, unitPrice: 17.5, lineTotal: 35.0 },
+                  {
+                    name: 'CABLE USB-C REFORZADO 1.5M',
+                    quantity: 2,
+                    unitPrice: 17.5,
+                    lineTotal: 35.0,
+                  },
                 ]}
                 taxTotal={18.31}
                 total={120.0}
                 payments={[{ label: 'Efectivo', amount: 120.0 }]}
+                cashReceived={150.0}
+                changeAmount={30.0}
                 qrValue={`${branchTicketForm.ruc || '20613593692'}|03|B008|00000012|18.31|120.00|2026-12-12|1|00000000|`}
                 pseMessage="La Boleta numero B008-12, ha sido aceptada"
                 footer={branchTicketForm.ticketFooter || 'Gracias por su compra.'}
@@ -909,10 +1210,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         </div>
       )}
 
-      {/* TAB 3: FACTURACIÓN SUNAT */}
-      {tab === 'pse' && (
-        <form onSubmit={handleSaveCompany} className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs max-w-3xl`}>
-
+      {/* APARTADO 5: FACTURACIÓN ELECTRÓNICA SUNAT */}
+      {section === 'pse_sunat' && (
+        <form
+          onSubmit={handleSaveCompany}
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-5 text-xs max-w-3xl`}
+        >
           {/* Estado del motor en el servidor */}
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -930,7 +1233,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
               <div className="p-2.5 rounded-md bg-white border border-slate-200">
                 <span className="text-slate-500 block">Motor Greenter PHP</span>
-                <span className={`font-semibold ${serverStatus?.greenterReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                <span
+                  className={`font-semibold ${
+                    serverStatus?.greenterReady ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
                   {serverStatus === null
                     ? 'Verificando...'
                     : serverStatus.greenterReady
@@ -940,7 +1247,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               </div>
               <div className="p-2.5 rounded-md bg-white border border-slate-200">
                 <span className="text-slate-500 block">Certificado Digital (CDT)</span>
-                <span className={`font-semibold ${serverStatus?.hasCert ? 'text-emerald-700' : 'text-slate-600'}`}>
+                <span
+                  className={`font-semibold ${
+                    serverStatus?.hasCert ? 'text-emerald-700' : 'text-slate-600'
+                  }`}
+                >
                   {serverStatus === null
                     ? 'Verificando...'
                     : serverStatus.hasCert
@@ -950,7 +1261,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               </div>
               <div className="p-2.5 rounded-md bg-white border border-slate-200">
                 <span className="text-slate-500 block">Usuario Secundario SOL</span>
-                <span className={`font-semibold ${serverStatus?.hasSolCreds ? 'text-emerald-700' : 'text-slate-600'}`}>
+                <span
+                  className={`font-semibold ${
+                    serverStatus?.hasSolCreds ? 'text-emerald-700' : 'text-slate-600'
+                  }`}
+                >
                   {serverStatus === null
                     ? 'Verificando...'
                     : serverStatus.hasSolCreds
@@ -985,9 +1300,14 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     {branchEntities.map((ent) => {
                       const srvMatch = serverStatus?.configuredRucs?.find((r) => r.ruc === ent.ruc);
                       const readyBoth = Boolean(srvMatch?.hasCert && srvMatch?.hasSolCreds);
-                      const partial = Boolean(srvMatch && (srvMatch.hasCert || srvMatch.hasSolCreds));
+                      const partial = Boolean(
+                        srvMatch && (srvMatch.hasCert || srvMatch.hasSolCreds)
+                      );
                       return (
-                        <div key={`${ent.code}_${ent.ruc}`} className="p-2.5 rounded-md bg-white border border-slate-200 space-y-1">
+                        <div
+                          key={`${ent.code}_${ent.ruc}`}
+                          className="p-2.5 rounded-md bg-white border border-slate-200 space-y-1"
+                        >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-mono text-[11px] font-bold text-slate-900">
                               {ent.code} · RUC {ent.ruc}
@@ -1033,7 +1353,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 onChange={(e) => {
                   const nextProv = e.target.value as SunatPseProvider;
                   const nextMode =
-                    nextProv === 'sunat_prod' || nextProv === 'nubefact_prod' ? 'produccion' : 'sandbox';
+                    nextProv === 'sunat_prod' || nextProv === 'nubefact_prod'
+                      ? 'produccion'
+                      : 'sandbox';
                   const nextUrl =
                     nextProv === 'sunat_beta'
                       ? 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService'
@@ -1049,9 +1371,15 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 }}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                <option value="sunat_beta">SUNAT Directo — Pruebas Beta (GRATIS, sin Clave SOL)</option>
-                <option value="sunat_prod">SUNAT Directo — Producción con CDT (GRATIS S/ 0)</option>
-                <option value="interno">Solo Registro Interno (Sin transmisión a SUNAT)</option>
+                <option value="sunat_beta">
+                  SUNAT Directo — Pruebas Beta (GRATIS, sin Clave SOL)
+                </option>
+                <option value="sunat_prod">
+                  SUNAT Directo — Producción con CDT (GRATIS S/ 0)
+                </option>
+                <option value="interno">
+                  Solo Registro Interno (Sin transmisión a SUNAT)
+                </option>
                 <option value="nubefact_sandbox">NubeFact DEMO (PSE externo)</option>
                 <option value="nubefact_prod">NubeFact Producción (PSE externo)</option>
               </select>
@@ -1062,7 +1390,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 disabled={!canEdit}
                 value={companyForm.pseMode}
                 onChange={(e) =>
-                  setCompanyForm((p) => ({ ...p, pseMode: e.target.value as 'sandbox' | 'produccion' }))
+                  setCompanyForm((p) => ({
+                    ...p,
+                    pseMode: e.target.value as 'sandbox' | 'produccion',
+                  }))
                 }
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
               >
@@ -1074,7 +1405,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
           {companyForm.pseProvider === 'sunat_prod' && (
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 text-[11px] space-y-2 leading-relaxed">
-              <p className="font-semibold">Variables requeridas en Railway para emitir en Producción Multi-RUC:</p>
+              <p className="font-semibold">
+                Variables requeridas en Railway para emitir en Producción Multi-RUC:
+              </p>
               {(branches.filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, ''))).length > 0
                 ? branches
                     .filter((b) => /^\d{11}$/.test((b.ruc || '').replace(/\D/g, '')))
@@ -1089,24 +1422,32 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     businessName: p.businessName,
                   }))
               ).map((ent) => (
-                <div key={`vars_${ent.code}_${ent.ruc}`} className="p-2 rounded bg-white/80 border border-amber-200/80 space-y-0.5">
+                <div
+                  key={`vars_${ent.code}_${ent.ruc}`}
+                  className="p-2 rounded bg-white/80 border border-amber-200/80 space-y-0.5"
+                >
                   <p className="font-semibold text-amber-950">
                     {ent.code} · RUC {ent.ruc} ({ent.businessName})
                   </p>
                   <p className="font-mono text-[10px] break-all text-slate-700">
-                    SUNAT_SOL_USER_{ent.ruc} · SUNAT_SOL_PASS_{ent.ruc} · SUNAT_CERT_PFX_B64_{ent.ruc} · SUNAT_CERT_PASSWORD_{ent.ruc}
+                    SUNAT_SOL_USER_{ent.ruc} · SUNAT_SOL_PASS_{ent.ruc} · SUNAT_CERT_PFX_B64_
+                    {ent.ruc} · SUNAT_CERT_PASSWORD_{ent.ruc}
                   </p>
                 </div>
               ))}
               <p>
-                Asegúrate de usar un <strong>Usuario Secundario SOL</strong> y el <strong>CDT Gratuito</strong> correspondiente a cada RUC convertido a Base64.
+                Asegúrate de usar un <strong>Usuario Secundario SOL</strong> y el{' '}
+                <strong>CDT Gratuito</strong> correspondiente a cada RUC convertido a Base64.
               </p>
             </div>
           )}
 
-          {(companyForm.pseProvider === 'nubefact_sandbox' || companyForm.pseProvider === 'nubefact_prod') && (
+          {(companyForm.pseProvider === 'nubefact_sandbox' ||
+            companyForm.pseProvider === 'nubefact_prod') && (
             <div>
-              <label className="block font-medium text-slate-700 mb-1">URL Endpoint API PSE (HTTPS)</label>
+              <label className="block font-medium text-slate-700 mb-1">
+                URL Endpoint API PSE (HTTPS)
+              </label>
               <input
                 type="url"
                 disabled={!canEdit}
@@ -1116,7 +1457,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 className="w-full px-3 py-2 font-mono border border-slate-300 rounded-lg bg-white"
               />
               <p className="text-[11px] text-slate-500 mt-1">
-                Para NubeFact debes configurar también <code>SUNAT_PSE_TOKEN</code> en las variables de Railway.
+                Para NubeFact debes configurar también <code>SUNAT_PSE_TOKEN</code> en las variables
+                de Railway.
               </p>
             </div>
           )}
