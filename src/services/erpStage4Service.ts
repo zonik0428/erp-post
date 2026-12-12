@@ -37,9 +37,11 @@ import {
   type HeldOrder,
   type HeldOrderItem,
   type InventoryBalance,
+  type InventoryMovement,
   type PaymentMethodType,
   type Product,
   type ProductPack,
+  type PurchaseRecord,
   type SaleItem,
   type SalePayment,
   type SaleRecord,
@@ -1552,4 +1554,163 @@ export async function markRegisterDisconnected(params: {
     // Si la conexión ya cayó completamente, evitar rechazo sin capturar
   }
 }
+
+export interface ReportPeriodFetchResult {
+  sales: SaleRecord[];
+  purchases: PurchaseRecord[];
+  cashSessions: CashSession[];
+  movements: InventoryMovement[];
+  truncated: boolean;
+}
+
+async function fetchCollectionInLimaRange<T>(params: {
+  collectionName: string;
+  dateField: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter: string;
+  startTs: Timestamp | null;
+  endTs: Timestamp | null;
+  maxDocs?: number;
+  ignorePermissionError?: boolean;
+}): Promise<{ items: T[]; truncated: boolean }> {
+  const maxDocs = params.maxDocs ?? 8000;
+  const pageSize = 1000;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const authorizedScopes = params.branchScope.filter((s) => s && s !== 'ALL');
+
+  const targetBranches: Array<string | null> =
+    params.branchFilter !== 'ALL'
+      ? [params.branchFilter]
+      : hasGlobal
+        ? [null]
+        : authorizedScopes;
+
+  if (targetBranches.length === 0) {
+    return { items: [], truncated: false };
+  }
+
+  const runForBranch = async (branchCode: string | null) => {
+    const out: Array<T & { id: string }> = [];
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    let truncated = false;
+
+    while (out.length < maxDocs) {
+      const remaining = maxDocs - out.length;
+      const batchLimit = Math.min(pageSize, remaining);
+      const constraints: QueryConstraint[] = [];
+      if (branchCode) constraints.push(where('branchCode', '==', branchCode));
+      if (params.startTs) constraints.push(where(params.dateField, '>=', params.startTs));
+      if (params.endTs) constraints.push(where(params.dateField, '<=', params.endTs));
+      constraints.push(orderBy(params.dateField, 'desc'));
+      if (cursor) constraints.push(startAfter(cursor));
+      constraints.push(limit(batchLimit));
+
+      const snap = await getDocs(query(collection(db, params.collectionName), ...constraints));
+      for (const d of snap.docs) {
+        out.push({ id: d.id, ...(d.data() as T) });
+      }
+      if (snap.docs.length < batchLimit) break;
+      cursor = snap.docs[snap.docs.length - 1] ?? null;
+      if (!cursor) break;
+      if (out.length >= maxDocs) {
+        truncated = true;
+        break;
+      }
+    }
+    return { items: out, truncated };
+  };
+
+  try {
+    const perBranch = await Promise.all(targetBranches.map((b) => runForBranch(b)));
+    const combined = perBranch.flatMap((r) => r.items) as T[];
+    const truncated = perBranch.some((r) => r.truncated);
+    return { items: combined, truncated };
+  } catch (err) {
+    if (params.ignorePermissionError) {
+      return { items: [], truncated: false };
+    }
+    throw err;
+  }
+}
+
+export async function fetchReportPeriodData(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter: string;
+  fromDate: string;
+  toDate: string;
+}): Promise<ReportPeriodFetchResult> {
+  const startTs = params.fromDate
+    ? Timestamp.fromDate(new Date(`${params.fromDate}T00:00:00.000-05:00`))
+    : null;
+  const endTs = params.toDate
+    ? Timestamp.fromDate(new Date(`${params.toDate}T23:59:59.999-05:00`))
+    : null;
+
+  const [salesRes, purchasesRes, sessionsRes, movementsRes] = await Promise.all([
+    fetchCollectionInLimaRange<Omit<SaleRecord, 'id'>>({
+      collectionName: 'sales',
+      dateField: 'createdAt',
+      isAdminUser: params.isAdminUser,
+      branchScope: params.branchScope,
+      branchFilter: params.branchFilter,
+      startTs,
+      endTs,
+      maxDocs: 10000,
+    }),
+    fetchCollectionInLimaRange<Omit<PurchaseRecord, 'id'>>({
+      collectionName: 'purchases',
+      dateField: 'createdAt',
+      isAdminUser: params.isAdminUser,
+      branchScope: params.branchScope,
+      branchFilter: params.branchFilter,
+      startTs,
+      endTs,
+      maxDocs: 5000,
+      ignorePermissionError: true,
+    }),
+    fetchCollectionInLimaRange<Omit<CashSession, 'id'>>({
+      collectionName: 'cash_sessions',
+      dateField: 'openedAt',
+      isAdminUser: params.isAdminUser,
+      branchScope: params.branchScope,
+      branchFilter: params.branchFilter,
+      startTs,
+      endTs,
+      maxDocs: 3000,
+    }),
+    fetchCollectionInLimaRange<Omit<InventoryMovement, 'id'>>({
+      collectionName: 'inventory_movements',
+      dateField: 'createdAt',
+      isAdminUser: params.isAdminUser,
+      branchScope: params.branchScope,
+      branchFilter: params.branchFilter,
+      startTs,
+      endTs,
+      maxDocs: 8000,
+    }),
+  ]);
+
+  const tsMs = (v?: { toMillis?: () => number } | null) => v?.toMillis?.() ?? 0;
+
+  return {
+    sales: (salesRes.items as SaleRecord[]).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)),
+    purchases: (purchasesRes.items as PurchaseRecord[]).sort(
+      (a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)
+    ),
+    cashSessions: (sessionsRes.items as CashSession[]).sort(
+      (a, b) => tsMs(b.openedAt) - tsMs(a.openedAt)
+    ),
+    movements: (movementsRes.items as InventoryMovement[]).sort(
+      (a, b) => tsMs(b.createdAt) - tsMs(a.createdAt)
+    ),
+    truncated:
+      salesRes.truncated ||
+      purchasesRes.truncated ||
+      sessionsRes.truncated ||
+      movementsRes.truncated,
+  };
+}
+
 

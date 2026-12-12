@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -9,6 +9,7 @@ import {
   Download,
   FileCheck2,
   FileText,
+  Loader2,
   PackageSearch,
   PiggyBank,
   Printer,
@@ -21,11 +22,15 @@ import {
 import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
-import { formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import {
   downloadManagerialReportPdf,
   downloadRankingReportPdf,
 } from '../lib/pdfDownloads.ts';
+import {
+  fetchReportPeriodData,
+  type ReportPeriodFetchResult,
+} from '../services/erpStage4Service.ts';
 import {
   INVENTORY_MOVEMENT_LABELS,
   resolveBranchFiscalCompany,
@@ -157,6 +162,59 @@ export function ReportsView({
   const [stockAlertMode, setStockAlertMode] = useState<'all_critical' | 'zero' | 'low'>('all_critical');
   const [exportingExcel, setExportingExcel] = useState(false);
   const [rankingPdfOpen, setRankingPdfOpen] = useState(false);
+  const [periodData, setPeriodData] = useState<ReportPeriodFetchResult | null>(null);
+  const [loadingPeriod, setLoadingPeriod] = useState(false);
+  const [periodError, setPeriodError] = useState<string | null>(null);
+  const [reloadPeriodTick, setReloadPeriodTick] = useState(0);
+
+  const hasDateRangeFilter = Boolean(fromDate || toDate);
+
+  useEffect(() => {
+    if (!hasDateRangeFilter) {
+      setPeriodData(null);
+      setLoadingPeriod(false);
+      setPeriodError(null);
+      return;
+    }
+    if (fromDate && toDate && fromDate > toDate) {
+      setPeriodData(null);
+      setLoadingPeriod(false);
+      setPeriodError('La fecha "Desde" no puede ser mayor que "Hasta".');
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingPeriod(true);
+    setPeriodError(null);
+
+    fetchReportPeriodData({
+      isAdminUser: isAdmin,
+      branchScope: profile?.branchScope ?? [],
+      branchFilter,
+      fromDate,
+      toDate,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setPeriodData(res);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPeriodError(extractReadableError(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPeriod(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasDateRangeFilter, isAdmin, profile?.branchScope, branchFilter, fromDate, toDate, reloadPeriodTick]);
+
+  const activeSales = hasDateRangeFilter && periodData ? periodData.sales : sales;
+  const activePurchases = hasDateRangeFilter && periodData ? periodData.purchases : purchases;
+  const activeCashSessions = hasDateRangeFilter && periodData ? periodData.cashSessions : cashSessions;
+  const activeMovements = hasDateRangeFilter && periodData ? periodData.movements : movements;
 
   const authorizedBranches = useMemo(() => {
     const active = branches.filter((b) => b.isActive);
@@ -251,7 +309,7 @@ export function ReportsView({
 
   // 1. VENTAS Y GANANCIA DEL DÍA / PERIODO
   const completedSalesFiltered = useMemo(() => {
-    return sales.filter((s) => {
+    return activeSales.filter((s) => {
       if (s.status !== 'completed') return false;
       if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) return false;
       if (tab === 'profit' && docTypeFilter !== 'ALL' && s.documentType !== docTypeFilter) return false;
@@ -268,7 +326,7 @@ export function ReportsView({
       }
       return true;
     });
-  }, [sales, branchFilter, docTypeFilter, cashierFilter, tab, fromDate, toDate, searchTerm]);
+  }, [activeSales, branchFilter, docTypeFilter, cashierFilter, tab, fromDate, toDate, searchTerm]);
 
   const profitRows = useMemo(() => {
     return completedSalesFiltered.map((sale) => {
@@ -346,7 +404,7 @@ export function ReportsView({
 
   const filteredMovements = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return movements.filter((m) => {
+    return activeMovements.filter((m) => {
       if (branchFilter !== 'ALL' && m.branchCode !== branchFilter) return false;
       if (warehouseFilter !== 'ALL' && m.warehouseId !== warehouseFilter) return false;
       if (!inDateRange(m.createdAt)) return false;
@@ -357,7 +415,7 @@ export function ReportsView({
         m.notes.toLowerCase().includes(q)
       );
     });
-  }, [movements, branchFilter, warehouseFilter, fromDate, toDate, searchTerm]);
+  }, [activeMovements, branchFilter, warehouseFilter, fromDate, toDate, searchTerm]);
 
   // 3. PRODUCTOS MÁS Y MENOS VENDIDOS
   const consolidatedItemsAll = useMemo(() => {
@@ -461,7 +519,7 @@ export function ReportsView({
   // 4. COMPRAS, RANKING DE CAJEROS Y ARQUEOS DE CAJA
   const filteredPurchases = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return purchases.filter((p) => {
+    return activePurchases.filter((p) => {
       if (branchFilter !== 'ALL' && p.branchCode !== branchFilter) return false;
       if (!inDateRange(p.createdAt)) return false;
       if (!q) return true;
@@ -471,7 +529,7 @@ export function ReportsView({
         p.documentNumber.toLowerCase().includes(q)
       );
     });
-  }, [purchases, branchFilter, fromDate, toDate, searchTerm]);
+  }, [activePurchases, branchFilter, fromDate, toDate, searchTerm]);
 
   const purchasesTotals = useMemo(() => {
     const goods =
@@ -485,12 +543,12 @@ export function ReportsView({
 
   const distinctCashiers = useMemo(() => {
     const map = new Map<string, string>();
-    for (const cs of cashSessions) {
+    for (const cs of activeCashSessions) {
       if (cs.openedByUid && cs.openedByName && !map.has(cs.openedByUid)) {
         map.set(cs.openedByUid, cs.openedByName);
       }
     }
-    for (const s of sales) {
+    for (const s of activeSales) {
       if (s.cashierUid && s.cashierName && !map.has(s.cashierUid)) {
         map.set(s.cashierUid, s.cashierName);
       }
@@ -498,11 +556,11 @@ export function ReportsView({
     return Array.from(map.entries())
       .map(([uid, name]) => ({ uid, name }))
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  }, [cashSessions, sales]);
+  }, [activeCashSessions, activeSales]);
 
   const filteredSessions = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return cashSessions.filter((c) => {
+    return activeCashSessions.filter((c) => {
       if (branchFilter !== 'ALL' && c.branchCode !== branchFilter) return false;
       if (cashierFilter !== 'ALL' && c.openedByUid !== cashierFilter) return false;
       if (!inDateRange(c.openedAt)) return false;
@@ -513,7 +571,7 @@ export function ReportsView({
         c.branchCode.toLowerCase().includes(q)
       );
     });
-  }, [cashSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
+  }, [activeCashSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
 
   const cashierRanking = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -532,7 +590,7 @@ export function ReportsView({
       }
     >();
 
-    for (const s of sales) {
+    for (const s of activeSales) {
       if (s.status !== 'completed') continue;
       if (branchFilter !== 'ALL' && s.branchCode !== branchFilter) continue;
       if (cashierFilter !== 'ALL' && s.cashierUid !== cashierFilter) continue;
@@ -618,7 +676,7 @@ export function ReportsView({
       avgTicketGlobal:
         totalSalesCountAll > 0 ? Math.round((totalRevenueAll / totalSalesCountAll) * 100) / 100 : 0,
     };
-  }, [sales, filteredSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
+  }, [activeSales, filteredSessions, branchFilter, cashierFilter, fromDate, toDate, searchTerm]);
 
   // 5. INVERSIÓN Y GANANCIA CONSOLIDADA
   const investmentAnalysis = useMemo(() => {
@@ -1208,6 +1266,7 @@ export function ReportsView({
 
   // EXPORTAR PDF SEGÚN PESTAÑA ACTIVA
   const handleExportActivePdf = () => {
+    const PDF_DETAIL_ROW_LIMIT = 1500;
     const today = getLimaTodayKey();
     const cashierLabel =
       cashierFilter === 'ALL'
@@ -1215,10 +1274,14 @@ export function ReportsView({
         : distinctCashiers.find((c) => c.uid === cashierFilter)?.name ?? cashierFilter;
 
     if (tab === 'profit') {
+      const pdfRows = profitRows.slice(0, PDF_DETAIL_ROW_LIMIT);
+      const isDetailCapped = profitRows.length > PDF_DETAIL_ROW_LIMIT;
       downloadManagerialReportPdf({
         headerSubtitle,
         title: 'Informe Gerencial · Ventas y Ganancia Real',
-        subtitle: `Detalle de comprobantes completados y utilidad bruta (${periodLabel})`,
+        subtitle: isDetailCapped
+          ? `Totales al 100% sobre ${profitRows.length} ventas (${periodLabel}). Se listan los primeros ${PDF_DETAIL_ROW_LIMIT} comprobantes; usa Excel (.xlsx) para el detalle completo.`
+          : `Detalle de comprobantes completados y utilidad bruta (${periodLabel})`,
         metaLines: [
           `Sede: ${branchLabel} · Periodo: ${periodLabel} · Cajero: ${cashierLabel} · Tipo: ${docTypeFilter === 'ALL' ? 'Todos' : docTypeFilter.toUpperCase()}`,
         ],
@@ -1244,15 +1307,15 @@ export function ReportsView({
               ]
             : undefined,
         columns: [
-          { header: 'Comprobante', width: 28 },
+          { header: 'Comprobante', width: 27 },
           { header: 'Fecha (Lima)', width: 32 },
-          { header: 'Sede', width: 16 },
-          { header: 'Cliente', width: 42 },
-          { header: 'Venta', width: 22, align: 'right' },
-          { header: 'Costo', width: 20, align: 'right' },
-          { header: 'Ganancia', width: 22, align: 'right' },
+          { header: 'Sede', width: 15 },
+          { header: 'Cliente', width: 39 },
+          { header: 'Venta', width: 23, align: 'right' },
+          { header: 'Costo', width: 23, align: 'right' },
+          { header: 'Ganancia', width: 23, align: 'right' },
         ],
-        rows: profitRows.map((r) => [
+        rows: pdfRows.map((r) => [
           r.sale.fullNumber,
           formatLimaDateTime(r.sale.createdAt),
           r.sale.branchCode,
@@ -1265,7 +1328,7 @@ export function ReportsView({
           'TOTAL',
           `${profitRows.length} doc.`,
           branchFilter,
-          '',
+          isDetailCapped ? `100% (${profitRows.length} ventas)` : '',
           formatPEN(profitTotals.revenue),
           formatPEN(profitTotals.cost),
           formatPEN(profitTotals.profit),
@@ -1285,12 +1348,14 @@ export function ReportsView({
             { label: 'SKUs con movimiento', value: String(consolidatedItemsAll.length) },
           ],
           columns: [
-            { header: 'SKU', width: 30 },
-            { header: 'Producto', width: 88 },
+            { header: '#', width: 10 },
+            { header: 'SKU', width: 28 },
+            { header: 'Producto', width: 80 },
             { header: 'Categoría', width: 38 },
             { header: 'Precio Venta', width: 26, align: 'right' },
           ],
-          rows: zeroSaleProducts.map((p) => [
+          rows: zeroSaleProducts.map((p, idx) => [
+            String(idx + 1),
             p.internalCode,
             p.name,
             p.categoryName || '—',
@@ -1345,11 +1410,11 @@ export function ReportsView({
           columns: [
             { header: '#', width: 10 },
             { header: 'SKU', width: 26 },
-            { header: 'Producto', width: 64 },
-            { header: 'Unid.', width: 18, align: 'right' },
-            { header: 'Ingreso', width: 22, align: 'right' },
-            { header: 'Costo', width: 20, align: 'right' },
-            { header: 'Ganancia', width: 22, align: 'right' },
+            { header: 'Producto', width: 58 },
+            { header: 'Unid.', width: 16, align: 'right' },
+            { header: 'Ingreso', width: 24, align: 'right' },
+            { header: 'Costo', width: 24, align: 'right' },
+            { header: 'Ganancia', width: 24, align: 'right' },
           ],
           rows: consolidatedItems.map((it, idx) => [
             String(idx + 1),
@@ -1377,13 +1442,13 @@ export function ReportsView({
           { label: 'Margen / ROI Costo', value: `${investmentAnalysis.periodMarginPct.toFixed(1)}% / ${investmentAnalysis.roiPct.toFixed(1)}%` },
         ],
         columns: [
-          { header: 'SKU', width: 24 },
-          { header: 'Producto', width: 58 },
+          { header: 'SKU', width: 22 },
+          { header: 'Producto', width: 50 },
           { header: 'Stock', width: 16, align: 'right' },
-          { header: 'Inv. Stock', width: 22, align: 'right' },
-          { header: 'Ventas', width: 22, align: 'right' },
-          { header: 'Costo Vend.', width: 20, align: 'right' },
-          { header: 'Ganancia', width: 20, align: 'right' },
+          { header: 'Inv. Stock', width: 24, align: 'right' },
+          { header: 'Ventas', width: 24, align: 'right' },
+          { header: 'Costo Vend.', width: 23, align: 'right' },
+          { header: 'Ganancia', width: 23, align: 'right' },
         ],
         rows: investmentAnalysis.rows.map((r) => [
           r.productCode,
@@ -1419,13 +1484,13 @@ export function ReportsView({
           { label: 'Ingresos', value: String(filteredPurchases.length) },
         ],
         columns: [
-          { header: 'Código', width: 26 },
+          { header: 'Código', width: 24 },
           { header: 'Fecha', width: 30 },
-          { header: 'Sede', width: 16 },
-          { header: 'Proveedor', width: 50 },
-          { header: 'Mercad.', width: 20, align: 'right' },
-          { header: 'Gastos', width: 18, align: 'right' },
-          { header: 'Total', width: 22, align: 'right' },
+          { header: 'Sede', width: 14 },
+          { header: 'Proveedor', width: 46 },
+          { header: 'Mercad.', width: 23, align: 'right' },
+          { header: 'Gastos', width: 22, align: 'right' },
+          { header: 'Total', width: 23, align: 'right' },
         ],
         rows: filteredPurchases.map((p) => [
           p.code,
@@ -1469,13 +1534,13 @@ export function ReportsView({
           { label: 'Reposición Est.', value: formatPEN(stockAlertsData.restockEstimatedTotal) },
         ],
         columns: [
-          { header: 'Estado', width: 24 },
-          { header: 'Sede / Alm.', width: 28 },
-          { header: 'SKU', width: 24 },
-          { header: 'Producto', width: 56 },
+          { header: 'Estado', width: 20 },
+          { header: 'Sede / Alm.', width: 32 },
+          { header: 'SKU', width: 23 },
+          { header: 'Producto', width: 52 },
           { header: 'Actual', width: 16, align: 'right' },
-          { header: 'Mín.', width: 14, align: 'right' },
-          { header: 'Costo Rep.', width: 20, align: 'right' },
+          { header: 'Mín.', width: 16, align: 'right' },
+          { header: 'Costo Rep.', width: 23, align: 'right' },
         ],
         rows: stockAlertsData.rows.map((r) => [
           r.severity === 'zero' ? 'STOCK 0' : 'MÍNIMO',
@@ -1499,10 +1564,13 @@ export function ReportsView({
         filename: `stock_minimo_y_cero_${today}.pdf`,
       });
     } else if (tab === 'kardex') {
+      const isKardexCapped = filteredMovements.length > PDF_DETAIL_ROW_LIMIT;
       downloadManagerialReportPdf({
         headerSubtitle,
         title: 'Informe Gerencial · Kárdex Valorizado',
-        subtitle: `Movimientos y valorización de existencias (${periodLabel})`,
+        subtitle: isKardexCapped
+          ? `Mostrando los primeros ${PDF_DETAIL_ROW_LIMIT} de ${filteredMovements.length} movimientos (${periodLabel}). Exporta Excel (.xlsx) para el historial completo.`
+          : `Movimientos y valorización de existencias (${periodLabel})`,
         metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
         kpis: [
           { label: 'Valorización Stock', value: formatPEN(totalInventoryValuation) },
@@ -1515,13 +1583,13 @@ export function ReportsView({
         columns: [
           { header: 'Fecha', width: 30 },
           { header: 'Alm.', width: 16 },
-          { header: 'SKU · Producto', width: 58 },
+          { header: 'SKU · Producto', width: 55 },
           { header: 'Tipo', width: 28 },
-          { header: 'Delta', width: 14, align: 'right' },
-          { header: 'Saldo', width: 14, align: 'right' },
-          { header: 'Valor Mov.', width: 22, align: 'right' },
+          { header: 'Delta', width: 15, align: 'right' },
+          { header: 'Saldo', width: 15, align: 'right' },
+          { header: 'Valor Mov.', width: 23, align: 'right' },
         ],
-        rows: filteredMovements.slice(0, 400).map((m) => [
+        rows: filteredMovements.slice(0, PDF_DETAIL_ROW_LIMIT).map((m) => [
           formatLimaDateTime(m.createdAt),
           m.warehouseCode,
           `${m.productCode} · ${m.productName}`,
@@ -1552,24 +1620,31 @@ export function ReportsView({
               <>
                 <button
                   type="button"
+                  disabled={loadingPeriod}
                   onClick={handleExportActivePdf}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
                 >
                   <FileText className="w-4 h-4 text-rose-700" />
-                  {tab === 'purchases_cash' ? 'Exportar Compras PDF' : 'Exportar PDF'}
+                  {loadingPeriod
+                    ? 'Cargando periodo...'
+                    : tab === 'purchases_cash'
+                      ? 'Exportar Compras PDF'
+                      : 'Exportar PDF'}
                 </button>
                 <button
                   type="button"
-                  disabled={exportingExcel}
+                  disabled={exportingExcel || loadingPeriod}
                   onClick={() => void handleExportActiveExcel()}
                   className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-50 ${accent.primaryBtn}`}
                 >
                   <Download className="w-4 h-4" />
-                  {exportingExcel
-                    ? 'Exportando...'
-                    : tab === 'purchases_cash'
-                      ? 'Exportar Compras (.xlsx)'
-                      : 'Exportar Excel (.xlsx)'}
+                  {loadingPeriod
+                    ? 'Cargando periodo...'
+                    : exportingExcel
+                      ? 'Exportando...'
+                      : tab === 'purchases_cash'
+                        ? 'Exportar Compras (.xlsx)'
+                        : 'Exportar Excel (.xlsx)'}
                 </button>
               </>
             )}
@@ -1623,7 +1698,7 @@ export function ReportsView({
                 Periodo:
               </span>
               {[
-                { id: 'all', label: 'Todo' },
+                { id: 'all', label: 'Todo (Recientes)' },
                 { id: 'today', label: 'Hoy (Día)' },
                 { id: 'week', label: 'Esta semana' },
                 { id: 'month', label: 'Este mes' },
@@ -1646,9 +1721,32 @@ export function ReportsView({
                 );
               })}
             </div>
-            <span className="text-[11px] font-mono text-slate-500">
-              Activo: <strong className="text-slate-800">{periodLabel}</strong>
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              {loadingPeriod && (
+                <span className="inline-flex items-center gap-1.5 text-slate-600">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Consultando histórico completo...
+                </span>
+              )}
+              {!loadingPeriod && hasDateRangeFilter && periodData && (
+                <span className="text-emerald-700">
+                  Histórico cargado: {periodData.sales.length} ventas
+                  {periodData.truncated ? ' (máx. 10,000; divide el rango para más)' : ''}
+                </span>
+              )}
+              {!loadingPeriod && periodError && (
+                <button
+                  type="button"
+                  onClick={() => setReloadPeriodTick((n) => n + 1)}
+                  className="text-amber-700 underline cursor-pointer"
+                >
+                  {periodError} · Reintentar
+                </button>
+              )}
+              <span className="text-slate-500">
+                Activo: <strong className="text-slate-800">{periodLabel}</strong>
+              </span>
+            </div>
           </div>
 
           {/* Barra de filtros globales */}
@@ -2377,7 +2475,7 @@ export function ReportsView({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      disabled={cashierRanking.rows.length === 0 || exportingExcel}
+                      disabled={cashierRanking.rows.length === 0 || exportingExcel || loadingPeriod}
                       onClick={() => void handleExportCashierRankingExcel()}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-45"
                     >
@@ -2386,7 +2484,7 @@ export function ReportsView({
                     </button>
                     <button
                       type="button"
-                      disabled={cashierRanking.rows.length === 0}
+                      disabled={cashierRanking.rows.length === 0 || loadingPeriod}
                       onClick={() => setRankingPdfOpen(true)}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg cursor-pointer disabled:opacity-45 ${accent.primaryBtn}`}
                     >
