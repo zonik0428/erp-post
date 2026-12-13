@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import { formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import type { CashReportFormat, CashSessionReportData } from '../lib/cashSessionReports.ts';
@@ -29,9 +29,35 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
 }) => {
   const { session, branch, company } = report;
   const isTicket = format === 'ticket80' || format === 'ticket58';
+  const is58 = format === 'ticket58';
   const branchLocation = branch
     ? `${branch.name}${branch.address ? ` · ${branch.address}` : ''}`
     : session.branchCode;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const styleId = 'erp-cash-report-print-page-rule';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+
+    if (format === 'ticket58') {
+      styleEl.textContent = '@media print { @page { size: 58mm auto; margin: 1mm; } }';
+    } else if (format === 'ticket80') {
+      styleEl.textContent = '@media print { @page { size: 80mm auto; margin: 1.5mm; } }';
+    } else {
+      styleEl.textContent = '@media print { @page { size: A4 portrait; margin: 10mm; } }';
+    }
+
+    return () => {
+      if (styleEl && styleEl.parentNode) {
+        styleEl.parentNode.removeChild(styleEl);
+      }
+    };
+  }, [format]);
 
   const diffStatusLabel =
     session.status === 'open'
@@ -42,10 +68,15 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
           ? 'Faltante'
           : 'Sobrante';
 
+  const companyDisplayName = company.tradeName || company.businessName;
+  const showLegalSubtitle =
+    Boolean(company.businessName) &&
+    company.businessName.trim().toUpperCase() !== companyDisplayName.trim().toUpperCase();
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
       <div
-        className={`bg-white rounded-xl border border-slate-200 w-full flex flex-col max-h-[92vh] shadow-2xl print:max-h-none print:border-0 print:shadow-none print:rounded-none ${
+        className={`bg-white rounded-xl border border-slate-200 w-full flex flex-col max-h-[92vh] shadow-2xl print:block print:w-full print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none print:overflow-visible ${
           isTicket ? 'max-w-lg' : 'max-w-4xl'
         }`}
       >
@@ -109,24 +140,36 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
           {/* FORMATO TICKET 80MM / 58MM */}
           {isTicket && (
             <div
-              className={`bg-white mx-auto border border-slate-200 shadow-sm p-4 font-mono text-slate-900 space-y-3 print:border-0 print:shadow-none print:p-1 ${
-                format === 'ticket58' ? 'w-[225px] text-[10px]' : 'w-[308px] text-[11px]'
+              className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg shadow-sm font-mono space-y-2.5 print:w-full print:max-w-none print:border-0 print:rounded-none print:shadow-none print:p-0 ${
+                is58
+                  ? 'max-w-[250px] p-2.5 text-[10.5px] leading-snug'
+                  : 'max-w-[330px] p-3.5 text-[11.5px] leading-snug'
               }`}
             >
-              <div className="text-center border-b border-slate-300 pb-2">
-                <p className="font-bold text-sm underline">Reporte Punto de Venta</p>
+              <div className="text-center border-b-2 border-black pb-2 space-y-0.5">
+                <p className="font-bold text-xs uppercase leading-tight text-black">
+                  {companyDisplayName}
+                </p>
+                {showLegalSubtitle && (
+                  <p className="text-[10px] font-semibold uppercase leading-tight text-black">
+                    {company.businessName}
+                  </p>
+                )}
+                <p className="font-bold text-[11px] text-black">RUC: {company.ruc}</p>
+                {company.fiscalAddress && (
+                  <p className="text-[10px] leading-tight text-black">{company.fiscalAddress}</p>
+                )}
+                {company.phone && (
+                  <p className="text-[10px] text-black">Tel: {company.phone}</p>
+                )}
+                <div className="thermal-inverted-band bg-black text-white rounded print:rounded-none py-1 px-2 mt-1.5">
+                  <p className="font-bold text-[11px] uppercase tracking-wide">
+                    Reporte Cierre / Turno POS
+                  </p>
+                </div>
               </div>
 
-              <div className="space-y-0.5 leading-snug">
-                <p>
-                  <span className="font-bold">Empresa:</span> {company.businessName}
-                </p>
-                <p>
-                  <span className="font-bold">Fecha reporte:</span> {report.generatedAtLabel}
-                </p>
-                <p>
-                  <span className="font-bold">RUC:</span> {company.ruc}
-                </p>
+              <div className="space-y-0.5 leading-snug text-black">
                 <p>
                   <span className="font-bold">Establecimiento:</span> {branchLocation}
                 </p>
@@ -137,49 +180,64 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                   <span className="font-bold">Vendedor:</span> {session.openedByName}
                 </p>
                 <p>
-                  <span className="font-bold">Apertura:</span> {formatLimaDateTime(session.openedAt)}
+                  <span className="font-bold">Estado de caja:</span>{' '}
+                  {session.status === 'open' ? 'Aperturada (En curso)' : 'Cerrada'}
                 </p>
                 <p>
-                  <span className="font-bold">Estado de caja:</span>{' '}
-                  {session.status === 'open' ? 'Aperturada' : 'Cerrada'}
+                  <span className="font-bold">Apertura:</span> {formatLimaDateTime(session.openedAt)}
                 </p>
                 <p>
                   <span className="font-bold">Cierre:</span>{' '}
                   {session.status === 'closed' ? formatLimaDateTime(session.closedAt) : 'En curso'}
                 </p>
+                <p>
+                  <span className="font-bold">Emitido:</span> {report.generatedAtLabel}
+                </p>
               </div>
 
-              <div className="border-t border-dashed border-slate-400 pt-2 space-y-0.5">
-                <p className="font-bold underline mb-1">Montos de operación</p>
-                <div className="flex justify-between">
+              <div className="border-t border-dashed border-black pt-2 space-y-0.5 text-black">
+                <p className="font-bold uppercase text-[10.5px] mb-1">Montos de operación</p>
+                <div className="flex justify-between gap-2">
                   <span>Saldo inicial:</span>
-                  <span>{formatPEN(session.openingAmount)}</span>
+                  <span className="tabular-nums font-semibold">{formatPEN(session.openingAmount)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Total ventas:</span>
-                  <span>{formatPEN(session.salesTotal)}</span>
+                <div className="flex justify-between gap-2">
+                  <span>Ventas efectivo:</span>
+                  <span className="tabular-nums">{formatPEN(session.cashSalesTotal)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Ingresos manuales:</span>
-                  <span>{formatPEN(session.cashInTotal)}</span>
+                <div className="flex justify-between gap-2">
+                  <span>Ventas digitales:</span>
+                  <span className="tabular-nums">{formatPEN(session.digitalSalesTotal)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Egresos / Retiros:</span>
-                  <span>{formatPEN(session.cashOutTotal)}</span>
+                <div className="flex justify-between gap-2">
+                  <span>Ventas tarjeta:</span>
+                  <span className="tabular-nums">{formatPEN(session.cardSalesTotal)}</span>
                 </div>
-                <div className="flex justify-between font-bold border-t border-slate-200 pt-1">
+                <div className="flex justify-between gap-2 font-bold">
+                  <span>Total ventas ({report.completedSales.length}):</span>
+                  <span className="tabular-nums">{formatPEN(session.salesTotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Ingresos manuales (+):</span>
+                  <span className="tabular-nums">{formatPEN(session.cashInTotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Egresos / Retiros (-):</span>
+                  <span className="tabular-nums">{formatPEN(session.cashOutTotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2 font-bold border-t border-black pt-1 mt-1 text-xs">
                   <span>Efectivo esperado:</span>
-                  <span>{formatPEN(session.expectedCash)}</span>
+                  <span className="tabular-nums">{formatPEN(session.expectedCash)}</span>
                 </div>
                 {session.status === 'closed' && (
                   <>
-                    <div className="flex justify-between">
+                    <div className="flex justify-between gap-2">
                       <span>Efectivo declarado:</span>
-                      <span>{formatPEN(session.declaredCash)}</span>
+                      <span className="tabular-nums font-semibold">{formatPEN(session.declaredCash)}</span>
                     </div>
-                    <div className="flex justify-between font-bold">
+                    <div className="flex justify-between gap-2 font-bold">
                       <span>Diferencia ({diffStatusLabel}):</span>
-                      <span>
+                      <span className="tabular-nums">
                         {session.differenceAmount > 0
                           ? `+${formatPEN(session.differenceAmount)}`
                           : formatPEN(session.differenceAmount)}
@@ -189,83 +247,104 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                 )}
               </div>
 
-              <div className="border-t border-dashed border-slate-400 pt-2 space-y-0.5">
-                <div className="flex justify-between">
-                  <span>Total efectivo CPE:</span>
-                  <span>{formatPEN(report.cpeCashTotal)}</span>
+              <div className="border-t border-dashed border-black pt-2 space-y-0.5 text-black">
+                <p className="font-bold uppercase text-[10.5px] mb-1">Resumen tributario</p>
+                <div className="flex justify-between gap-2">
+                  <span>CPE Bol./Fact. ({report.cpeCount}):</span>
+                  <span className="tabular-nums">{formatPEN(report.cpeTotal)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Total efectivo NOTA VENTA:</span>
-                  <span>{formatPEN(report.ticketCashTotal)}</span>
+                <div className="flex justify-between gap-2">
+                  <span>Efectivo CPE:</span>
+                  <span className="tabular-nums">{formatPEN(report.cpeCashTotal)}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span>Notas de Crédito ({report.creditNotesCount}):</span>
-                  <span>{formatPEN(report.creditNotesTotal)}</span>
+                <div className="flex justify-between gap-2">
+                  <span>Nota Venta ({report.ticketCount}):</span>
+                  <span className="tabular-nums">{formatPEN(report.ticketTotal)}</span>
                 </div>
-                <div className="flex justify-between">
+                <div className="flex justify-between gap-2">
+                  <span>Efectivo Nota Venta:</span>
+                  <span className="tabular-nums">{formatPEN(report.ticketCashTotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Notas Crédito ({report.creditNotesCount}):</span>
+                  <span className="tabular-nums">{formatPEN(report.creditNotesTotal)}</span>
+                </div>
+                <div className="flex justify-between gap-2">
                   <span>Anuladas ({report.voidedSales.length}):</span>
-                  <span>{formatPEN(report.voidedTotal)}</span>
+                  <span className="tabular-nums">{formatPEN(report.voidedTotal)}</span>
                 </div>
               </div>
 
               {/* Tabla por método de pago */}
-              <table className="w-full border-collapse border border-slate-800 text-[10px]">
-                <thead>
-                  <tr className="bg-sky-700 text-white print:bg-slate-200 print:text-slate-900">
-                    <th className="border border-slate-800 px-1 py-1 text-left">#</th>
-                    <th className="border border-slate-800 px-1.5 py-1 text-left">Descripción</th>
-                    <th className="border border-slate-800 px-1.5 py-1 text-right">Suma</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.paymentRows.map((row, idx) => (
-                    <tr key={row.method}>
-                      <td className="border border-slate-800 px-1 py-0.5 text-center">{idx + 1}</td>
-                      <td className="border border-slate-800 px-1.5 py-0.5">{row.label}</td>
-                      <td className="border border-slate-800 px-1.5 py-0.5 text-right tabular-nums">
-                        {row.amount.toFixed(2)}
+              <div className="space-y-1 pt-1">
+                <p className="font-bold uppercase text-[10.5px] text-black">Desglose por medio de pago</p>
+                <table className="w-full border-collapse border border-black text-[10.5px] text-black">
+                  <thead>
+                    <tr className="thermal-inverted-band bg-black text-white">
+                      <th className="border border-black px-1 py-1 text-left">#</th>
+                      <th className="border border-black px-1.5 py-1 text-left">Descripción</th>
+                      <th className="border border-black px-1.5 py-1 text-right">Suma S/</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.paymentRows.map((row, idx) => (
+                      <tr key={row.method} className="break-inside-avoid">
+                        <td className="border border-black px-1 py-0.5 text-center tabular-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-black px-1.5 py-0.5 font-medium">{row.label}</td>
+                        <td className="border border-black px-1.5 py-0.5 text-right tabular-nums">
+                          {row.amount.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="font-bold break-inside-avoid">
+                      <td colSpan={2} className="border border-black px-1.5 py-1">
+                        TOTAL COBRADO
+                      </td>
+                      <td className="border border-black px-1.5 py-1 text-right tabular-nums">
+                        {session.salesTotal.toFixed(2)}
                       </td>
                     </tr>
-                  ))}
-                  <tr className="font-bold bg-slate-50">
-                    <td colSpan={2} className="border border-slate-800 px-1.5 py-1">
-                      TOTAL COBRADO
-                    </td>
-                    <td className="border border-slate-800 px-1.5 py-1 text-right tabular-nums">
-                      {session.salesTotal.toFixed(2)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+                  </tbody>
+                </table>
+              </div>
 
               {/* Tabla detalle de transacciones */}
-              <div className="space-y-1">
-                <p className="font-bold">Detalle de transacciones ({report.sessionSales.length})</p>
-                <table className="w-full border-collapse border border-slate-800 text-[10px]">
+              <div className="space-y-1 pt-1">
+                <p className="font-bold uppercase text-[10.5px] text-black">
+                  Detalle de transacciones ({report.sessionSales.length})
+                </p>
+                <table className="w-full border-collapse border border-black text-[10px] text-black">
                   <thead>
-                    <tr className="bg-sky-700 text-white print:bg-slate-200 print:text-slate-900">
-                      <th className="border border-slate-800 px-1 py-1">#</th>
-                      <th className="border border-slate-800 px-1 py-1 text-left">Tipo</th>
-                      <th className="border border-slate-800 px-1 py-1 text-left">Documento</th>
-                      <th className="border border-slate-800 px-1 py-1 text-right">Total</th>
+                    <tr className="thermal-inverted-band bg-black text-white">
+                      <th className="border border-black px-1 py-1">#</th>
+                      <th className="border border-black px-1 py-1 text-left">Est.</th>
+                      <th className="border border-black px-1 py-1 text-left">Documento</th>
+                      <th className="border border-black px-1 py-1 text-right">Total S/</th>
                     </tr>
                   </thead>
                   <tbody>
                     {report.sessionSales.map((s, idx) => (
-                      <tr key={s.id} className={s.status === 'voided' ? 'line-through text-slate-400' : ''}>
-                        <td className="border border-slate-800 px-1 py-0.5 text-center">{idx + 1}</td>
-                        <td className="border border-slate-800 px-1 py-0.5">
-                          {s.status === 'voided' ? 'Anul.' : 'Venta'}
+                      <tr
+                        key={s.id}
+                        className={`break-inside-avoid ${s.status === 'voided' ? 'line-through font-normal' : 'font-medium'}`}
+                      >
+                        <td className="border border-black px-1 py-0.5 text-center tabular-nums">
+                          {idx + 1}
                         </td>
-                        <td className="border border-slate-800 px-1 py-0.5">{s.fullNumber}</td>
-                        <td className="border border-slate-800 px-1 py-0.5 text-right tabular-nums">
+                        <td className="border border-black px-1 py-0.5">
+                          {s.status === 'voided' ? 'Anul' : 'Ok'}
+                        </td>
+                        <td className="border border-black px-1 py-0.5 break-all">{s.fullNumber}</td>
+                        <td className="border border-black px-1 py-0.5 text-right tabular-nums">
                           {s.total.toFixed(2)}
                         </td>
                       </tr>
                     ))}
                     {report.sessionSales.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="border border-slate-800 px-2 py-2 text-center text-slate-500">
+                        <td colSpan={4} className="border border-black px-2 py-2 text-center">
                           Sin ventas registradas en este turno.
                         </td>
                       </tr>
@@ -275,24 +354,26 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
               </div>
 
               {report.sessionMovements.length > 0 && (
-                <div className="space-y-1">
-                  <p className="font-bold">Movimientos manuales ({report.sessionMovements.length})</p>
-                  <table className="w-full border-collapse border border-slate-800 text-[10px]">
+                <div className="space-y-1 pt-1">
+                  <p className="font-bold uppercase text-[10.5px] text-black">
+                    Movimientos manuales ({report.sessionMovements.length})
+                  </p>
+                  <table className="w-full border-collapse border border-black text-[10px] text-black">
                     <thead>
-                      <tr className="bg-slate-100">
-                        <th className="border border-slate-800 px-1 py-0.5 text-left">Tipo</th>
-                        <th className="border border-slate-800 px-1 py-0.5 text-left">Motivo</th>
-                        <th className="border border-slate-800 px-1 py-0.5 text-right">Monto</th>
+                      <tr className="thermal-inverted-band bg-black text-white">
+                        <th className="border border-black px-1 py-0.5 text-left">Tipo</th>
+                        <th className="border border-black px-1 py-0.5 text-left">Motivo</th>
+                        <th className="border border-black px-1 py-0.5 text-right">Monto</th>
                       </tr>
                     </thead>
                     <tbody>
                       {report.sessionMovements.map((m) => (
-                        <tr key={m.id}>
-                          <td className="border border-slate-800 px-1 py-0.5">
+                        <tr key={m.id} className="break-inside-avoid">
+                          <td className="border border-black px-1 py-0.5 font-semibold">
                             {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
                           </td>
-                          <td className="border border-slate-800 px-1 py-0.5">{m.reason}</td>
-                          <td className="border border-slate-800 px-1 py-0.5 text-right tabular-nums">
+                          <td className="border border-black px-1 py-0.5">{m.reason}</td>
+                          <td className="border border-black px-1 py-0.5 text-right tabular-nums">
                             {m.amount.toFixed(2)}
                           </td>
                         </tr>
@@ -301,6 +382,11 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                   </table>
                 </div>
               )}
+
+              <div className="border-t border-dashed border-black pt-3 mt-2 text-center text-[10px] text-black space-y-4">
+                <div className="pt-4 border-b border-black w-4/5 mx-auto" />
+                <p className="font-semibold">Firma Cajero: {session.openedByName}</p>
+              </div>
             </div>
           )}
 

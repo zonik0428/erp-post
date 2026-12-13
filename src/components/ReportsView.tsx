@@ -41,6 +41,7 @@ import {
 } from '../services/erpStage4Service.ts';
 import {
   INVENTORY_MOVEMENT_LABELS,
+  MULTI_RUC_BRANCH_PRESETS,
   PAYMENT_METHOD_OPTIONS,
   SUNAT_DOC_STATUS_LABELS,
   resolveBranchFiscalCompany,
@@ -334,7 +335,73 @@ export function ReportsView({
     return `${fromDate || 'Inicio'} al ${toDate || 'Hoy'}`;
   }, [datePreset, fromDate, toDate, specificDate]);
 
-  const branchLabel = branchFilter === 'ALL' ? 'Todas las sedes autorizadas' : branchFilter;
+  const branchMetaByCode = useMemo(() => {
+    const map = new Map<
+      string,
+      { code: string; businessName: string; tradeName: string; ruc: string }
+    >();
+    for (const preset of MULTI_RUC_BRANCH_PRESETS) {
+      map.set(preset.code, {
+        code: preset.code,
+        businessName: preset.businessName,
+        tradeName: preset.tradeName,
+        ruc: preset.ruc,
+      });
+    }
+    for (const b of branches) {
+      const preset = map.get(b.code);
+      const resolved = resolveBranchFiscalCompany(b, {
+        ...companySettings,
+        updatedByUid: profile?.uid || '',
+      });
+      const cleanRuc = (b.ruc || '').replace(/\D/g, '');
+      map.set(b.code, {
+        code: b.code,
+        businessName:
+          (b.businessName || '').trim() ||
+          preset?.businessName ||
+          resolved.businessName,
+        tradeName:
+          (b.tradeName || '').trim() ||
+          preset?.tradeName ||
+          (b.name || '').trim() ||
+          resolved.tradeName,
+        ruc: /^\d{11}$/.test(cleanRuc) ? cleanRuc : preset?.ruc || resolved.ruc,
+      });
+    }
+    return map;
+  }, [branches, companySettings, profile?.uid]);
+
+  const getBranchBusinessLabel = (code?: string | null): string => {
+    const clean = (code || '').trim();
+    if (!clean) return '—';
+    if (clean === 'ALL') return 'Todas las empresas / sedes';
+    if (clean === 'GLOBAL') return 'Catálogo Global';
+    const meta = branchMetaByCode.get(clean);
+    return meta?.businessName || meta?.tradeName || clean;
+  };
+
+  const getBranchWithCode = (code?: string | null): string => {
+    const clean = (code || '').trim();
+    if (!clean) return '—';
+    if (clean === 'ALL') return 'Todas las empresas / sedes';
+    if (clean === 'GLOBAL') return 'Catálogo Global';
+    const meta = branchMetaByCode.get(clean);
+    const label = meta?.businessName || meta?.tradeName;
+    return label ? `${label} (${clean})` : clean;
+  };
+
+  const getBranchRuc = (code?: string | null, fallbackRuc?: string | null): string => {
+    const direct = (fallbackRuc || '').replace(/\D/g, '');
+    if (/^\d{11}$/.test(direct)) return direct;
+    const clean = (code || '').trim();
+    return branchMetaByCode.get(clean)?.ruc || companySettings.ruc;
+  };
+
+  const branchLabel =
+    branchFilter === 'ALL'
+      ? 'Todas las empresas / sedes autorizadas'
+      : getBranchWithCode(branchFilter);
 
   const generatedAtLabel = useMemo(
     () =>
@@ -361,7 +428,7 @@ export function ReportsView({
     return true;
   };
 
-  // 1. VENTAS Y GANANCIA DEL DÍA / PERIODO
+  // 1. VENTAS DEL DÍA / PERIODO (Solo Ventas; las utilidades se revisan en Inversión y Ganancia)
   const completedSalesFiltered = useMemo(() => {
     return activeSales.filter((s) => {
       if (s.status !== 'completed') return false;
@@ -371,68 +438,96 @@ export function ReportsView({
       if (!inDateRange(s.createdAt)) return false;
       if (searchTerm.trim() && tab === 'profit') {
         const q = searchTerm.trim().toLowerCase();
+        const branchName = getBranchBusinessLabel(s.branchCode).toLowerCase();
         return (
           s.fullNumber.toLowerCase().includes(q) ||
           s.customerName.toLowerCase().includes(q) ||
           s.cashierName.toLowerCase().includes(q) ||
-          s.documentType.toLowerCase().includes(q)
+          s.documentType.toLowerCase().includes(q) ||
+          s.branchCode.toLowerCase().includes(q) ||
+          branchName.includes(q)
         );
       }
       return true;
     });
-  }, [activeSales, branchFilter, docTypeFilter, cashierFilter, tab, fromDate, toDate, searchTerm]);
+  }, [activeSales, branchFilter, docTypeFilter, cashierFilter, tab, fromDate, toDate, searchTerm, branchMetaByCode]);
 
-  const profitRows = useMemo(() => {
-    return completedSalesFiltered.map((sale) => {
-      const realCost =
-        Math.round(
-          sale.items.reduce((acc, it) => acc + it.quantity * (it.unitCostSnapshot || 0), 0) * 100
-        ) / 100;
-      const grossProfit = Math.round((sale.total - realCost) * 100) / 100;
-      const marginPct = sale.total > 0 ? Math.round((grossProfit / sale.total) * 1000) / 10 : 0;
-      return { sale, realCost, grossProfit, marginPct };
-    });
-  }, [completedSalesFiltered]);
+  const formatSalePaymentsSummary = (sale: SaleRecord): string => {
+    if (!sale.payments || sale.payments.length === 0) return '—';
+    return sale.payments
+      .map((p) => {
+        const opt = PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method);
+        return `${opt?.label ?? p.method}: S/ ${Number(p.amount || 0).toFixed(2)}`;
+      })
+      .join(' · ');
+  };
 
-  const dailyProfitSummary = useMemo(() => {
+  const dailySalesSummary = useMemo(() => {
     const map = new Map<
       string,
       {
         dateKey: string;
         salesCount: number;
+        fiscalCount: number;
+        ticketCount: number;
         revenue: number;
-        cost: number;
-        profit: number;
-        marginPct: number;
       }
     >();
-    for (const r of profitRows) {
-      const dateKey = toLimaDateKey(r.sale.createdAt) || 'Sin fecha';
+    for (const sale of completedSalesFiltered) {
+      const dateKey = toLimaDateKey(sale.createdAt) || 'Sin fecha';
       const prev = map.get(dateKey) ?? {
         dateKey,
         salesCount: 0,
+        fiscalCount: 0,
+        ticketCount: 0,
         revenue: 0,
-        cost: 0,
-        profit: 0,
-        marginPct: 0,
       };
       prev.salesCount += 1;
-      prev.revenue = Math.round((prev.revenue + r.sale.total) * 100) / 100;
-      prev.cost = Math.round((prev.cost + r.realCost) * 100) / 100;
-      prev.profit = Math.round((prev.revenue - prev.cost) * 100) / 100;
-      prev.marginPct = prev.revenue > 0 ? Math.round((prev.profit / prev.revenue) * 1000) / 10 : 0;
+      if (sale.documentType === 'ticket') {
+        prev.ticketCount += 1;
+      } else {
+        prev.fiscalCount += 1;
+      }
+      prev.revenue = Math.round((prev.revenue + sale.total) * 100) / 100;
       map.set(dateKey, prev);
     }
     return Array.from(map.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-  }, [profitRows]);
+  }, [completedSalesFiltered]);
 
-  const profitTotals = useMemo(() => {
-    const revenue = Math.round(profitRows.reduce((a, r) => a + r.sale.total, 0) * 100) / 100;
-    const cost = Math.round(profitRows.reduce((a, r) => a + r.realCost, 0) * 100) / 100;
-    const profit = Math.round((revenue - cost) * 100) / 100;
-    const margin = revenue > 0 ? Math.round((profit / revenue) * 1000) / 10 : 0;
-    return { revenue, cost, profit, margin };
-  }, [profitRows]);
+  const salesOnlyTotals = useMemo(() => {
+    let revenue = 0;
+    let fiscalRevenue = 0;
+    let ticketRevenue = 0;
+    let facturasCount = 0;
+    let boletasCount = 0;
+    let ticketsCount = 0;
+
+    for (const s of completedSalesFiltered) {
+      revenue += s.total;
+      if (s.documentType === 'factura') {
+        facturasCount += 1;
+        fiscalRevenue += s.total;
+      } else if (s.documentType === 'boleta') {
+        boletasCount += 1;
+        fiscalRevenue += s.total;
+      } else {
+        ticketsCount += 1;
+        ticketRevenue += s.total;
+      }
+    }
+
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const count = completedSalesFiltered.length;
+    return {
+      revenue: r2(revenue),
+      avgTicket: count > 0 ? r2(revenue / count) : 0,
+      fiscalRevenue: r2(fiscalRevenue),
+      ticketRevenue: r2(ticketRevenue),
+      facturasCount,
+      boletasCount,
+      ticketsCount,
+    };
+  }, [completedSalesFiltered]);
 
   // 2. KÁRDEX VALORIZADO
   const filteredBalances = useMemo(() => {
@@ -997,6 +1092,7 @@ export function ReportsView({
       monthKey: string;
       dateTimeLabel: string;
       branchCode: string;
+      emitterBusinessName: string;
       emitterRuc: string;
       sunatTypeCode: string;
       docLabel: string;
@@ -1051,6 +1147,10 @@ export function ReportsView({
         })
         .join(' | ');
 
+      const emitterRuc = getBranchRuc(s.branchCode, s.emitterRuc);
+      const emitterBusinessName =
+        (s.emitterBusinessName || '').trim() || getBranchBusinessLabel(s.branchCode);
+
       salesLedgerAll.push({
         id: `sale_${s.id}`,
         sortMs: s.createdAt?.toMillis?.() ?? 0,
@@ -1058,7 +1158,8 @@ export function ReportsView({
         monthKey: dateKey.slice(0, 7),
         dateTimeLabel: formatLimaDateTime(s.createdAt),
         branchCode: s.branchCode,
-        emitterRuc: s.emitterRuc || companySettings.ruc,
+        emitterBusinessName,
+        emitterRuc,
         sunatTypeCode: toSunatDocCode(s.documentType),
         docLabel:
           s.documentType === 'factura'
@@ -1108,6 +1209,9 @@ export function ReportsView({
       const absIgv = r2(Math.abs(nc.taxTotal || absTotal - absTotal / 1.18));
       const absBase = r2(absTotal - absIgv);
       const dateKey = toLimaDateKey(nc.createdAt) || 'Sin fecha';
+      const emitterRuc = getBranchRuc(nc.branchCode, nc.emitterRuc);
+      const emitterBusinessName =
+        (nc.emitterBusinessName || '').trim() || getBranchBusinessLabel(nc.branchCode);
 
       salesLedgerAll.push({
         id: `nc_${nc.id}`,
@@ -1116,7 +1220,8 @@ export function ReportsView({
         monthKey: dateKey.slice(0, 7),
         dateTimeLabel: formatLimaDateTime(nc.createdAt),
         branchCode: nc.branchCode,
-        emitterRuc: nc.emitterRuc || companySettings.ruc,
+        emitterBusinessName,
+        emitterRuc,
         sunatTypeCode: '07',
         docLabel: 'Nota Crédito',
         series: nc.series,
@@ -1188,6 +1293,8 @@ export function ReportsView({
         dateTimeLabel: formatLimaDateTime(p.createdAt),
         code: p.code,
         branchCode: p.branchCode,
+        buyerBusinessName: getBranchBusinessLabel(p.branchCode),
+        buyerRuc: getBranchRuc(p.branchCode),
         purchaseType: p.purchaseType,
         sunatTypeCode,
         docLabel,
@@ -1421,6 +1528,7 @@ export function ReportsView({
     searchTerm,
     accountingSalesScope,
     companySettings.ruc,
+    branchMetaByCode,
   ]);
 
   // 8. VALIDADOR DE CONSISTENCIA SUNAT Y CORRELATIVOS
@@ -1498,41 +1606,41 @@ export function ReportsView({
             { value: 'Comprobante', fontWeight: 'bold' },
             { value: 'Tipo', fontWeight: 'bold' },
             { value: 'Fecha (Lima)', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'Empresa / Razón Social', fontWeight: 'bold' },
+            { value: 'Sede (Ref.)', fontWeight: 'bold' },
+            { value: 'RUC Emisor', fontWeight: 'bold' },
             { value: 'Cajero', fontWeight: 'bold' },
             { value: 'Cliente', fontWeight: 'bold' },
+            { value: 'Medios de Pago', fontWeight: 'bold' },
             { value: 'Venta Total (S/)', fontWeight: 'bold' },
-            { value: 'Costo Real (S/)', fontWeight: 'bold' },
-            { value: 'Ganancia Bruta (S/)', fontWeight: 'bold' },
-            { value: 'Margen (%)', fontWeight: 'bold' },
           ],
-          ...profitRows.map((r) => [
-            r.sale.fullNumber,
-            r.sale.documentType.toUpperCase(),
-            formatLimaDateTime(r.sale.createdAt),
-            r.sale.branchCode,
-            r.sale.cashierName,
-            r.sale.customerName,
-            r.sale.total,
-            r.realCost,
-            r.grossProfit,
-            r.marginPct,
+          ...completedSalesFiltered.map((sale) => [
+            sale.fullNumber,
+            sale.documentType.toUpperCase(),
+            formatLimaDateTime(sale.createdAt),
+            getBranchBusinessLabel(sale.branchCode),
+            sale.branchCode,
+            getBranchRuc(sale.branchCode, sale.emitterRuc),
+            sale.cashierName,
+            sale.customerName,
+            formatSalePaymentsSummary(sale),
+            sale.total,
           ]),
           [
             { value: 'TOTAL PERIODO', fontWeight: 'bold' },
             '',
             periodLabel,
+            branchLabel,
             branchFilter,
             '',
-            `${profitRows.length} comprobantes`,
-            { value: profitTotals.revenue, fontWeight: 'bold' },
-            { value: profitTotals.cost, fontWeight: 'bold' },
-            { value: profitTotals.profit, fontWeight: 'bold' },
-            { value: profitTotals.margin, fontWeight: 'bold' },
+            '',
+            `${completedSalesFiltered.length} comprobantes`,
+            '',
+            { value: salesOnlyTotals.revenue, fontWeight: 'bold' },
           ],
         ];
-        await writeXlsxFile(rows, { sheet: 'Ventas_y_Ganancia' }).toFile(
-          `ventas_y_ganancia_${today}.xlsx`
+        await writeXlsxFile(rows, { sheet: 'Ventas' }).toFile(
+          `ventas_${today}.xlsx`
         );
       } else if (tab === 'items') {
         if (itemStockView === 'zero_sales') {
@@ -1631,7 +1739,7 @@ export function ReportsView({
           [
             { value: 'Código Compra', fontWeight: 'bold' },
             { value: 'Fecha', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'Empresa / Sede', fontWeight: 'bold' },
             { value: 'Tipo', fontWeight: 'bold' },
             { value: 'Proveedor', fontWeight: 'bold' },
             { value: 'Comprobante', fontWeight: 'bold' },
@@ -1642,7 +1750,7 @@ export function ReportsView({
           ...filteredPurchases.map((p) => [
             p.code,
             formatLimaDateTime(p.createdAt),
-            p.branchCode,
+            getBranchWithCode(p.branchCode),
             p.purchaseType,
             p.supplierName,
             p.documentNumber,
@@ -1658,7 +1766,7 @@ export function ReportsView({
         const rows: SheetData = [
           [
             { value: 'Estado', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'Empresa / Sede', fontWeight: 'bold' },
             { value: 'Almacén', fontWeight: 'bold' },
             { value: 'SKU', fontWeight: 'bold' },
             { value: 'Producto', fontWeight: 'bold' },
@@ -1669,7 +1777,7 @@ export function ReportsView({
           ],
           ...stockAlertsData.rows.map((r) => [
             r.severity === 'zero' ? 'STOCK 0 (AGOTADO)' : 'STOCK MÍNIMO',
-            r.branchCode,
+            getBranchWithCode(r.branchCode),
             r.warehouseLabel,
             r.productCode,
             r.productName,
@@ -1686,7 +1794,7 @@ export function ReportsView({
         const rows: SheetData = [
           [
             { value: 'Fecha', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'Empresa / Sede', fontWeight: 'bold' },
             { value: 'Almacén', fontWeight: 'bold' },
             { value: 'SKU', fontWeight: 'bold' },
             { value: 'Producto', fontWeight: 'bold' },
@@ -1699,7 +1807,7 @@ export function ReportsView({
           ],
           ...filteredMovements.map((m) => [
             formatLimaDateTime(m.createdAt),
-            m.branchCode,
+            getBranchWithCode(m.branchCode),
             m.warehouseCode,
             m.productCode,
             m.productName,
@@ -1718,8 +1826,9 @@ export function ReportsView({
         const ventasSheet: SheetData = [
           [
             { value: 'Fecha Emisión (Lima)', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
             { value: 'RUC Emisor', fontWeight: 'bold' },
+            { value: 'Razón Social Emisor', fontWeight: 'bold' },
+            { value: 'Sede (Ref.)', fontWeight: 'bold' },
             { value: 'Cod. Tabla 10', fontWeight: 'bold' },
             { value: 'Tipo Comprobante', fontWeight: 'bold' },
             { value: 'Serie', fontWeight: 'bold' },
@@ -1739,8 +1848,9 @@ export function ReportsView({
           ],
           ...accountingData.salesLedgerAll.map((r) => [
             r.dateTimeLabel,
-            r.branchCode,
             r.emitterRuc,
+            r.emitterBusinessName,
+            r.branchCode,
             r.sunatTypeCode,
             r.docLabel,
             r.series,
@@ -1760,8 +1870,9 @@ export function ReportsView({
           ]),
           [
             { value: 'TOTALES REG. VENTAS', fontWeight: 'bold' },
-            branchFilter,
             '',
+            branchLabel,
+            branchFilter,
             '',
             `${accountingData.salesSummary.countTotal} doc.`,
             '',
@@ -1785,7 +1896,9 @@ export function ReportsView({
           [
             { value: 'Fecha (Lima)', fontWeight: 'bold' },
             { value: 'Código Interno', fontWeight: 'bold' },
-            { value: 'Sede', fontWeight: 'bold' },
+            { value: 'RUC Adquirente', fontWeight: 'bold' },
+            { value: 'Razón Social Adquirente', fontWeight: 'bold' },
+            { value: 'Sede (Ref.)', fontWeight: 'bold' },
             { value: 'Cod. Tabla 10', fontWeight: 'bold' },
             { value: 'Tipo Comprobante', fontWeight: 'bold' },
             { value: 'N° Comprobante', fontWeight: 'bold' },
@@ -1801,6 +1914,8 @@ export function ReportsView({
           ...accountingData.purchaseLedger.map((r) => [
             r.dateTimeLabel,
             r.code,
+            r.buyerRuc,
+            r.buyerBusinessName,
             r.branchCode,
             r.sunatTypeCode,
             r.docLabel,
@@ -1817,6 +1932,8 @@ export function ReportsView({
           [
             { value: 'TOTALES REG. COMPRAS', fontWeight: 'bold' },
             `${accountingData.purchasesAccountingSummary.count} compras`,
+            '',
+            branchLabel,
             branchFilter,
             '',
             '',
@@ -1971,67 +2088,73 @@ export function ReportsView({
         : distinctCashiers.find((c) => c.uid === cashierFilter)?.name ?? cashierFilter;
 
     if (tab === 'profit') {
-      const pdfRows = profitRows.slice(0, PDF_DETAIL_ROW_LIMIT);
-      const isDetailCapped = profitRows.length > PDF_DETAIL_ROW_LIMIT;
+      const pdfRows = completedSalesFiltered.slice(0, PDF_DETAIL_ROW_LIMIT);
+      const isDetailCapped = completedSalesFiltered.length > PDF_DETAIL_ROW_LIMIT;
+      const topDay =
+        dailySalesSummary.length > 0
+          ? [...dailySalesSummary].sort((a, b) => b.revenue - a.revenue)[0]
+          : null;
       downloadManagerialReportPdf({
         headerSubtitle,
-        title: 'Informe Gerencial · Ventas y Ganancia Real',
+        title: 'Informe Gerencial · Reporte de Ventas',
         subtitle: isDetailCapped
-          ? `Totales al 100% sobre ${profitRows.length} ventas (${periodLabel}). Se listan los primeros ${PDF_DETAIL_ROW_LIMIT} comprobantes; usa Excel (.xlsx) para el detalle completo.`
-          : `Detalle de comprobantes completados y utilidad bruta (${periodLabel})`,
+          ? `Totales al 100% sobre ${completedSalesFiltered.length} ventas (${periodLabel}). Se listan los primeros ${PDF_DETAIL_ROW_LIMIT} comprobantes; usa Excel (.xlsx) para el detalle completo.`
+          : `Detalle de comprobantes completados (${periodLabel})`,
         metaLines: [
-          `Sede: ${branchLabel} · Periodo: ${periodLabel} · Cajero: ${cashierLabel} · Tipo: ${docTypeFilter === 'ALL' ? 'Todos' : docTypeFilter.toUpperCase()}`,
+          `Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel} · Cajero: ${cashierLabel} · Tipo: ${docTypeFilter === 'ALL' ? 'Todos' : docTypeFilter.toUpperCase()}`,
         ],
         kpis: [
-          { label: 'Ventas Netas', value: formatPEN(profitTotals.revenue) },
-          { label: 'Costo Real (Mercadería)', value: formatPEN(profitTotals.cost) },
-          { label: 'Ganancia Bruta Real', value: formatPEN(profitTotals.profit) },
-          { label: 'Margen Bruto', value: `${profitTotals.margin.toFixed(1)}%` },
+          { label: 'Ventas Netas', value: formatPEN(salesOnlyTotals.revenue) },
+          { label: 'Ticket Promedio', value: formatPEN(salesOnlyTotals.avgTicket) },
+          {
+            label: `SUNAT (${salesOnlyTotals.facturasCount}F / ${salesOnlyTotals.boletasCount}B)`,
+            value: formatPEN(salesOnlyTotals.fiscalRevenue),
+          },
+          {
+            label: `Tickets Int. (${salesOnlyTotals.ticketsCount})`,
+            value: formatPEN(salesOnlyTotals.ticketRevenue),
+          },
         ],
-        highlights:
-          dailyProfitSummary.length > 0
-            ? [
-                {
-                  title: 'Día con Mayor Venta / Ganancia',
-                  primary: [...dailyProfitSummary].sort((a, b) => b.revenue - a.revenue)[0].dateKey,
-                  detail: `Ventas: ${formatPEN([...dailyProfitSummary].sort((a, b) => b.revenue - a.revenue)[0].revenue)} · Ganancia: ${formatPEN([...dailyProfitSummary].sort((a, b) => b.revenue - a.revenue)[0].profit)}`,
-                },
-                {
-                  title: 'Comprobantes Válidos',
-                  primary: `${profitRows.length} operaciones`,
-                  detail: `Ticket promedio: ${formatPEN(profitRows.length > 0 ? profitTotals.revenue / profitRows.length : 0)}`,
-                },
-              ]
-            : undefined,
+        highlights: topDay
+          ? [
+              {
+                title: 'Día con Mayor Venta',
+                primary: topDay.dateKey,
+                detail: `Total vendido: ${formatPEN(topDay.revenue)} en ${topDay.salesCount} comprobantes`,
+              },
+              {
+                title: 'Comprobantes Válidos',
+                primary: `${completedSalesFiltered.length} operaciones`,
+                detail: `Ticket promedio: ${formatPEN(salesOnlyTotals.avgTicket)}`,
+              },
+            ]
+          : undefined,
         columns: [
-          { header: 'Comprobante', width: 27 },
-          { header: 'Fecha (Lima)', width: 32 },
-          { header: 'Sede', width: 15 },
-          { header: 'Cliente', width: 39 },
-          { header: 'Venta', width: 23, align: 'right' },
-          { header: 'Costo', width: 23, align: 'right' },
-          { header: 'Ganancia', width: 23, align: 'right' },
+          { header: 'Comprobante', width: 26 },
+          { header: 'Fecha (Lima)', width: 30 },
+          { header: 'Empresa / Sede', width: 42 },
+          { header: 'Cajero', width: 25 },
+          { header: 'Cliente', width: 36 },
+          { header: 'Venta Total', width: 23, align: 'right' },
         ],
-        rows: pdfRows.map((r) => [
-          r.sale.fullNumber,
-          formatLimaDateTime(r.sale.createdAt),
-          r.sale.branchCode,
-          r.sale.customerName,
-          formatPEN(r.sale.total),
-          formatPEN(r.realCost),
-          formatPEN(r.grossProfit),
+        rows: pdfRows.map((sale) => [
+          sale.fullNumber,
+          formatLimaDateTime(sale.createdAt),
+          getBranchWithCode(sale.branchCode),
+          sale.cashierName,
+          sale.customerName,
+          formatPEN(sale.total),
         ]),
         totalsRow: [
           'TOTAL',
-          `${profitRows.length} doc.`,
-          branchFilter,
-          isDetailCapped ? `100% (${profitRows.length} ventas)` : '',
-          formatPEN(profitTotals.revenue),
-          formatPEN(profitTotals.cost),
-          formatPEN(profitTotals.profit),
+          `${completedSalesFiltered.length} doc.`,
+          branchLabel,
+          '',
+          isDetailCapped ? `100% (${completedSalesFiltered.length} ventas)` : '',
+          formatPEN(salesOnlyTotals.revenue),
         ],
         generatedAtLabel,
-        filename: `ventas_y_ganancia_${today}.pdf`,
+        filename: `ventas_${today}.pdf`,
       });
     } else if (tab === 'items') {
       if (itemStockView === 'zero_sales') {
@@ -2131,7 +2254,7 @@ export function ReportsView({
         headerSubtitle,
         title: 'Informe Gerencial · Inversión y Ganancia',
         subtitle: `Capital inmovilizado en stock, compras aterrizadas y rentabilidad en ${periodLabel}`,
-        metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+        metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
         kpis: [
           { label: 'Capital en Stock', value: formatPEN(investmentAnalysis.stockInvestedTotal) },
           { label: 'Compras Periodo', value: formatPEN(investmentAnalysis.purchasesLandedTotal) },
@@ -2173,7 +2296,7 @@ export function ReportsView({
         headerSubtitle,
         title: 'Informe Gerencial · Compras Aterrizadas',
         subtitle: `Ingresos de mercadería y prorrateo de gastos en ${periodLabel}`,
-        metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+        metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
         kpis: [
           { label: 'Total Aterrizado', value: formatPEN(purchasesTotals.total) },
           { label: 'Mercadería Base', value: formatPEN(purchasesTotals.goods) },
@@ -2181,18 +2304,18 @@ export function ReportsView({
           { label: 'Ingresos', value: String(filteredPurchases.length) },
         ],
         columns: [
-          { header: 'Código', width: 24 },
-          { header: 'Fecha', width: 30 },
-          { header: 'Sede', width: 14 },
-          { header: 'Proveedor', width: 46 },
-          { header: 'Mercad.', width: 23, align: 'right' },
-          { header: 'Gastos', width: 22, align: 'right' },
+          { header: 'Código', width: 22 },
+          { header: 'Fecha', width: 28 },
+          { header: 'Empresa / Sede', width: 30 },
+          { header: 'Proveedor', width: 36 },
+          { header: 'Mercad.', width: 22, align: 'right' },
+          { header: 'Gastos', width: 21, align: 'right' },
           { header: 'Total', width: 23, align: 'right' },
         ],
         rows: filteredPurchases.map((p) => [
           p.code,
           formatLimaDateTime(p.createdAt),
-          p.branchCode,
+          getBranchWithCode(p.branchCode),
           p.supplierName,
           formatPEN(p.subtotalGoodsPen),
           formatPEN(p.extraCostsTotalPen),
@@ -2216,7 +2339,7 @@ export function ReportsView({
         title: 'Informe Gerencial · Stock Mínimo y Stock 0',
         subtitle: 'Productos agotados o por debajo del umbral mínimo de reposición',
         metaLines: [
-          `Sede: ${branchLabel} · Filtro: ${
+          `Empresa / Sede: ${branchLabel} · Filtro: ${
             stockAlertMode === 'zero'
               ? 'Solo Stock 0'
               : stockAlertMode === 'low'
@@ -2232,16 +2355,16 @@ export function ReportsView({
         ],
         columns: [
           { header: 'Estado', width: 20 },
-          { header: 'Sede / Alm.', width: 32 },
-          { header: 'SKU', width: 23 },
-          { header: 'Producto', width: 52 },
+          { header: 'Empresa / Alm.', width: 36 },
+          { header: 'SKU', width: 22 },
+          { header: 'Producto', width: 49 },
           { header: 'Actual', width: 16, align: 'right' },
           { header: 'Mín.', width: 16, align: 'right' },
           { header: 'Costo Rep.', width: 23, align: 'right' },
         ],
         rows: stockAlertsData.rows.map((r) => [
           r.severity === 'zero' ? 'STOCK 0' : 'MÍNIMO',
-          `${r.branchCode} · ${r.warehouseLabel}`,
+          `${getBranchBusinessLabel(r.branchCode)} (${r.branchCode}) · ${r.warehouseLabel}`,
           r.productCode,
           r.productName,
           String(r.quantity),
@@ -2268,7 +2391,7 @@ export function ReportsView({
         subtitle: isKardexCapped
           ? `Mostrando los primeros ${PDF_DETAIL_ROW_LIMIT} de ${filteredMovements.length} movimientos (${periodLabel}). Exporta Excel (.xlsx) para el historial completo.`
           : `Movimientos y valorización de existencias (${periodLabel})`,
-        metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+        metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
         kpis: [
           { label: 'Valorización Stock', value: formatPEN(totalInventoryValuation) },
           { label: 'Movimientos Filtrados', value: String(filteredMovements.length) },
@@ -2305,7 +2428,7 @@ export function ReportsView({
           headerSubtitle,
           title: 'Contabilidad · Registro de Compras (Formato 8.1)',
           subtitle: `Compras confirmadas y crédito fiscal IGV (${periodLabel})`,
-          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
           kpis: [
             { label: 'Documentos', value: String(accountingData.purchasesAccountingSummary.count) },
             {
@@ -2322,16 +2445,18 @@ export function ReportsView({
             },
           ],
           columns: [
-            { header: 'Fecha', width: 25 },
-            { header: 'Tipo', width: 16 },
-            { header: 'Comprobante', width: 26 },
-            { header: 'RUC · Proveedor', width: 49 },
-            { header: 'Base S/', width: 22, align: 'right' },
-            { header: 'IGV CF', width: 21, align: 'right' },
+            { header: 'Fecha', width: 21 },
+            { header: 'RUC Adq.', width: 23 },
+            { header: 'Tipo', width: 14 },
+            { header: 'Comprobante', width: 24 },
+            { header: 'RUC · Proveedor', width: 36 },
+            { header: 'Base S/', width: 21, align: 'right' },
+            { header: 'IGV CF', width: 20, align: 'right' },
             { header: 'Total S/', width: 23, align: 'right' },
           ],
           rows: pdfRows.map((r) => [
             r.dateKey,
+            r.buyerRuc,
             `${r.sunatTypeCode} ${r.docLabel.split(' ')[0]}`,
             r.documentNumber,
             `${r.supplierDocNumber} · ${r.supplierName}`,
@@ -2341,6 +2466,7 @@ export function ReportsView({
           ]),
           totalsRow: [
             'TOTAL',
+            '',
             '',
             `${accountingData.purchasesAccountingSummary.count} doc.`,
             '',
@@ -2356,7 +2482,7 @@ export function ReportsView({
           headerSubtitle,
           title: 'Contabilidad · Liquidación Mensual IGV (Débito vs Crédito)',
           subtitle: `Resumen tributario de ventas fiscales (01/03 - NC 07) frente a facturas de compra (${periodLabel})`,
-          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
           kpis: [
             { label: 'IGV Débito (Ventas)', value: formatPEN(accountingData.igvTotals.igvDebito) },
             { label: 'IGV Crédito (Compras)', value: formatPEN(accountingData.igvTotals.igvCredito) },
@@ -2407,7 +2533,7 @@ export function ReportsView({
           headerSubtitle,
           title: 'Contabilidad · Conciliación de Medios de Pago y Bancos',
           subtitle: `Ingresos conciliados por canal de cobro (${periodLabel})`,
-          metaLines: [`Sede: ${branchLabel} · Periodo: ${periodLabel}`],
+          metaLines: [`Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel}`],
           kpis: [
             { label: 'Total Recaudado', value: formatPEN(accountingData.totalCollected) },
             {
@@ -2453,7 +2579,7 @@ export function ReportsView({
             ? `Mostrando ${PDF_DETAIL_ROW_LIMIT} de ${accountingData.salesLedgerAll.length} comprobantes (${periodLabel}). Usa Excel Contable para el 100%.`
             : `Boletas, Facturas y Notas de Crédito emitidas (${periodLabel})`,
           metaLines: [
-            `Sede: ${branchLabel} · Periodo: ${periodLabel} · Alcance: ${
+            `Empresa / Sede: ${branchLabel} · Periodo: ${periodLabel} · Alcance: ${
               accountingSalesScope === 'sunat_only' ? 'Solo Boletas, Facturas y NC SUNAT' : 'Incluye Tickets Internos'
             }`,
           ],
@@ -2467,21 +2593,21 @@ export function ReportsView({
             },
           ],
           columns: [
-            { header: 'Fecha', width: 21 },
-            { header: 'Cod', width: 10 },
-            { header: 'Comprobante', width: 26 },
-            { header: 'Doc. Cliente', width: 22 },
-            { header: 'Cliente', width: 41 },
-            { header: 'Gravado', width: 21, align: 'right' },
-            { header: 'IGV 18%', width: 19, align: 'right' },
-            { header: 'Total S/', width: 22, align: 'right' },
+            { header: 'Fecha', width: 20 },
+            { header: 'RUC Emis.', width: 22 },
+            { header: 'Cod', width: 9 },
+            { header: 'Comprobante', width: 25 },
+            { header: 'Cliente (Doc.)', width: 48 },
+            { header: 'Gravado', width: 20, align: 'right' },
+            { header: 'IGV 18%', width: 18, align: 'right' },
+            { header: 'Total S/', width: 20, align: 'right' },
           ],
           rows: pdfRows.map((r) => [
             r.dateKey,
+            r.emitterRuc,
             r.sunatTypeCode,
             r.fullNumber,
-            r.customerDocNumber,
-            r.isVoided ? `${r.customerName} [ANULADO]` : r.customerName,
+            `${r.isVoided ? `${r.customerName} [ANULADO]` : r.customerName} (${r.customerDocNumber})`,
             formatPEN(r.baseImponible),
             formatPEN(r.igv),
             formatPEN(r.total),
@@ -2489,8 +2615,8 @@ export function ReportsView({
           totalsRow: [
             'TOTAL',
             '',
-            `${accountingData.salesSummary.countTotal} doc.`,
             '',
+            `${accountingData.salesSummary.countTotal} doc.`,
             '',
             formatPEN(accountingData.salesSummary.netBase),
             formatPEN(accountingData.salesSummary.netIgv),
@@ -2511,7 +2637,7 @@ export function ReportsView({
           <div>
             <p className="text-xs font-medium text-slate-500">Reportes Gerenciales y Auditoría Contable</p>
             <h1 className="mt-1 text-2xl font-semibold text-slate-900">
-              Ventas, Ganancia, Inversión, Cajeros y Stock Crítico
+              Ventas, Inversión, Cajeros y Stock Crítico
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -2555,7 +2681,7 @@ export function ReportsView({
         {/* Pestañas de reportes */}
         <div className="flex flex-wrap items-center gap-2">
           {[
-            { id: 'profit', label: 'Ventas y Ganancia', icon: <TrendingUp className="w-3.5 h-3.5" /> },
+            { id: 'profit', label: 'Ventas', icon: <TrendingUp className="w-3.5 h-3.5" /> },
             { id: 'items', label: 'Más y Menos Vendidos', icon: <PackageSearch className="w-3.5 h-3.5" /> },
             { id: 'investment', label: 'Inversión y Ganancia', icon: <PiggyBank className="w-3.5 h-3.5" /> },
             { id: 'purchases_cash', label: 'Cajeros y Compras', icon: <ShoppingBag className="w-3.5 h-3.5" /> },
@@ -2687,7 +2813,7 @@ export function ReportsView({
           {/* Barra de filtros globales */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div>
-              <label className="block font-medium text-slate-600 mb-1">Sede</label>
+              <label className="block font-medium text-slate-600 mb-1">Empresa / Sede</label>
               <select
                 value={branchFilter}
                 onChange={(e) => {
@@ -2696,11 +2822,11 @@ export function ReportsView({
                 }}
                 className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg"
               >
-                <option value="ALL">Todas las sedes autorizadas</option>
+                <option value="ALL">Todas las empresas / sedes autorizadas</option>
                 {authorizedBranches.map((b) => (
                   <option key={b.id} value={b.code}>
-                    {b.code} — {b.name}
-                    {b.ruc ? ` (RUC ${b.ruc})` : ''}
+                    {getBranchBusinessLabel(b.code)} ({b.code})
+                    {b.ruc ? ` · RUC ${b.ruc}` : ''}
                   </option>
                 ))}
               </select>
@@ -2873,51 +2999,55 @@ export function ReportsView({
           </div>
         </div>
 
-        {/* TAB 1: VENTAS Y GANANCIA */}
+        {/* TAB 1: SOLO VENTAS */}
         {tab === 'profit' && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
                 <p className="text-xs text-slate-500">Ventas Netas ({periodLabel})</p>
                 <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
-                  {formatPEN(profitTotals.revenue)}
+                  {formatPEN(salesOnlyTotals.revenue)}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  {profitRows.length} comprobantes válidos
+                  {completedSalesFiltered.length} comprobantes válidos
                 </p>
               </div>
               <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
-                <p className="text-xs text-slate-500">Costo Real de Mercadería</p>
-                <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-700">
-                  {formatPEN(profitTotals.cost)}
-                </p>
-                <p className="text-[11px] text-slate-500 mt-1">Calculado con unitCostSnapshot</p>
-              </div>
-              <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
-                <p className="text-xs text-slate-500">Ganancia del Periodo (Utilidad)</p>
-                <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
-                  {formatPEN(profitTotals.profit)}
-                </p>
-                <p className="text-[11px] text-slate-500 mt-1">Antes de gastos operativos</p>
-              </div>
-              <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
-                <p className="text-xs text-slate-500">Margen Bruto Promedio</p>
+                <p className="text-xs text-slate-500">Ticket Promedio</p>
                 <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900">
-                  {profitTotals.margin.toFixed(1)}%
+                  {formatPEN(salesOnlyTotals.avgTicket)}
                 </p>
-                <p className="text-[11px] text-slate-500 mt-1">Sobre ventas completadas</p>
+                <p className="text-[11px] text-slate-500 mt-1">Promedio por operación completada</p>
+              </div>
+              <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                <p className="text-xs text-slate-500">Facturas y Boletas (SUNAT)</p>
+                <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-700">
+                  {formatPEN(salesOnlyTotals.fiscalRevenue)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {salesOnlyTotals.facturasCount} facturas · {salesOnlyTotals.boletasCount} boletas
+                </p>
+              </div>
+              <div className={`bg-white border border-slate-200 ${radiusClass} p-4`}>
+                <p className="text-xs text-slate-500">Tickets / Notas de Venta</p>
+                <p className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-800">
+                  {formatPEN(salesOnlyTotals.ticketRevenue)}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  {salesOnlyTotals.ticketsCount} comprobantes internos
+                </p>
               </div>
             </div>
 
             {/* Resumen diario */}
-            {dailyProfitSummary.length > 0 && (
+            {dailySalesSummary.length > 0 && (
               <div className={`bg-white border border-slate-200 ${radiusClass} overflow-x-auto`}>
                 <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
                   <h2 className="text-xs font-semibold text-slate-900">
-                    Resumen de Ventas y Ganancia por Día (Lima)
+                    Resumen de Ventas por Día (Lima)
                   </h2>
                   <span className="text-[11px] font-mono text-slate-500">
-                    {dailyProfitSummary.length} {dailyProfitSummary.length === 1 ? 'día' : 'días'}
+                    {dailySalesSummary.length} {dailySalesSummary.length === 1 ? 'día' : 'días'}
                   </span>
                 </div>
                 <table className="w-full text-left text-xs">
@@ -2925,14 +3055,13 @@ export function ReportsView({
                     <tr>
                       <th className="px-4 py-2.5 font-semibold">Fecha (Lima)</th>
                       <th className="px-4 py-2.5 font-semibold text-right">Comprobantes</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Facturas / Boletas</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Tickets Int.</th>
                       <th className="px-4 py-2.5 font-semibold text-right">Total Ventas</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Costo Mercadería</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Ganancia del Día</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Margen</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {dailyProfitSummary.slice(0, 31).map((d) => (
+                    {dailySalesSummary.slice(0, 31).map((d) => (
                       <tr key={d.dateKey} className="hover:bg-slate-50">
                         <td className="px-4 py-2 font-mono font-semibold text-slate-900">
                           {d.dateKey}
@@ -2940,21 +3069,14 @@ export function ReportsView({
                         <td className="px-4 py-2 text-right font-mono text-slate-700">
                           {d.salesCount}
                         </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums font-medium">
+                        <td className="px-4 py-2 text-right font-mono text-slate-600">
+                          {d.fiscalCount}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono text-slate-600">
+                          {d.ticketCount}
+                        </td>
+                        <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-slate-900">
                           {formatPEN(d.revenue)}
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-600">
-                          {formatPEN(d.cost)}
-                        </td>
-                        <td
-                          className={`px-4 py-2 text-right font-mono tabular-nums font-semibold ${
-                            d.profit >= 0 ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {formatPEN(d.profit)}
-                        </td>
-                        <td className="px-4 py-2 text-right font-mono tabular-nums text-slate-700">
-                          {d.marginPct.toFixed(1)}%
                         </td>
                       </tr>
                     ))}
@@ -2969,24 +3091,22 @@ export function ReportsView({
                   <tr>
                     <th className="px-4 py-3 font-semibold">Comprobante</th>
                     <th className="px-4 py-3 font-semibold">Fecha</th>
-                    <th className="px-4 py-3 font-semibold">Sede</th>
+                    <th className="px-4 py-3 font-semibold">Empresa / Sede</th>
                     <th className="px-4 py-3 font-semibold">Cajero</th>
                     <th className="px-4 py-3 font-semibold">Cliente</th>
+                    <th className="px-4 py-3 font-semibold">Medios de Pago</th>
                     <th className="px-4 py-3 font-semibold text-right">Venta Total</th>
-                    <th className="px-4 py-3 font-semibold text-right">Costo Real</th>
-                    <th className="px-4 py-3 font-semibold text-right">Ganancia</th>
-                    <th className="px-4 py-3 font-semibold text-right">Margen</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {profitRows.length === 0 ? (
+                  {completedSalesFiltered.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
                         No hay ventas completadas para los filtros seleccionados.
                       </td>
                     </tr>
                   ) : (
-                    profitRows.slice(0, 150).map(({ sale, realCost, grossProfit, marginPct }) => (
+                    completedSalesFiltered.slice(0, 150).map((sale) => (
                       <tr key={sale.id} className="hover:bg-slate-50">
                         <td className="px-4 py-2.5">
                           <p className="font-mono font-semibold text-slate-900">
@@ -2996,31 +3116,28 @@ export function ReportsView({
                             {sale.documentType}
                           </p>
                         </td>
-                        <td className="px-4 py-2.5 text-slate-500 font-mono">
+                        <td className="px-4 py-2.5 text-slate-500 font-mono whitespace-nowrap">
                           {formatLimaDateTime(sale.createdAt)}
                         </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-700">{sale.branchCode}</td>
+                        <td className="px-4 py-2.5 max-w-[240px]">
+                          <p className="font-medium text-slate-900 truncate">
+                            {getBranchBusinessLabel(sale.branchCode)}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {sale.branchCode} · RUC {getBranchRuc(sale.branchCode, sale.emitterRuc)}
+                          </p>
+                        </td>
                         <td className="px-4 py-2.5 text-slate-700 truncate max-w-[140px]">
                           {sale.cashierName}
                         </td>
                         <td className="px-4 py-2.5 text-slate-800 truncate max-w-[180px]">
                           {sale.customerName}
                         </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                        <td className="px-4 py-2.5 text-[11px] text-slate-600 max-w-[180px] truncate">
+                          {formatSalePaymentsSummary(sale)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
                           {formatPEN(sale.total)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600">
-                          {formatPEN(realCost)}
-                        </td>
-                        <td
-                          className={`px-4 py-2.5 text-right font-mono tabular-nums font-semibold ${
-                            grossProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {formatPEN(grossProfit)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
-                          {marginPct.toFixed(1)}%
                         </td>
                       </tr>
                     ))
@@ -3535,7 +3652,7 @@ export function ReportsView({
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
-                    <th className="px-4 py-2.5 font-semibold">Caja / Sede</th>
+                    <th className="px-4 py-2.5 font-semibold">Caja / Empresa</th>
                     <th className="px-4 py-2.5 font-semibold">Cajero</th>
                     <th className="px-4 py-2.5 font-semibold">Apertura</th>
                     <th className="px-4 py-2.5 font-semibold text-right">Ventas Totales</th>
@@ -3547,8 +3664,13 @@ export function ReportsView({
                 <tbody className="divide-y divide-slate-200">
                   {filteredSessions.slice(0, 80).map((cs) => (
                     <tr key={cs.id} className="hover:bg-slate-50">
-                      <td className="px-4 py-2.5 font-mono font-semibold text-slate-900">
-                        {cs.registerCode} · {cs.branchCode}
+                      <td className="px-4 py-2.5">
+                        <p className="font-mono font-semibold text-slate-900">
+                          {cs.registerCode} · {cs.branchCode}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate max-w-[220px]">
+                          {getBranchBusinessLabel(cs.branchCode)}
+                        </p>
                       </td>
                       <td className="px-4 py-2.5 text-slate-700">{cs.openedByName}</td>
                       <td className="px-4 py-2.5 font-mono text-slate-500">
@@ -3642,7 +3764,7 @@ export function ReportsView({
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
                     <th className="px-4 py-3 font-semibold">Estado</th>
-                    <th className="px-4 py-3 font-semibold">Sede / Almacén</th>
+                    <th className="px-4 py-3 font-semibold">Empresa / Almacén</th>
                     <th className="px-4 py-3 font-semibold">SKU</th>
                     <th className="px-4 py-3 font-semibold">Producto</th>
                     <th className="px-4 py-3 font-semibold text-right">Stock Actual</th>
@@ -3672,8 +3794,13 @@ export function ReportsView({
                             {r.severity === 'zero' ? 'STOCK 0' : 'MÍNIMO'}
                           </span>
                         </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-600">
-                          {r.branchCode} · {r.warehouseLabel}
+                        <td className="px-4 py-2.5">
+                          <p className="font-medium text-slate-800 truncate max-w-[220px]">
+                            {getBranchBusinessLabel(r.branchCode)}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500">
+                            {r.branchCode} · {r.warehouseLabel}
+                          </p>
                         </td>
                         <td className="px-4 py-2.5 font-mono font-semibold text-slate-800">
                           {r.productCode}
@@ -3933,6 +4060,7 @@ export function ReportsView({
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="px-3 py-2.5 font-semibold">Fecha</th>
+                        <th className="px-3 py-2.5 font-semibold">Empresa Emisora / RUC</th>
                         <th className="px-3 py-2.5 font-semibold">Tabla 10</th>
                         <th className="px-3 py-2.5 font-semibold">Comprobante</th>
                         <th className="px-3 py-2.5 font-semibold">RUC / DNI Cliente</th>
@@ -3946,7 +4074,7 @@ export function ReportsView({
                     <tbody className="divide-y divide-slate-200">
                       {accountingData.salesLedgerAll.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
                             No hay comprobantes fiscales en el periodo y filtros seleccionados.
                           </td>
                         </tr>
@@ -3963,6 +4091,14 @@ export function ReportsView({
                             }
                           >
                             <td className="px-3 py-2 font-mono whitespace-nowrap">{r.dateTimeLabel}</td>
+                            <td className="px-3 py-2 max-w-[210px]">
+                              <p className="font-medium text-slate-800 truncate">
+                                {r.emitterBusinessName}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                RUC {r.emitterRuc} · {r.branchCode}
+                              </p>
+                            </td>
                             <td className="px-3 py-2 font-mono font-semibold">
                               {r.sunatTypeCode} · {r.docLabel}
                             </td>
@@ -4053,6 +4189,7 @@ export function ReportsView({
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="px-3 py-2.5 font-semibold">Fecha</th>
+                        <th className="px-3 py-2.5 font-semibold">Empresa Adquirente</th>
                         <th className="px-3 py-2.5 font-semibold">Tipo (T10)</th>
                         <th className="px-3 py-2.5 font-semibold">N° Comprobante</th>
                         <th className="px-3 py-2.5 font-semibold">RUC / Doc. Proveedor</th>
@@ -4066,7 +4203,7 @@ export function ReportsView({
                     <tbody className="divide-y divide-slate-200">
                       {accountingData.purchaseLedger.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                          <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
                             Sin compras registradas para los filtros seleccionados.
                           </td>
                         </tr>
@@ -4074,6 +4211,14 @@ export function ReportsView({
                         accountingData.purchaseLedger.slice(0, 120).map((r) => (
                           <tr key={r.id} className="hover:bg-slate-50">
                             <td className="px-3 py-2 font-mono">{r.dateKey}</td>
+                            <td className="px-3 py-2 max-w-[200px]">
+                              <p className="font-medium text-slate-800 truncate">
+                                {r.buyerBusinessName}
+                              </p>
+                              <p className="font-mono text-[11px] text-slate-500">
+                                RUC {r.buyerRuc} · {r.branchCode}
+                              </p>
+                            </td>
                             <td className="px-3 py-2 font-mono">
                               {r.sunatTypeCode} · {r.docLabel}
                             </td>
@@ -4391,7 +4536,7 @@ export function ReportsView({
                         <span>
                           {g.series}-{String(g.missingCorrelative).padStart(8, '0')}
                         </span>
-                        <span className="text-slate-500">{g.branchCode}</span>
+                        <span className="text-slate-500">{getBranchWithCode(g.branchCode)}</span>
                       </li>
                     ))}
                   </ul>
@@ -4417,7 +4562,7 @@ export function ReportsView({
                   onClick={() => {
                     downloadRankingReportPdf({
                       headerSubtitle,
-                      branchLabel: branchFilter === 'ALL' ? 'Todas las sedes' : branchFilter,
+                      branchLabel,
                       periodLabel,
                       cashierLabel:
                         cashierFilter === 'ALL'
@@ -4468,7 +4613,7 @@ export function ReportsView({
                   </p>
                 </div>
                 <div className="text-left sm:text-right text-xs font-mono text-slate-600 space-y-0.5">
-                  <p>Sede: {branchFilter === 'ALL' ? 'Todas las sedes' : branchFilter}</p>
+                  <p>Empresa / Sede: {branchLabel}</p>
                   <p>Periodo: {periodLabel}</p>
                   <p>
                     Cajero:{' '}

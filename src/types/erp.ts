@@ -994,7 +994,14 @@ export interface CompanySettings {
   updatedAt?: Timestamp | null;
 }
 
-export type UiAccentColor = 'slate' | 'emerald' | 'blue' | 'indigo' | 'rose' | 'amber';
+export type UiAccentColor =
+  | 'slate'
+  | 'emerald'
+  | 'blue'
+  | 'indigo'
+  | 'rose'
+  | 'amber'
+  | 'custom';
 export type UiSidebarTheme = 'white' | 'soft_gray' | 'dark_slate';
 export type UiThemeMode = 'light' | 'dark' | 'auto';
 export type UiCardStyle = 'pure_white' | 'soft_gray' | 'high_contrast' | 'accent_tint';
@@ -1006,6 +1013,8 @@ export type UiPosCardSize = 'compact' | 'standard' | 'large';
 
 export interface UiPreferences {
   accentColor: UiAccentColor;
+  customAccentHex?: string;
+  darkSidebarHoverHex?: string;
   sidebarTheme: UiSidebarTheme;
   themeMode?: UiThemeMode;
   cardStyle?: UiCardStyle;
@@ -1023,6 +1032,8 @@ export interface UiPreferences {
 
 export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'> = {
   accentColor: 'slate',
+  customAccentHex: '#2563eb',
+  darkSidebarHoverHex: '#1e293b',
   sidebarTheme: 'white',
   themeMode: 'light',
   cardStyle: 'pure_white',

@@ -586,7 +586,10 @@ service cloud.firestore {
           (
             docId == 'ui_preferences' &&
             request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['accentColor', 'sidebarTheme', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
+            (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+            (!('darkSidebarHoverHex' in request.resource.data) || (request.resource.data.darkSidebarHoverHex is string && request.resource.data.darkSidebarHoverHex.matches('^#[0-9a-fA-F]{6}$'))) &&
             (!('themeMode' in request.resource.data) || request.resource.data.themeMode in ['light', 'dark', 'auto']) &&
             (!('cardStyle' in request.resource.data) || request.resource.data.cardStyle in ['pure_white', 'soft_gray', 'high_contrast', 'accent_tint']) &&
             (!('interactiveHoverEffects' in request.resource.data) || request.resource.data.interactiveHoverEffects is bool) &&

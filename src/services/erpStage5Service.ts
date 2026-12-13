@@ -2487,6 +2487,12 @@ export async function saveBranchCompanyAndTicket(params: {
   }
 }
 
+function normalizeHexColor(value: string | undefined, fallback: string): string {
+  const clean = (value || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(clean)) return clean;
+  return fallback;
+}
+
 export async function saveUiPreferences(params: {
   actorUid: string;
   actorName: string;
@@ -2495,10 +2501,20 @@ export async function saveUiPreferences(params: {
   const themeMode = params.prefs.themeMode || DEFAULT_UI_PREFERENCES.themeMode || 'light';
   const cardStyle = params.prefs.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
   const interactiveHoverEffects = params.prefs.interactiveHoverEffects !== false;
+  const customAccentHex = normalizeHexColor(
+    params.prefs.customAccentHex,
+    DEFAULT_UI_PREFERENCES.customAccentHex || '#2563eb'
+  );
+  const darkSidebarHoverHex = normalizeHexColor(
+    params.prefs.darkSidebarHoverHex,
+    DEFAULT_UI_PREFERENCES.darkSidebarHoverHex || '#1e293b'
+  );
 
   try {
     await setDoc(doc(db, 'company_settings', 'ui_preferences'), {
       accentColor: params.prefs.accentColor,
+      customAccentHex,
+      darkSidebarHoverHex,
       sidebarTheme: params.prefs.sidebarTheme,
       themeMode,
       cardStyle,
@@ -2525,6 +2541,8 @@ export async function saveUiPreferences(params: {
       previousValues: {},
       newValues: {
         accentColor: params.prefs.accentColor,
+        customAccentHex,
+        darkSidebarHoverHex,
         sidebarTheme: params.prefs.sidebarTheme,
         themeMode,
         cardStyle,
@@ -2534,7 +2552,7 @@ export async function saveUiPreferences(params: {
         posCardSize: params.prefs.posCardSize,
       },
       result: 'success',
-      summary: `Apariencia actualizada (tema ${themeMode}, cards ${cardStyle}, hover ${interactiveHoverEffects ? 'activo' : 'desactivado'}).`,
+      summary: `Apariencia actualizada (tema ${themeMode}, acento ${params.prefs.accentColor === 'custom' ? customAccentHex : params.prefs.accentColor}, hover oscuro ${darkSidebarHoverHex}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');

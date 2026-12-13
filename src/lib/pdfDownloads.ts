@@ -331,28 +331,34 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
 
   if (isTicket) {
     const widthMm = format === 'ticket58' ? 58 : 80;
-    const margin = 4;
+    const is58 = format === 'ticket58';
+    const margin = is58 ? 2.5 : 3.5;
     const contentWidth = widthMm - margin * 2;
     const measureDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, 260] });
 
     const renderTicket = (doc: jsPDF, draw: boolean): number => {
       let y = 6;
-      const lineGap = format === 'ticket58' ? 3.2 : 3.6;
-      const baseSize = format === 'ticket58' ? 7 : 7.8;
+      const lineGap = is58 ? 3.2 : 3.6;
+      const baseSize = is58 ? 7.2 : 8.0;
+      const rightColW = is58 ? 16 : 22;
+
+      if (draw) doc.setTextColor(0, 0, 0);
 
       const center = (text: string, size: number, bold = false) => {
+        if (!text.trim()) return;
         doc.setFont('helvetica', bold ? 'bold' : 'normal');
         doc.setFontSize(size);
-        const lines = doc.splitTextToSize(text, contentWidth) as string[];
+        const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
         for (const l of lines) {
           if (draw) doc.text(l, widthMm / 2, y, { align: 'center' });
-          y += lineGap + 0.4;
+          y += lineGap + 0.3;
         }
       };
       const left = (text: string, size = baseSize, bold = false) => {
+        if (!text.trim()) return;
         doc.setFont('helvetica', bold ? 'bold' : 'normal');
         doc.setFontSize(size);
-        const lines = doc.splitTextToSize(text, contentWidth) as string[];
+        const lines = doc.splitTextToSize(text.trim(), contentWidth) as string[];
         for (const l of lines) {
           if (draw) doc.text(l, margin, y);
           y += lineGap;
@@ -361,7 +367,7 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
       const row = (lText: string, rText: string, size = baseSize, bold = false) => {
         doc.setFont('helvetica', bold ? 'bold' : 'normal');
         doc.setFontSize(size);
-        const lines = doc.splitTextToSize(lText, contentWidth - 18) as string[];
+        const lines = doc.splitTextToSize(lText, contentWidth - rightColW) as string[];
         if (draw) {
           doc.text(lines[0] || '', margin, y);
           doc.text(rText, widthMm - margin, y, { align: 'right' });
@@ -372,53 +378,106 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
           y += lineGap - 0.3;
         }
       };
-      const div = () => {
+      const div = (solid = false) => {
         y += 0.8;
         if (draw) {
-          doc.setDrawColor(148, 163, 184);
+          doc.setDrawColor(0, 0, 0);
+          if (!solid) doc.setLineDashPattern([1, 1], 0);
           doc.line(margin, y, widthMm - margin, y);
+          doc.setLineDashPattern([], 0);
         }
         y += 2.8;
       };
 
-      center('Reporte Punto de Venta', baseSize + 1.5, true);
-      left(`Empresa: ${company.businessName}`, baseSize, true);
-      left(`RUC: ${company.ruc}`);
+      const companyDisplay = company.tradeName || company.businessName;
+      center(companyDisplay.toUpperCase(), baseSize + 1.2, true);
+      if (
+        company.businessName &&
+        company.businessName.trim().toUpperCase() !== companyDisplay.trim().toUpperCase()
+      ) {
+        center(company.businessName.toUpperCase(), baseSize - 0.6, true);
+      }
+      center(`RUC: ${company.ruc}`, baseSize + 0.4, true);
+      if (company.fiscalAddress) center(company.fiscalAddress, baseSize - 0.8, false);
+      if (company.phone) center(`Tel: ${company.phone}`, baseSize - 0.8, false);
+
+      y += 0.8;
+      if (draw) {
+        doc.setFillColor(0, 0, 0);
+        doc.rect(margin, y - 3.2, contentWidth, 5.2, 'F');
+        doc.setTextColor(255, 255, 255);
+      }
+      center('REPORTE CIERRE / TURNO POS', baseSize + 0.3, true);
+      if (draw) doc.setTextColor(0, 0, 0);
+      y += 1.2;
+
       left(`Sede: ${branch ? branch.name : session.branchCode}`);
       left(`Caja: ${session.registerCode} (${session.registerName})`);
-      left(`Vendedor: ${session.openedByName}`);
+      left(`Cajero: ${session.openedByName}`);
+      left(`Estado: ${session.status === 'open' ? 'Aperturada (En curso)' : 'Cerrada'}`);
       left(`Apertura: ${formatLimaDateTime(session.openedAt)}`);
-      left(`Estado: ${session.status === 'open' ? 'Aperturada' : 'Cerrada'}`);
-      if (session.status === 'closed') {
-        left(`Cierre: ${formatLimaDateTime(session.closedAt)}`);
-      }
+      left(`Cierre: ${session.status === 'closed' ? formatLimaDateTime(session.closedAt) : 'En curso'}`);
+      left(`Emitido: ${report.generatedAtLabel}`);
+
       div();
-      left('Montos de operación', baseSize, true);
+      left('MONTOS DE OPERACIÓN', baseSize, true);
       row('Saldo inicial:', formatPEN(session.openingAmount));
-      row('Total ventas:', formatPEN(session.salesTotal));
-      row('Ingresos manuales:', formatPEN(session.cashInTotal));
-      row('Egresos / Retiros:', formatPEN(session.cashOutTotal));
-      row('Efectivo esperado:', formatPEN(session.expectedCash), baseSize, true);
+      row('Ventas efectivo:', formatPEN(session.cashSalesTotal));
+      row('Ventas digitales:', formatPEN(session.digitalSalesTotal));
+      row('Ventas tarjeta:', formatPEN(session.cardSalesTotal));
+      row(`Total ventas (${report.completedSales.length}):`, formatPEN(session.salesTotal), baseSize, true);
+      row('Ingresos manuales (+):', formatPEN(session.cashInTotal));
+      row('Egresos / Retiros (-):', formatPEN(session.cashOutTotal));
+      div(true);
+      row('EFECTIVO ESPERADO:', formatPEN(session.expectedCash), baseSize + 0.4, true);
       if (session.status === 'closed') {
         row('Efectivo declarado:', formatPEN(session.declaredCash));
-        row('Diferencia:', formatPEN(session.differenceAmount), baseSize, true);
+        const diffTag =
+          Math.abs(session.differenceAmount) < 0.01
+            ? 'Cuadrado'
+            : session.differenceAmount < 0
+              ? 'Faltante'
+              : 'Sobrante';
+        row(`Diferencia (${diffTag}):`, formatPEN(session.differenceAmount), baseSize, true);
       }
+
+      div();
+      left('RESUMEN TRIBUTARIO', baseSize, true);
+      row(`CPE Bol./Fact. (${report.cpeCount}):`, formatPEN(report.cpeTotal));
+      row('Efectivo CPE:', formatPEN(report.cpeCashTotal));
+      row(`Nota Venta (${report.ticketCount}):`, formatPEN(report.ticketTotal));
+      row('Efectivo Nota Venta:', formatPEN(report.ticketCashTotal));
       row(`Notas Crédito (${report.creditNotesCount}):`, formatPEN(report.creditNotesTotal));
       row(`Anuladas (${report.voidedSales.length}):`, formatPEN(report.voidedTotal));
+
       div();
-      left('Medios de pago', baseSize, true);
+      left('MEDIOS DE PAGO', baseSize, true);
       for (const pr of report.paymentRows) {
         row(pr.label, formatPEN(pr.amount));
       }
+      row('TOTAL COBRADO:', formatPEN(session.salesTotal), baseSize, true);
+
       div();
-      left(`Transacciones (${report.sessionSales.length})`, baseSize, true);
+      left(`TRANSACCIONES (${report.sessionSales.length})`, baseSize, true);
       for (const s of report.sessionSales) {
         row(`${s.status === 'voided' ? '[ANUL] ' : ''}${s.fullNumber}`, formatPEN(s.total));
       }
-      return y + 5;
+
+      if (report.sessionMovements.length > 0) {
+        div();
+        left(`MOVIMIENTOS MANUALES (${report.sessionMovements.length})`, baseSize, true);
+        for (const m of report.sessionMovements) {
+          row(`${m.type === 'income' ? 'Ing(+)' : 'Ret(-)'} ${m.reason}`, formatPEN(m.amount));
+        }
+      }
+
+      y += 6;
+      div(true);
+      center(`Firma Cajero: ${session.openedByName}`, baseSize - 0.5, true);
+      return y + 4;
     };
 
-    const h = Math.max(90, Math.ceil(renderTicket(measureDoc, false)));
+    const h = Math.max(95, Math.ceil(renderTicket(measureDoc, false)));
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, h] });
     renderTicket(pdf, true);
     pdf.save(safePdfFilename(`caja-${session.registerCode}-${format}.pdf`));

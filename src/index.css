@@ -33,6 +33,13 @@
 
 html {
   --erp-accent-hex: #0f172a;
+  --erp-accent-fg: #ffffff;
+  --erp-dark-sidebar-hover-hex: #1e293b;
+  --erp-dark-sidebar-hover-fg: #ffffff;
+  --erp-preview-accent-hex: #2563eb;
+  --erp-preview-accent-fg: #ffffff;
+  --erp-preview-sidebar-hover-hex: #1e293b;
+  --erp-preview-sidebar-hover-fg: #ffffff;
 }
 
 html[data-erp-accent="slate"] {
@@ -52,6 +59,75 @@ html[data-erp-accent="rose"] {
 }
 html[data-erp-accent="amber"] {
   --erp-accent-hex: #d97706;
+}
+
+/* Clases de acento personalizado (color picker dinámico) */
+.erp-custom-btn {
+  background-color: var(--erp-accent-hex) !important;
+  color: var(--erp-accent-fg) !important;
+}
+.erp-custom-btn:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--erp-accent-hex) 88%, #000000 12%) !important;
+}
+
+.erp-custom-nav {
+  background-color: var(--erp-accent-hex) !important;
+  color: var(--erp-accent-fg) !important;
+}
+
+.erp-custom-text {
+  color: var(--erp-accent-hex) !important;
+}
+
+.erp-custom-badge {
+  background-color: color-mix(in srgb, var(--erp-accent-hex) 12%, #ffffff) !important;
+  color: color-mix(in srgb, var(--erp-accent-hex) 85%, #000000) !important;
+  border-color: color-mix(in srgb, var(--erp-accent-hex) 32%, transparent) !important;
+}
+html.dark .erp-custom-badge {
+  background-color: color-mix(in srgb, var(--erp-accent-hex) 22%, #0f172a) !important;
+  color: color-mix(in srgb, var(--erp-accent-hex) 45%, #ffffff) !important;
+  border-color: color-mix(in srgb, var(--erp-accent-hex) 45%, transparent) !important;
+}
+
+.erp-custom-ring:focus {
+  border-color: var(--erp-accent-hex) !important;
+}
+
+/* Hover personalizado en barra lateral cuando está en modo oscuro */
+.erp-nav-item-dark:hover {
+  background-color: var(--erp-dark-sidebar-hover-hex) !important;
+  border-color: color-mix(in srgb, var(--erp-dark-sidebar-hover-hex) 72%, #ffffff 28%) !important;
+  color: var(--erp-dark-sidebar-hover-fg) !important;
+}
+.erp-nav-item-dark:hover .erp-nav-icon-dark {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: var(--erp-dark-sidebar-hover-fg) !important;
+}
+.erp-nav-item-dark:hover .erp-nav-sub-dark {
+  color: var(--erp-dark-sidebar-hover-fg) !important;
+  opacity: 0.85;
+}
+
+/* Muestras de vista previa en vivo dentro de Configuración */
+.erp-preview-accent-swatch {
+  background-color: var(--erp-preview-accent-hex) !important;
+  color: var(--erp-preview-accent-fg) !important;
+}
+.erp-preview-dark-hover-card {
+  background-color: #1e293b !important;
+  color: #e2e8f0 !important;
+  border-color: #334155 !important;
+}
+.erp-preview-dark-hover-card:hover,
+.erp-preview-dark-hover-card.erp-preview-active {
+  background-color: var(--erp-preview-sidebar-hover-hex) !important;
+  color: var(--erp-preview-sidebar-hover-fg) !important;
+  border-color: color-mix(in srgb, var(--erp-preview-sidebar-hover-hex) 70%, #ffffff 30%) !important;
+}
+.erp-preview-dark-hover-swatch {
+  background-color: var(--erp-preview-sidebar-hover-hex) !important;
+  color: var(--erp-preview-sidebar-hover-fg) !important;
 }
 
 /* Modo Oscuro Total en toda la aplicación (fondos, tarjetas, tablas, inputs y modales) */
@@ -128,7 +204,7 @@ html.dark .divide-slate-100 > :not(:last-child) {
   border-color: #1e293b !important;
 }
 
-html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+html.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
 html.dark select,
 html.dark textarea {
   background-color: #0b1220 !important;
@@ -382,6 +458,7 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
     border-color: #000000 !important;
     text-shadow: none !important;
     box-shadow: none !important;
+    -webkit-font-smoothing: none !important;
   }
 
   .thermal-receipt-sheet .thermal-inverted-band {

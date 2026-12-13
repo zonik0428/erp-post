@@ -744,7 +744,9 @@
       "description": "Preferencias visuales de tema, color de acento, estilo de tarjetas, efectos y tipografía del ERP.",
       "type": "object",
       "properties": {
-        "accentColor": { "type": "string", "enum": ["slate", "emerald", "blue", "indigo", "rose", "amber"] },
+        "accentColor": { "type": "string", "enum": ["slate", "emerald", "blue", "indigo", "rose", "amber", "custom"] },
+        "customAccentHex": { "type": "string", "maxLength": 7 },
+        "darkSidebarHoverHex": { "type": "string", "maxLength": 7 },
         "sidebarTheme": { "type": "string", "enum": ["white", "soft_gray", "dark_slate"] },
         "themeMode": { "type": "string", "enum": ["light", "dark", "auto"] },
         "cardStyle": { "type": "string", "enum": ["pure_white", "soft_gray", "high_contrast", "accent_tint"] },

@@ -25,7 +25,11 @@ import {
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { useUiSettings } from '../context/UiSettingsContext.tsx';
+import {
+  getContrastTextHex,
+  normalizeHexColor,
+  useUiSettings,
+} from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
 import {
   fetchSunatServerStatus,
@@ -80,6 +84,29 @@ const ACCENT_OPTIONS: { id: UiAccentColor; label: string; swatch: string }[] = [
   { id: 'indigo', label: 'Índigo Moderno', swatch: 'bg-indigo-700' },
   { id: 'rose', label: 'Rubí Retail', swatch: 'bg-rose-700' },
   { id: 'amber', label: 'Ámbar Cálido', swatch: 'bg-amber-600' },
+  { id: 'custom', label: 'Color Personalizado', swatch: 'erp-preview-accent-swatch' },
+];
+
+const CUSTOM_ACCENT_SWATCHES: { hex: string; label: string; bgClass: string }[] = [
+  { hex: '#2563eb', label: 'Azul Real', bgClass: 'bg-blue-600' },
+  { hex: '#0891b2', label: 'Cian Eléctrico', bgClass: 'bg-cyan-600' },
+  { hex: '#0d9488', label: 'Teal Moderno', bgClass: 'bg-teal-600' },
+  { hex: '#7c3aed', label: 'Violeta', bgClass: 'bg-violet-600' },
+  { hex: '#c026d3', label: 'Fucsia', bgClass: 'bg-fuchsia-600' },
+  { hex: '#ea580c', label: 'Terracota', bgClass: 'bg-orange-600' },
+  { hex: '#15803d', label: 'Bosque', bgClass: 'bg-green-700' },
+  { hex: '#dc2626', label: 'Carmesí', bgClass: 'bg-red-600' },
+];
+
+const DARK_SIDEBAR_HOVER_SWATCHES: { hex: string; label: string; bgClass: string }[] = [
+  { hex: '#1e293b', label: 'Pizarra (Base)', bgClass: 'bg-slate-800' },
+  { hex: '#1d4ed8', label: 'Azul Intenso', bgClass: 'bg-blue-700' },
+  { hex: '#4338ca', label: 'Índigo', bgClass: 'bg-indigo-700' },
+  { hex: '#047857', label: 'Esmeralda', bgClass: 'bg-emerald-700' },
+  { hex: '#0e7490', label: 'Cian Oscuro', bgClass: 'bg-cyan-700' },
+  { hex: '#6d28d9', label: 'Violeta', bgClass: 'bg-violet-700' },
+  { hex: '#be123c', label: 'Rubí', bgClass: 'bg-rose-700' },
+  { hex: '#b45309', label: 'Ámbar Oscuro', bgClass: 'bg-amber-700' },
 ];
 
 const THEME_MODE_OPTIONS: { id: UiThemeMode; label: string; description: string; icon: React.ReactNode }[] = [
@@ -212,6 +239,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
   const [uiForm, setUiForm] = useState<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>({
     accentColor: uiPreferences.accentColor,
+    customAccentHex: normalizeHexColor(uiPreferences.customAccentHex, '#2563eb'),
+    darkSidebarHoverHex: normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b'),
     sidebarTheme: uiPreferences.sidebarTheme,
     themeMode: uiPreferences.themeMode || 'light',
     cardStyle: uiPreferences.cardStyle || 'pure_white',
@@ -224,6 +253,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     posGridColumns: uiPreferences.posGridColumns || 'auto',
     posCardSize: uiPreferences.posCardSize || 'large',
   });
+  const [customHexDraft, setCustomHexDraft] = useState<string>(
+    normalizeHexColor(uiPreferences.customAccentHex, '#2563eb')
+  );
+  const [darkHoverHexDraft, setDarkHoverHexDraft] = useState<string>(
+    normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b')
+  );
 
   useEffect(() => {
     setCompanyForm({
@@ -279,8 +314,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   }, [selectedBranch, companySettings]);
 
   useEffect(() => {
+    const nextAccentHex = normalizeHexColor(uiPreferences.customAccentHex, '#2563eb');
+    const nextHoverHex = normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b');
     setUiForm({
       accentColor: uiPreferences.accentColor,
+      customAccentHex: nextAccentHex,
+      darkSidebarHoverHex: nextHoverHex,
       sidebarTheme: uiPreferences.sidebarTheme,
       themeMode: uiPreferences.themeMode || 'light',
       cardStyle: uiPreferences.cardStyle || 'pure_white',
@@ -293,7 +332,20 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       posGridColumns: uiPreferences.posGridColumns || 'auto',
       posCardSize: uiPreferences.posCardSize || 'large',
     });
+    setCustomHexDraft(nextAccentHex);
+    setDarkHoverHexDraft(nextHoverHex);
   }, [uiPreferences]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const accentHex = normalizeHexColor(uiForm.customAccentHex, '#2563eb');
+    const hoverHex = normalizeHexColor(uiForm.darkSidebarHoverHex, '#1e293b');
+    root.style.setProperty('--erp-preview-accent-hex', accentHex);
+    root.style.setProperty('--erp-preview-accent-fg', getContrastTextHex(accentHex));
+    root.style.setProperty('--erp-preview-sidebar-hover-hex', hoverHex);
+    root.style.setProperty('--erp-preview-sidebar-hover-fg', getContrastTextHex(hoverHex));
+  }, [uiForm.customAccentHex, uiForm.darkSidebarHoverHex]);
 
   const refreshServerStatus = async () => {
     setLoadingStatus(true);
@@ -431,10 +483,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     }
   };
 
+  const normalizedCustomAccentHex = normalizeHexColor(uiForm.customAccentHex, '#2563eb');
+  const normalizedDarkHoverHex = normalizeHexColor(uiForm.darkSidebarHoverHex, '#1e293b');
   const activeAccentLabel =
-    ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.label || 'Grafito';
+    uiForm.accentColor === 'custom'
+      ? `Personalizado (${normalizedCustomAccentHex.toUpperCase()})`
+      : ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.label || 'Grafito';
   const activeAccentSwatch =
-    ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.swatch || 'bg-slate-900';
+    uiForm.accentColor === 'custom'
+      ? 'erp-preview-accent-swatch erp-swatch'
+      : ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.swatch || 'bg-slate-900';
 
   const settingsCards: Array<{
     id: Exclude<SettingsSection, 'hub'>;
@@ -840,12 +898,15 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </label>
           </div>
 
-          <div className="pt-5 border-t border-slate-200">
-            <h2 className="text-sm font-semibold text-slate-900">Color de acento principal</h2>
-            <p className="text-slate-500 mt-0.5">
-              Define el color de botones principales, enlaces activos e indicadores del ERP.
-            </p>
-            <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div className="pt-5 border-t border-slate-200 space-y-4">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Color de acento principal</h2>
+              <p className="text-slate-500 mt-0.5">
+                Define el color de botones principales, enlaces activos e indicadores del ERP, o
+                elige cualquier tono con el selector personalizado.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
               {ACCENT_OPTIONS.map((opt) => {
                 const selected = uiForm.accentColor === opt.id;
                 return (
@@ -860,47 +921,258 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                         : 'border-slate-200 bg-white hover:border-slate-300 hover:-translate-y-0.5'
                     }`}
                   >
-                    <span className={`block w-7 h-7 rounded-lg ${opt.swatch} mb-2`} />
+                    <span className={`block w-7 h-7 rounded-lg erp-swatch ${opt.swatch} mb-2`} />
                     <span className="font-medium text-slate-900 block truncate">{opt.label}</span>
                   </button>
                 );
               })}
             </div>
+
+            {/* Selector de color personalizado para acento principal */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Selector de Color Personalizado (Acento Principal)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Elige cualquier color exacto o código hexadecimal; al aplicarlo se actualizarán
+                    botones, tarjetas activas y resaltes del ERP.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="px-3 py-1.5 rounded-lg text-[11px] font-semibold erp-preview-accent-swatch shadow-sm">
+                    Botón Vista Previa
+                  </span>
+                  {uiForm.accentColor !== 'custom' && (
+                    <button
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() => setUiForm((p) => ({ ...p, accentColor: 'custom' }))}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-[11px] font-medium hover:bg-slate-100 cursor-pointer"
+                    >
+                      Usar este color
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-xl bg-white border border-slate-300 cursor-pointer">
+                  <input
+                    type="color"
+                    disabled={!canEdit}
+                    aria-label="Seleccionar color de acento personalizado"
+                    value={normalizedCustomAccentHex}
+                    onChange={(e) => {
+                      const hex = e.target.value.toLowerCase();
+                      setCustomHexDraft(hex);
+                      setUiForm((p) => ({
+                        ...p,
+                        accentColor: 'custom',
+                        customAccentHex: hex,
+                      }));
+                    }}
+                    className="w-8 h-8 rounded-lg border-0 bg-transparent p-0 cursor-pointer"
+                  />
+                  <span className="text-[11px] font-medium text-slate-700">Paleta libre</span>
+                </label>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 font-medium">HEX:</span>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    maxLength={7}
+                    value={customHexDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setCustomHexDraft(raw);
+                      if (/^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+                        setUiForm((p) => ({
+                          ...p,
+                          accentColor: 'custom',
+                          customAccentHex: raw.trim().toLowerCase(),
+                        }));
+                      }
+                    }}
+                    onBlur={() => setCustomHexDraft(normalizedCustomAccentHex)}
+                    placeholder="#2563eb"
+                    className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs uppercase"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CUSTOM_ACCENT_SWATCHES.map((sw) => {
+                    const isMatch =
+                      uiForm.accentColor === 'custom' && normalizedCustomAccentHex === sw.hex;
+                    return (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        disabled={!canEdit}
+                        title={`${sw.label} (${sw.hex})`}
+                        onClick={() => {
+                          setCustomHexDraft(sw.hex);
+                          setUiForm((p) => ({
+                            ...p,
+                            accentColor: 'custom',
+                            customAccentHex: sw.hex,
+                          }));
+                        }}
+                        className={`w-7 h-7 rounded-lg erp-swatch ${sw.bgClass} transition-transform hover:scale-110 cursor-pointer flex items-center justify-center ${
+                          isMatch ? 'ring-2 ring-slate-900 ring-offset-2' : ''
+                        }`}
+                      >
+                        {isMatch && <Check className="w-3.5 h-3.5 text-white" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-slate-200">
-            <div>
-              <label className="block font-semibold text-slate-800 mb-1.5">
-                Tema de la barra lateral
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: 'white', label: 'Blanco limpio' },
-                  { id: 'soft_gray', label: 'Gris suave' },
-                  { id: 'dark_slate', label: 'Pizarra oscuro' },
-                ].map((opt) => (
+          {/* TEMA DE BARRA LATERAL + COLOR HOVER MODO OSCURO */}
+          <div className="pt-5 border-t border-slate-200 space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div>
+                <label className="block font-semibold text-slate-800 mb-1.5">
+                  Tema de la barra lateral (Modo Claro)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'white', label: 'Blanco limpio' },
+                    { id: 'soft_gray', label: 'Gris suave' },
+                    { id: 'dark_slate', label: 'Pizarra oscuro' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))
+                      }
+                      className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
+                        uiForm.sidebarTheme === opt.id
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  En Modo Oscuro Total la barra lateral cambia automáticamente a oscuro. El Punto
+                  de Venta se mantiene siempre en modo claro de alto contraste.
+                </p>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Color al pasar el cursor en barra lateral (Modo Oscuro)
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Personaliza el color de acento cuando pasas el cursor sobre las opciones del
+                      menú izquierdo en modo oscuro.
+                    </p>
+                  </div>
                   <button
-                    key={opt.id}
                     type="button"
                     disabled={!canEdit}
-                    onClick={() =>
-                      setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))
-                    }
-                    className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
-                      uiForm.sidebarTheme === opt.id
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                    }`}
+                    onClick={() => {
+                      setDarkHoverHexDraft('#1e293b');
+                      setUiForm((p) => ({ ...p, darkSidebarHoverHex: '#1e293b' }));
+                    }}
+                    className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
                   >
-                    {opt.label}
+                    Restaurar
                   </button>
-                ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white border border-slate-300 cursor-pointer">
+                    <input
+                      type="color"
+                      disabled={!canEdit}
+                      aria-label="Color hover barra lateral modo oscuro"
+                      value={normalizedDarkHoverHex}
+                      onChange={(e) => {
+                        const hex = e.target.value.toLowerCase();
+                        setDarkHoverHexDraft(hex);
+                        setUiForm((p) => ({ ...p, darkSidebarHoverHex: hex }));
+                      }}
+                      className="w-7 h-7 rounded-lg border-0 bg-transparent p-0 cursor-pointer"
+                    />
+                    <span className="text-[11px] font-medium text-slate-700">Elegir color</span>
+                  </label>
+
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    maxLength={7}
+                    value={darkHoverHexDraft}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setDarkHoverHexDraft(raw);
+                      if (/^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+                        setUiForm((p) => ({
+                          ...p,
+                          darkSidebarHoverHex: raw.trim().toLowerCase(),
+                        }));
+                      }
+                    }}
+                    onBlur={() => setDarkHoverHexDraft(normalizedDarkHoverHex)}
+                    placeholder="#1e293b"
+                    className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-xs uppercase"
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {DARK_SIDEBAR_HOVER_SWATCHES.map((sw) => {
+                      const isMatch = normalizedDarkHoverHex === sw.hex;
+                      return (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          disabled={!canEdit}
+                          title={`${sw.label} (${sw.hex})`}
+                          onClick={() => {
+                            setDarkHoverHexDraft(sw.hex);
+                            setUiForm((p) => ({ ...p, darkSidebarHoverHex: sw.hex }));
+                          }}
+                          className={`w-6 h-6 rounded-md erp-swatch ${sw.bgClass} transition-transform hover:scale-110 cursor-pointer flex items-center justify-center ${
+                            isMatch ? 'ring-2 ring-slate-900 ring-offset-1' : ''
+                          }`}
+                        >
+                          {isMatch && <Check className="w-3 h-3 text-white" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Vista previa interactiva */}
+                <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
+                  <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                    Vista previa barra oscura (pasa el cursor o observa el acento):
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="erp-preview-dark-hover-card px-3 py-2 rounded-lg border text-xs font-medium transition-colors cursor-default">
+                      Pasa el cursor aquí
+                    </div>
+                    <div className="erp-preview-dark-hover-swatch px-3 py-2 rounded-lg text-xs font-semibold text-center">
+                      Color aplicado ({normalizedDarkHoverHex.toUpperCase()})
+                    </div>
+                  </div>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-500 mt-1.5">
-                El Punto de Venta se mantiene siempre en modo claro de alto contraste para lectura
-                rápida en caja.
-              </p>
             </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-4 border-t border-slate-200">
 
             <div>
               <label className="block font-semibold text-slate-800 mb-1.5">

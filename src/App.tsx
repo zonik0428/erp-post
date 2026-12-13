@@ -492,7 +492,7 @@ function ErpWorkspaceShell({
                   active
                     ? `${accent.navActive} border-transparent shadow-sm`
                     : isDarkSidebar
-                      ? 'bg-slate-800/75 border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                      ? 'erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-300'
                       : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
@@ -510,16 +510,16 @@ function ErpWorkspaceShell({
                 active
                   ? `${accent.navActive} border-transparent shadow-sm`
                   : isDarkSidebar
-                    ? 'bg-slate-800/75 border-slate-700/80 text-slate-200 hover:bg-slate-800 hover:border-slate-600'
+                    ? 'erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-200'
                     : 'bg-white border-slate-200/90 text-slate-800 hover:border-slate-300 hover:bg-slate-50'
               }`}
             >
               <span
                 className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                   active
-                    ? 'bg-white/15 text-white'
+                    ? 'border border-current/25 bg-current/10 text-current'
                     : isDarkSidebar
-                      ? 'bg-slate-900/70 text-slate-300 group-hover:text-white'
+                      ? 'erp-nav-icon-dark bg-slate-900/70 text-slate-300'
                       : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200/70 group-hover:text-slate-900'
                 }`}
               >
@@ -532,9 +532,9 @@ function ErpWorkspaceShell({
                 <span
                   className={`block text-[11px] leading-tight mt-0.5 truncate ${
                     active
-                      ? 'text-white/80'
+                      ? 'text-current opacity-80'
                       : isDarkSidebar
-                        ? 'text-slate-400'
+                        ? 'erp-nav-sub-dark text-slate-400'
                         : 'text-slate-500'
                   }`}
                 >

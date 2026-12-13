@@ -18,6 +18,31 @@ interface AccentThemeTokens {
   ringFocus: string;
 }
 
+const PRESET_ACCENT_HEX: Record<Exclude<UiAccentColor, 'custom'>, string> = {
+  slate: '#334155',
+  emerald: '#047857',
+  blue: '#1d4ed8',
+  indigo: '#4338ca',
+  rose: '#be123c',
+  amber: '#d97706',
+};
+
+export function normalizeHexColor(value: string | undefined, fallback: string): string {
+  const clean = (value || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{6}$/.test(clean)) return clean;
+  return fallback;
+}
+
+export function getContrastTextHex(hex: string): '#0f172a' | '#ffffff' {
+  const clean = normalizeHexColor(hex, '#1e293b').slice(1);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const luminance = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return luminance > 0.42 ? '#0f172a' : '#ffffff';
+}
+
 const ACCENT_TOKENS: Record<UiAccentColor, AccentThemeTokens> = {
   slate: {
     primaryBtn: 'bg-slate-900 text-white hover:bg-slate-800',
@@ -60,6 +85,13 @@ const ACCENT_TOKENS: Record<UiAccentColor, AccentThemeTokens> = {
     navActive: 'bg-amber-600 text-white',
     badgeSoft: 'bg-amber-50 text-amber-800 border-amber-200',
     ringFocus: 'focus:border-amber-600',
+  },
+  custom: {
+    primaryBtn: 'erp-custom-btn',
+    primaryText: 'erp-custom-text',
+    navActive: 'erp-custom-nav',
+    badgeSoft: 'erp-custom-badge',
+    ringFocus: 'erp-custom-ring',
   },
 };
 
@@ -151,22 +183,50 @@ export const UiSettingsProvider: React.FC<{
   const cardStyle = uiPreferences.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
   const interactiveHoverEffects = uiPreferences.interactiveHoverEffects !== false;
   const accentKey = uiPreferences.accentColor || DEFAULT_UI_PREFERENCES.accentColor;
+  const customAccentHex = normalizeHexColor(
+    uiPreferences.customAccentHex,
+    DEFAULT_UI_PREFERENCES.customAccentHex || '#2563eb'
+  );
+  const darkSidebarHoverHex = normalizeHexColor(
+    uiPreferences.darkSidebarHoverHex,
+    DEFAULT_UI_PREFERENCES.darkSidebarHoverHex || '#1e293b'
+  );
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
+    const resolvedAccentHex =
+      accentKey === 'custom'
+        ? customAccentHex
+        : PRESET_ACCENT_HEX[accentKey as Exclude<UiAccentColor, 'custom'>] || '#334155';
+    const resolvedAccentFg = getContrastTextHex(resolvedAccentHex);
+    const resolvedDarkHoverFg = getContrastTextHex(darkSidebarHoverHex);
+
     root.classList.toggle('dark', isDarkTheme);
     root.dataset.erpTheme = isDarkTheme ? 'dark' : 'light';
     root.dataset.erpCardStyle = cardStyle;
     root.dataset.erpAccent = accentKey;
     root.dataset.erpHover = interactiveHoverEffects ? 'on' : 'off';
     root.style.colorScheme = isDarkTheme ? 'dark' : 'light';
-  }, [isDarkTheme, cardStyle, accentKey, interactiveHoverEffects]);
+    root.style.setProperty('--erp-accent-hex', resolvedAccentHex);
+    root.style.setProperty('--erp-accent-fg', resolvedAccentFg);
+    root.style.setProperty('--erp-dark-sidebar-hover-hex', darkSidebarHoverHex);
+    root.style.setProperty('--erp-dark-sidebar-hover-fg', resolvedDarkHoverFg);
+  }, [
+    isDarkTheme,
+    cardStyle,
+    accentKey,
+    interactiveHoverEffects,
+    customAccentHex,
+    darkSidebarHoverHex,
+  ]);
 
   const value = useMemo<UiSettingsContextValue>(() => {
     const mergedPrefs: UiPreferences = {
       ...DEFAULT_UI_PREFERENCES,
       ...uiPreferences,
+      customAccentHex,
+      darkSidebarHoverHex,
       themeMode,
       cardStyle,
       interactiveHoverEffects,
@@ -194,7 +254,16 @@ export const UiSettingsProvider: React.FC<{
       fontScaleClass,
       isDarkTheme,
     };
-  }, [companySettings, uiPreferences, themeMode, cardStyle, interactiveHoverEffects, isDarkTheme]);
+  }, [
+    companySettings,
+    uiPreferences,
+    customAccentHex,
+    darkSidebarHoverHex,
+    themeMode,
+    cardStyle,
+    interactiveHoverEffects,
+    isDarkTheme,
+  ]);
 
   return <UiSettingsContext.Provider value={value}>{children}</UiSettingsContext.Provider>;
 };
