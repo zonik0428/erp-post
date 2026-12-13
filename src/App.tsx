@@ -260,87 +260,8 @@ function ErpWorkspaceShell({
   const [pinMsg, setPinMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [savingOwnPin, setSavingOwnPin] = useState(false);
 
-  if (!profile) return null;
-
-  const isAdmin = Boolean(profile.isSuperAdmin);
+  const isAdmin = Boolean(profile?.isSuperAdmin);
   const canManageOwnPin = isAdmin || can('pos_ventas', 'autorizar');
-
-  const handleNavigate = (tab: WorkspaceTab, preferredAdminSubTab?: AdminHubSubTab) => {
-    setAdminSubTab(preferredAdminSubTab);
-    setActiveTab(tab);
-    setMobileMenuOpen(false);
-    if (!sidebarPinned) setSidebarHovered(false);
-  };
-
-  const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPassMsg(null);
-    if (newPass.length < 6) {
-      setPassMsg({ type: 'error', text: 'La nueva contraseña debe tener al menos 6 caracteres.' });
-      return;
-    }
-    if (newPass !== confirmNewPass) {
-      setPassMsg({ type: 'error', text: 'Las nuevas contraseñas no coinciden.' });
-      return;
-    }
-    setSavingPass(true);
-    try {
-      await changeOwnPassword(curPass, newPass);
-      setPassMsg({ type: 'success', text: 'Contraseña actualizada correctamente.' });
-      setCurPass('');
-      setNewPass('');
-      setConfirmNewPass('');
-    } catch (err) {
-      setPassMsg({ type: 'error', text: extractReadableError(err) });
-    } finally {
-      setSavingPass(false);
-    }
-  };
-
-  const handleOwnPinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPinMsg(null);
-    setSavingOwnPin(true);
-    try {
-      await saveSupervisorPin({
-        actorUid: profile.uid,
-        actorName: profile.fullName,
-        targetUid: profile.uid,
-        targetUsername: profile.username,
-        targetFullName: profile.fullName,
-        pin: ownPinValue,
-        isActive: true,
-      });
-      setPinMsg({ type: 'success', text: 'Tu PIN de supervisor quedó configurado con hash SHA-256.' });
-      setOwnPinValue('');
-    } catch (err) {
-      setPinMsg({ type: 'error', text: extractReadableError(err) });
-    } finally {
-      setSavingOwnPin(false);
-    }
-  };
-
-  if (activeTab === 'pos' && (isAdmin || can('pos_ventas', 'crear'))) {
-    return (
-      <PosTerminalView
-        branches={data.branches}
-        warehouses={data.warehouses}
-        registers={data.registers}
-        seriesList={data.seriesList}
-        categories={data.categories}
-        products={data.products}
-        productPacks={data.productPacks}
-        branchConfigs={data.branchConfigs}
-        balances={data.balances}
-        customers={data.customers}
-        cashSessions={data.cashSessions}
-        heldOrders={data.heldOrders}
-        supervisorPins={data.supervisorPins}
-        onExitPos={() => setActiveTab('overview')}
-        onGoToCashHistory={() => setActiveTab('sales_cash')}
-      />
-    );
-  }
 
   // Arquitectura limpia de 9 módulos bien organizados con tarjetas
   const navItems: {
@@ -419,11 +340,90 @@ function ErpWorkspaceShell({
   const visibleTabSet = new Set(visibleNav.map((item) => item.id));
 
   useEffect(() => {
-    if (!role && !isAdmin) return;
+    if (!profile || (!role && !isAdmin)) return;
     if (!visibleTabSet.has(activeTab)) {
       setActiveTab('overview');
     }
-  }, [activeTab, role, isAdmin, visibleNav.length]);
+  }, [profile, activeTab, role, isAdmin, visibleNav.length]);
+
+  if (!profile) return null;
+
+  const handleNavigate = (tab: WorkspaceTab, preferredAdminSubTab?: AdminHubSubTab) => {
+    setAdminSubTab(preferredAdminSubTab);
+    setActiveTab(tab);
+    setMobileMenuOpen(false);
+    if (!sidebarPinned) setSidebarHovered(false);
+  };
+
+  const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMsg(null);
+    if (newPass.length < 6) {
+      setPassMsg({ type: 'error', text: 'La nueva contraseña debe tener al menos 6 caracteres.' });
+      return;
+    }
+    if (newPass !== confirmNewPass) {
+      setPassMsg({ type: 'error', text: 'Las nuevas contraseñas no coinciden.' });
+      return;
+    }
+    setSavingPass(true);
+    try {
+      await changeOwnPassword(curPass, newPass);
+      setPassMsg({ type: 'success', text: 'Contraseña actualizada correctamente.' });
+      setCurPass('');
+      setNewPass('');
+      setConfirmNewPass('');
+    } catch (err) {
+      setPassMsg({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSavingPass(false);
+    }
+  };
+
+  const handleOwnPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinMsg(null);
+    setSavingOwnPin(true);
+    try {
+      await saveSupervisorPin({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        targetUid: profile.uid,
+        targetUsername: profile.username,
+        targetFullName: profile.fullName,
+        pin: ownPinValue,
+        isActive: true,
+      });
+      setPinMsg({ type: 'success', text: 'Tu PIN de supervisor quedó configurado con hash SHA-256.' });
+      setOwnPinValue('');
+    } catch (err) {
+      setPinMsg({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setSavingOwnPin(false);
+    }
+  };
+
+  if (activeTab === 'pos' && (isAdmin || can('pos_ventas', 'crear'))) {
+    return (
+      <PosTerminalView
+        branches={data.branches}
+        warehouses={data.warehouses}
+        registers={data.registers}
+        seriesList={data.seriesList}
+        categories={data.categories}
+        products={data.products}
+        productPacks={data.productPacks}
+        branchConfigs={data.branchConfigs}
+        balances={data.balances}
+        customers={data.customers}
+        cashSessions={data.cashSessions}
+        heldOrders={data.heldOrders}
+        supervisorPins={data.supervisorPins}
+        onExitPos={() => setActiveTab('overview')}
+        onGoToCashHistory={() => setActiveTab('sales_cash')}
+      />
+    );
+  }
   const isDarkSidebar = uiPreferences.sidebarTheme === 'dark_slate' || isDarkTheme;
   const isDesktopExpanded = sidebarPinned || sidebarHovered;
 
@@ -1147,14 +1147,18 @@ function ErpWorkspace() {
 
   // 6. PINes de supervisor (POS y Centro Admin)
   useEffect(() => {
-    if (!workspaceReady || !(visitedTabs.pos || visitedTabs.admin_hub)) {
+    if (
+      !workspaceReady ||
+      !(visitedTabs.pos || visitedTabs.admin_hub) ||
+      !(profileIsSuperAdmin || canViewPosCreate)
+    ) {
       setSupervisorPins([]);
       return;
     }
     return subscribeSupervisorPins(setSupervisorPins, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.pos, visitedTabs.admin_hub]);
+  }, [workspaceReady, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
 
   // 7. Movimientos de caja (Ventas y Caja)
   useEffect(() => {
