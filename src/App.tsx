@@ -424,7 +424,8 @@ function ErpWorkspaceShell({
       />
     );
   }
-  const isDarkSidebar = uiPreferences.sidebarTheme === 'dark_slate' || isDarkTheme;
+  const isGlassSidebar = uiPreferences.sidebarTheme === 'glass_blur';
+  const isDarkSidebar = !isGlassSidebar && (uiPreferences.sidebarTheme === 'dark_slate' || isDarkTheme);
   const isDesktopExpanded = sidebarPinned || sidebarHovered;
 
   const renderSidebarInner = (expanded: boolean, showPinToggle: boolean) => (
@@ -447,9 +448,11 @@ function ErpWorkspaceShell({
         ) : (
           <div
             className={`w-10 h-10 rounded-xl border flex items-center justify-center font-mono text-xs font-bold ${
-              isDarkSidebar
-                ? 'bg-slate-800 border-slate-700 text-white'
-                : 'bg-white border-slate-200 text-slate-900'
+              isGlassSidebar
+                ? 'erp-sidebar-glass-card text-slate-900 dark:text-white'
+                : isDarkSidebar
+                  ? 'bg-slate-800 border-slate-700 text-white'
+                  : 'bg-white border-slate-200 text-slate-900'
             }`}
             title={companySettings.tradeName}
           >
@@ -463,9 +466,11 @@ function ErpWorkspaceShell({
             onClick={toggleSidebarPinned}
             title={sidebarPinned ? 'Activar auto-ocultar (modo compacto)' : 'Fijar barra lateral'}
             className={`p-1.5 rounded-lg border transition-colors cursor-pointer shrink-0 ${
-              isDarkSidebar
-                ? 'border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
-                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900'
+              isGlassSidebar
+                ? 'erp-sidebar-glass-card text-slate-700 dark:text-slate-200 hover:bg-white/60 dark:hover:bg-slate-800/70'
+                : isDarkSidebar
+                  ? 'border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
             {sidebarPinned ? (
@@ -491,9 +496,11 @@ function ErpWorkspaceShell({
                 className={`erp-nav-item w-12 h-12 mx-auto rounded-xl border flex items-center justify-center cursor-pointer ${
                   active
                     ? `${accent.navActive} border-transparent shadow-sm`
-                    : isDarkSidebar
-                      ? 'erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-300'
-                      : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+                    : isGlassSidebar
+                      ? 'erp-nav-item-hover erp-sidebar-glass-card text-slate-700 dark:text-slate-200'
+                      : isDarkSidebar
+                        ? 'erp-nav-item-hover erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-300'
+                        : 'erp-nav-item-hover bg-white border-slate-200 text-slate-600'
                 }`}
               >
                 {item.icon}
@@ -509,18 +516,22 @@ function ErpWorkspaceShell({
               className={`erp-nav-item group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left cursor-pointer ${
                 active
                   ? `${accent.navActive} border-transparent shadow-sm`
-                  : isDarkSidebar
-                    ? 'erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-200'
-                    : 'bg-white border-slate-200/90 text-slate-800 hover:border-slate-300 hover:bg-slate-50'
+                  : isGlassSidebar
+                    ? 'erp-nav-item-hover erp-sidebar-glass-card text-slate-800 dark:text-slate-100'
+                    : isDarkSidebar
+                      ? 'erp-nav-item-hover erp-nav-item-dark bg-slate-800/75 border-slate-700/80 text-slate-200'
+                      : 'erp-nav-item-hover bg-white border-slate-200/90 text-slate-800'
               }`}
             >
               <span
                 className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                   active
                     ? 'border border-current/25 bg-current/10 text-current'
-                    : isDarkSidebar
-                      ? 'erp-nav-icon-dark bg-slate-900/70 text-slate-300'
-                      : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200/70 group-hover:text-slate-900'
+                    : isGlassSidebar
+                      ? 'erp-nav-icon-hover bg-white/60 dark:bg-slate-800/65 text-slate-700 dark:text-slate-200'
+                      : isDarkSidebar
+                        ? 'erp-nav-icon-hover erp-nav-icon-dark bg-slate-900/70 text-slate-300'
+                        : 'erp-nav-icon-hover bg-slate-100 text-slate-600'
                 }`}
               >
                 {item.icon}
@@ -533,9 +544,11 @@ function ErpWorkspaceShell({
                   className={`block text-[11px] leading-tight mt-0.5 truncate ${
                     active
                       ? 'text-current opacity-80'
-                      : isDarkSidebar
-                        ? 'erp-nav-sub-dark text-slate-400'
-                        : 'text-slate-500'
+                      : isGlassSidebar
+                        ? 'erp-nav-sub-hover text-slate-600 dark:text-slate-400'
+                        : isDarkSidebar
+                          ? 'erp-nav-sub-hover erp-nav-sub-dark text-slate-400'
+                          : 'erp-nav-sub-hover text-slate-500'
                   }`}
                 >
                   {item.subtitle}
@@ -564,7 +577,11 @@ function ErpWorkspaceShell({
                   setPassMsg(null);
                   setOwnPassModalOpen(true);
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  isGlassSidebar
+                    ? 'erp-sidebar-glass-card text-slate-800 dark:text-slate-100 hover:bg-white/75 dark:hover:bg-slate-800/75'
+                    : 'text-slate-700 bg-white border-slate-200 hover:bg-slate-100'
+                }`}
               >
                 <Lock className="w-3.5 h-3.5" />
                 {hasPasswordAuth ? 'Cambiar mi contraseña' : 'Crear contraseña de acceso'}
@@ -577,7 +594,11 @@ function ErpWorkspaceShell({
                     setPinMsg(null);
                     setOwnPinModalOpen(true);
                   }}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                  className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                    isGlassSidebar
+                      ? 'erp-sidebar-glass-card text-slate-800 dark:text-slate-100 hover:bg-white/75 dark:hover:bg-slate-800/75'
+                      : 'text-slate-700 bg-white border-slate-200 hover:bg-slate-100'
+                  }`}
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   Mi PIN Supervisor
@@ -587,7 +608,11 @@ function ErpWorkspaceShell({
               <button
                 type="button"
                 onClick={() => void logout()}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                  isGlassSidebar
+                    ? 'erp-sidebar-glass-card text-slate-800 dark:text-slate-100 hover:bg-white/75 dark:hover:bg-slate-800/75'
+                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Cerrar sesión
@@ -603,7 +628,11 @@ function ErpWorkspaceShell({
                 setPassMsg(null);
                 setOwnPassModalOpen(true);
               }}
-              className="w-11 h-9 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              className={`w-11 h-9 rounded-lg border flex items-center justify-center cursor-pointer ${
+                isGlassSidebar
+                  ? 'erp-sidebar-glass-card text-slate-800 dark:text-slate-100 hover:bg-white/75'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
             >
               <Lock className="w-4 h-4" />
             </button>
@@ -611,7 +640,11 @@ function ErpWorkspaceShell({
               type="button"
               title="Cerrar sesión"
               onClick={() => void logout()}
-              className="w-11 h-9 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 flex items-center justify-center cursor-pointer"
+              className={`w-11 h-9 rounded-lg border flex items-center justify-center cursor-pointer ${
+                isGlassSidebar
+                  ? 'erp-sidebar-glass-card text-slate-800 dark:text-slate-100 hover:bg-white/75'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -625,6 +658,16 @@ function ErpWorkspaceShell({
 
   return (
     <div className={`min-h-screen bg-slate-50 flex ${fontScaleClass} print:bg-white`}>
+      {/* Fondo ambiental sutil detrás de la barra lateral cuando se usa Blur Transparente */}
+      {isGlassSidebar && (
+        <div
+          aria-hidden="true"
+          className={`hidden lg:block fixed inset-y-0 left-0 pointer-events-none z-0 erp-glass-ambient-backdrop transition-[width] duration-200 print:hidden ${
+            sidebarPinned ? 'w-72' : 'w-[84px]'
+          }`}
+        />
+      )}
+
       {/* Espaciador del rail lateral desktop para evitar saltos en el contenido al expandir */}
       <div
         className={`hidden lg:block shrink-0 transition-[width] duration-200 print:hidden ${
@@ -651,7 +694,11 @@ function ErpWorkspaceShell({
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex print:hidden">
           <div className="fixed inset-0 bg-slate-950/40" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative w-72 max-w-[85vw] h-full bg-white z-10">
+          <div
+            className={`relative w-72 max-w-[85vw] h-full z-10 ${
+              isGlassSidebar ? 'bg-transparent' : 'bg-white'
+            }`}
+          >
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}

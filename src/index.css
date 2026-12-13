@@ -36,10 +36,20 @@ html {
   --erp-accent-fg: #ffffff;
   --erp-dark-sidebar-hover-hex: #1e293b;
   --erp-dark-sidebar-hover-fg: #ffffff;
+  --erp-sidebar-hover-hex: #1e293b;
+  --erp-sidebar-hover-fg: #ffffff;
+  --erp-sidebar-blur: 16px;
+  --erp-sidebar-glass-bg: rgba(255, 255, 255, 0.65);
+  --erp-sidebar-glass-card-bg: rgba(255, 255, 255, 0.48);
+  --erp-sidebar-glass-footer-bg: rgba(248, 250, 252, 0.55);
+  --erp-sidebar-glass-border: rgba(255, 255, 255, 0.55);
   --erp-preview-accent-hex: #2563eb;
   --erp-preview-accent-fg: #ffffff;
   --erp-preview-sidebar-hover-hex: #1e293b;
   --erp-preview-sidebar-hover-fg: #ffffff;
+  --erp-preview-sidebar-blur: 16px;
+  --erp-preview-sidebar-glass-bg: rgba(255, 255, 255, 0.65);
+  --erp-preview-sidebar-glass-card-bg: rgba(255, 255, 255, 0.48);
 }
 
 html[data-erp-accent="slate"] {
@@ -94,19 +104,48 @@ html.dark .erp-custom-badge {
   border-color: var(--erp-accent-hex) !important;
 }
 
-/* Hover personalizado en barra lateral cuando está en modo oscuro */
+/* Hover personalizado en barra lateral para TODOS los temas (blanco, gris suave, pizarra oscuro y blur) */
+.erp-nav-item-hover:hover,
 .erp-nav-item-dark:hover {
-  background-color: var(--erp-dark-sidebar-hover-hex) !important;
-  border-color: color-mix(in srgb, var(--erp-dark-sidebar-hover-hex) 72%, #ffffff 28%) !important;
-  color: var(--erp-dark-sidebar-hover-fg) !important;
+  background-color: var(--erp-sidebar-hover-hex) !important;
+  border-color: color-mix(in srgb, var(--erp-sidebar-hover-hex) 72%, var(--erp-sidebar-hover-fg) 28%) !important;
+  color: var(--erp-sidebar-hover-fg) !important;
 }
+.erp-nav-item-hover:hover .erp-nav-icon-hover,
 .erp-nav-item-dark:hover .erp-nav-icon-dark {
-  background-color: rgba(255, 255, 255, 0.14) !important;
-  color: var(--erp-dark-sidebar-hover-fg) !important;
+  background-color: color-mix(in srgb, var(--erp-sidebar-hover-fg) 15%, transparent) !important;
+  color: var(--erp-sidebar-hover-fg) !important;
 }
+.erp-nav-item-hover:hover .erp-nav-sub-hover,
 .erp-nav-item-dark:hover .erp-nav-sub-dark {
-  color: var(--erp-dark-sidebar-hover-fg) !important;
+  color: var(--erp-sidebar-hover-fg) !important;
   opacity: 0.85;
+}
+
+/* Barra lateral efecto Blur Transparente (Glassmorphism personalizable) */
+.erp-sidebar-glass {
+  background-color: var(--erp-sidebar-glass-bg) !important;
+  backdrop-filter: blur(var(--erp-sidebar-blur)) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(var(--erp-sidebar-blur)) saturate(165%) !important;
+  border-color: var(--erp-sidebar-glass-border) !important;
+  box-shadow: 0 10px 36px -12px rgba(15, 23, 42, 0.22);
+}
+
+.erp-sidebar-glass-card {
+  background-color: var(--erp-sidebar-glass-card-bg);
+  border-color: var(--erp-sidebar-glass-border);
+}
+
+.erp-sidebar-glass-footer {
+  background-color: var(--erp-sidebar-glass-footer-bg) !important;
+  border-color: var(--erp-sidebar-glass-border) !important;
+}
+
+.erp-glass-ambient-backdrop {
+  background:
+    radial-gradient(circle at 22% 16%, color-mix(in srgb, var(--erp-accent-hex) 38%, transparent) 0%, transparent 56%),
+    radial-gradient(circle at 78% 50%, rgba(56, 189, 248, 0.28) 0%, transparent 54%),
+    radial-gradient(circle at 28% 86%, rgba(99, 102, 241, 0.28) 0%, transparent 56%);
 }
 
 /* Muestras de vista previa en vivo dentro de Configuración */
@@ -114,16 +153,25 @@ html.dark .erp-custom-badge {
   background-color: var(--erp-preview-accent-hex) !important;
   color: var(--erp-preview-accent-fg) !important;
 }
-.erp-preview-dark-hover-card {
-  background-color: #1e293b !important;
-  color: #e2e8f0 !important;
-  border-color: #334155 !important;
+.erp-preview-glass-panel {
+  background-color: var(--erp-preview-sidebar-glass-bg) !important;
+  backdrop-filter: blur(var(--erp-preview-sidebar-blur)) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(var(--erp-preview-sidebar-blur)) saturate(165%) !important;
 }
+.erp-preview-glass-card {
+  background-color: var(--erp-preview-sidebar-glass-card-bg);
+}
+.erp-preview-dark-hover-card {
+  background-color: #1e293b;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+.erp-preview-sidebar-hover-card:hover,
 .erp-preview-dark-hover-card:hover,
 .erp-preview-dark-hover-card.erp-preview-active {
   background-color: var(--erp-preview-sidebar-hover-hex) !important;
   color: var(--erp-preview-sidebar-hover-fg) !important;
-  border-color: color-mix(in srgb, var(--erp-preview-sidebar-hover-hex) 70%, #ffffff 30%) !important;
+  border-color: color-mix(in srgb, var(--erp-preview-sidebar-hover-hex) 70%, var(--erp-preview-sidebar-hover-fg) 30%) !important;
 }
 .erp-preview-dark-hover-swatch {
   background-color: var(--erp-preview-sidebar-hover-hex) !important;

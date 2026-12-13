@@ -317,22 +317,120 @@ export function subscribeCompanySettings(
   );
 }
 
+const UI_PREFS_LOCAL_OVERRIDE_KEY = 'erp_ui_prefs_local_override_v1';
+const UI_PREFS_LOCAL_EVENT = 'erp-ui-prefs-local-updated';
+
+interface LocalUiPrefsOverride {
+  savedAtMs: number;
+  fields: Partial<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>;
+}
+
+function readLocalUiPrefsOverride(): LocalUiPrefsOverride | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_LOCAL_OVERRIDE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalUiPrefsOverride>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.fields || typeof parsed.fields !== 'object') {
+      return null;
+    }
+    return {
+      savedAtMs: typeof parsed.savedAtMs === 'number' ? parsed.savedAtMs : 0,
+      fields: parsed.fields,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalUiPrefsOverride(
+  fields: Partial<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const payload: LocalUiPrefsOverride = {
+      savedAtMs: Date.now(),
+      fields,
+    };
+    window.localStorage.setItem(UI_PREFS_LOCAL_OVERRIDE_KEY, JSON.stringify(payload));
+    window.dispatchEvent(new Event(UI_PREFS_LOCAL_EVENT));
+  } catch {
+    // Ignorar cuotas de almacenamiento del navegador.
+  }
+}
+
+function clearLocalUiPrefsOverride(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (window.localStorage.getItem(UI_PREFS_LOCAL_OVERRIDE_KEY) !== null) {
+      window.localStorage.removeItem(UI_PREFS_LOCAL_OVERRIDE_KEY);
+    }
+  } catch {
+    // Ignorar error de acceso a localStorage.
+  }
+}
+
+function isFirestorePermissionDenied(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'firestore/permission-denied' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied')
+  );
+}
+
 export function subscribeUiPreferences(
   onData: (prefs: UiPreferences) => void,
   onError: (err: Error) => void
 ): Unsubscribe {
   const ref = doc(db, 'company_settings', 'ui_preferences');
-  return onSnapshot(
+  let latestRemote: UiPreferences = { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' };
+
+  const emitMerged = () => {
+    const localOverride = readLocalUiPrefsOverride();
+    if (!localOverride) {
+      onData(latestRemote);
+      return;
+    }
+    const remoteMs = timestampToMs(latestRemote.updatedAt);
+    const hasCloudCustomFields =
+      typeof latestRemote.customAccentHex === 'string' ||
+      typeof latestRemote.darkSidebarHoverHex === 'string' ||
+      typeof latestRemote.sidebarBlurPx === 'number' ||
+      typeof latestRemote.sidebarTransparency === 'number';
+    if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
+      clearLocalUiPrefsOverride();
+      onData(latestRemote);
+      return;
+    }
+    onData({
+      ...latestRemote,
+      ...localOverride.fields,
+    });
+  };
+
+  const onLocalUpdate = () => emitMerged();
+  if (typeof window !== 'undefined') {
+    window.addEventListener(UI_PREFS_LOCAL_EVENT, onLocalUpdate);
+  }
+
+  const unsubSnapshot = onSnapshot(
     ref,
     (snap) => {
       if (snap.exists()) {
-        onData({
+        latestRemote = {
           ...DEFAULT_UI_PREFERENCES,
           ...(snap.data() as UiPreferences),
-        });
+        };
       } else {
-        onData({ ...DEFAULT_UI_PREFERENCES, updatedByUid: '' });
+        latestRemote = { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' };
       }
+      emitMerged();
     },
     (error) => {
       try {
@@ -342,6 +440,13 @@ export function subscribeUiPreferences(
       }
     }
   );
+
+  return () => {
+    unsubSnapshot();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(UI_PREFS_LOCAL_EVENT, onLocalUpdate);
+    }
+  };
 }
 
 // ============================================================
@@ -2497,7 +2602,7 @@ export async function saveUiPreferences(params: {
   actorUid: string;
   actorName: string;
   prefs: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>;
-}): Promise<void> {
+}): Promise<{ cloudSyncedAll: boolean }> {
   const themeMode = params.prefs.themeMode || DEFAULT_UI_PREFERENCES.themeMode || 'light';
   const cardStyle = params.prefs.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
   const interactiveHoverEffects = params.prefs.interactiveHoverEffects !== false;
@@ -2509,26 +2614,130 @@ export async function saveUiPreferences(params: {
     params.prefs.darkSidebarHoverHex,
     DEFAULT_UI_PREFERENCES.darkSidebarHoverHex || '#1e293b'
   );
+  const sidebarBlurPx = Math.max(
+    0,
+    Math.min(
+      32,
+      Math.round(
+        typeof params.prefs.sidebarBlurPx === 'number' && Number.isFinite(params.prefs.sidebarBlurPx)
+          ? params.prefs.sidebarBlurPx
+          : (DEFAULT_UI_PREFERENCES.sidebarBlurPx ?? 16)
+      )
+    )
+  );
+  const sidebarTransparency = Math.max(
+    10,
+    Math.min(
+      85,
+      Math.round(
+        typeof params.prefs.sidebarTransparency === 'number' &&
+          Number.isFinite(params.prefs.sidebarTransparency)
+          ? params.prefs.sidebarTransparency
+          : (DEFAULT_UI_PREFERENCES.sidebarTransparency ?? 35)
+      )
+    )
+  );
+  const cleanSubtitle = truncate(params.prefs.brandSubtitle || 'Plataforma Comercial Multi-Sede', 80);
+  const posGridColumns = params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns;
+  const posCardSize = params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize;
 
+  const effectiveUid = auth.currentUser?.uid || params.actorUid;
+  const ref = doc(db, 'company_settings', 'ui_preferences');
+  const fullPayload = {
+    accentColor: params.prefs.accentColor,
+    customAccentHex,
+    darkSidebarHoverHex,
+    sidebarTheme: params.prefs.sidebarTheme,
+    sidebarBlurPx,
+    sidebarTransparency,
+    themeMode,
+    cardStyle,
+    interactiveHoverEffects,
+    density: params.prefs.density,
+    fontScale: params.prefs.fontScale,
+    borderRadius: params.prefs.borderRadius,
+    brandSubtitle: cleanSubtitle,
+    showClockLima: Boolean(params.prefs.showClockLima),
+    posGridColumns,
+    posCardSize,
+    updatedByUid: effectiveUid,
+    updatedAt: serverTimestamp(),
+  };
+
+  const legacyAccentColor =
+    params.prefs.accentColor === 'custom' ? 'blue' : params.prefs.accentColor;
+  const legacySidebarTheme =
+    params.prefs.sidebarTheme === 'glass_blur' ? 'white' : params.prefs.sidebarTheme;
+
+  const legacyPayload = {
+    accentColor: legacyAccentColor,
+    sidebarTheme: legacySidebarTheme,
+    themeMode,
+    cardStyle,
+    interactiveHoverEffects,
+    density: params.prefs.density,
+    fontScale: params.prefs.fontScale,
+    borderRadius: params.prefs.borderRadius,
+    brandSubtitle: cleanSubtitle,
+    showClockLima: Boolean(params.prefs.showClockLima),
+    posGridColumns,
+    posCardSize,
+    updatedByUid: effectiveUid,
+    updatedAt: serverTimestamp(),
+  };
+
+  const minimalPayload = {
+    accentColor: legacyAccentColor,
+    sidebarTheme: legacySidebarTheme,
+    density: params.prefs.density,
+    fontScale: params.prefs.fontScale,
+    borderRadius: params.prefs.borderRadius,
+    brandSubtitle: cleanSubtitle,
+    showClockLima: Boolean(params.prefs.showClockLima),
+    updatedByUid: effectiveUid,
+    updatedAt: serverTimestamp(),
+  };
+
+  let cloudSyncedAll = true;
   try {
-    await setDoc(doc(db, 'company_settings', 'ui_preferences'), {
-      accentColor: params.prefs.accentColor,
-      customAccentHex,
-      darkSidebarHoverHex,
-      sidebarTheme: params.prefs.sidebarTheme,
-      themeMode,
-      cardStyle,
-      interactiveHoverEffects,
-      density: params.prefs.density,
-      fontScale: params.prefs.fontScale,
-      borderRadius: params.prefs.borderRadius,
-      brandSubtitle: truncate(params.prefs.brandSubtitle || 'Plataforma Comercial Multi-Sede', 80),
-      showClockLima: Boolean(params.prefs.showClockLima),
-      posGridColumns: params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
-      posCardSize: params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
-      updatedByUid: params.actorUid,
-      updatedAt: serverTimestamp(),
-    });
+    try {
+      await setDoc(ref, fullPayload);
+      clearLocalUiPrefsOverride();
+    } catch (firstErr) {
+      if (!isFirestorePermissionDenied(firstErr)) {
+        throw firstErr;
+      }
+      cloudSyncedAll = false;
+      try {
+        await setDoc(ref, legacyPayload);
+        writeLocalUiPrefsOverride({
+          accentColor: params.prefs.accentColor,
+          customAccentHex,
+          darkSidebarHoverHex,
+          sidebarTheme: params.prefs.sidebarTheme,
+          sidebarBlurPx,
+          sidebarTransparency,
+        });
+      } catch (secondErr) {
+        if (!isFirestorePermissionDenied(secondErr)) {
+          throw secondErr;
+        }
+        await setDoc(ref, minimalPayload);
+        writeLocalUiPrefsOverride({
+          accentColor: params.prefs.accentColor,
+          customAccentHex,
+          darkSidebarHoverHex,
+          sidebarTheme: params.prefs.sidebarTheme,
+          sidebarBlurPx,
+          sidebarTransparency,
+          themeMode,
+          cardStyle,
+          interactiveHoverEffects,
+          posGridColumns,
+          posCardSize,
+        });
+      }
+    }
 
     await recordAuditLog({
       actorUid: params.actorUid,
@@ -2544,16 +2753,21 @@ export async function saveUiPreferences(params: {
         customAccentHex,
         darkSidebarHoverHex,
         sidebarTheme: params.prefs.sidebarTheme,
+        sidebarBlurPx,
+        sidebarTransparency,
         themeMode,
         cardStyle,
         interactiveHoverEffects,
         density: params.prefs.density,
-        posGridColumns: params.prefs.posGridColumns,
-        posCardSize: params.prefs.posCardSize,
+        posGridColumns,
+        posCardSize,
+        cloudSyncedAll,
       },
       result: 'success',
-      summary: `Apariencia actualizada (tema ${themeMode}, acento ${params.prefs.accentColor === 'custom' ? customAccentHex : params.prefs.accentColor}, hover oscuro ${darkSidebarHoverHex}).`,
+      summary: `Apariencia actualizada (tema ${themeMode}, barra ${params.prefs.sidebarTheme}, hover ${darkSidebarHoverHex}).`,
     });
+
+    return { cloudSyncedAll };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');
   }

@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
+  clampSidebarBlurPx,
+  clampSidebarTransparency,
   getContrastTextHex,
   normalizeHexColor,
   useUiSettings,
@@ -99,7 +101,10 @@ const CUSTOM_ACCENT_SWATCHES: { hex: string; label: string; bgClass: string }[] 
 ];
 
 const DARK_SIDEBAR_HOVER_SWATCHES: { hex: string; label: string; bgClass: string }[] = [
-  { hex: '#1e293b', label: 'Pizarra (Base)', bgClass: 'bg-slate-800' },
+  { hex: '#e2e8f0', label: 'Gris Niebla (Claro)', bgClass: 'bg-slate-200 border border-slate-300' },
+  { hex: '#dbeafe', label: 'Azul Hielo (Claro)', bgClass: 'bg-blue-100 border border-blue-300' },
+  { hex: '#d1fae5', label: 'Menta Suave (Claro)', bgClass: 'bg-emerald-100 border border-emerald-300' },
+  { hex: '#1e293b', label: 'Pizarra Oscuro', bgClass: 'bg-slate-800' },
   { hex: '#1d4ed8', label: 'Azul Intenso', bgClass: 'bg-blue-700' },
   { hex: '#4338ca', label: 'Índigo', bgClass: 'bg-indigo-700' },
   { hex: '#047857', label: 'Esmeralda', bgClass: 'bg-emerald-700' },
@@ -242,6 +247,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     customAccentHex: normalizeHexColor(uiPreferences.customAccentHex, '#2563eb'),
     darkSidebarHoverHex: normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b'),
     sidebarTheme: uiPreferences.sidebarTheme,
+    sidebarBlurPx: clampSidebarBlurPx(uiPreferences.sidebarBlurPx),
+    sidebarTransparency: clampSidebarTransparency(uiPreferences.sidebarTransparency),
     themeMode: uiPreferences.themeMode || 'light',
     cardStyle: uiPreferences.cardStyle || 'pure_white',
     interactiveHoverEffects: uiPreferences.interactiveHoverEffects !== false,
@@ -316,11 +323,15 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   useEffect(() => {
     const nextAccentHex = normalizeHexColor(uiPreferences.customAccentHex, '#2563eb');
     const nextHoverHex = normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b');
+    const nextBlurPx = clampSidebarBlurPx(uiPreferences.sidebarBlurPx);
+    const nextTransparency = clampSidebarTransparency(uiPreferences.sidebarTransparency);
     setUiForm({
       accentColor: uiPreferences.accentColor,
       customAccentHex: nextAccentHex,
       darkSidebarHoverHex: nextHoverHex,
       sidebarTheme: uiPreferences.sidebarTheme,
+      sidebarBlurPx: nextBlurPx,
+      sidebarTransparency: nextTransparency,
       themeMode: uiPreferences.themeMode || 'light',
       cardStyle: uiPreferences.cardStyle || 'pure_white',
       interactiveHoverEffects: uiPreferences.interactiveHoverEffects !== false,
@@ -341,11 +352,40 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     const root = document.documentElement;
     const accentHex = normalizeHexColor(uiForm.customAccentHex, '#2563eb');
     const hoverHex = normalizeHexColor(uiForm.darkSidebarHoverHex, '#1e293b');
+    const previewBlurPx = clampSidebarBlurPx(uiForm.sidebarBlurPx);
+    const previewTransparency = clampSidebarTransparency(uiForm.sidebarTransparency);
+    const previewAlpha = Math.max(0.15, Math.min(0.9, (100 - previewTransparency) / 100));
+    const previewCardAlpha = Math.max(0.18, Math.min(0.76, previewAlpha * 0.72));
+    const previewIsDark =
+      uiForm.themeMode === 'dark' ||
+      (uiForm.themeMode === 'auto' &&
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+
     root.style.setProperty('--erp-preview-accent-hex', accentHex);
     root.style.setProperty('--erp-preview-accent-fg', getContrastTextHex(accentHex));
     root.style.setProperty('--erp-preview-sidebar-hover-hex', hoverHex);
     root.style.setProperty('--erp-preview-sidebar-hover-fg', getContrastTextHex(hoverHex));
-  }, [uiForm.customAccentHex, uiForm.darkSidebarHoverHex]);
+    root.style.setProperty('--erp-preview-sidebar-blur', `${previewBlurPx}px`);
+    root.style.setProperty(
+      '--erp-preview-sidebar-glass-bg',
+      previewIsDark
+        ? `rgba(15, 23, 42, ${previewAlpha.toFixed(2)})`
+        : `rgba(255, 255, 255, ${previewAlpha.toFixed(2)})`
+    );
+    root.style.setProperty(
+      '--erp-preview-sidebar-glass-card-bg',
+      previewIsDark
+        ? `rgba(30, 41, 59, ${previewCardAlpha.toFixed(2)})`
+        : `rgba(255, 255, 255, ${previewCardAlpha.toFixed(2)})`
+    );
+  }, [
+    uiForm.customAccentHex,
+    uiForm.darkSidebarHoverHex,
+    uiForm.sidebarBlurPx,
+    uiForm.sidebarTransparency,
+    uiForm.themeMode,
+  ]);
 
   const refreshServerStatus = async () => {
     setLoadingStatus(true);
@@ -467,14 +507,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setSaving(true);
     setFeedback(null);
     try {
-      await saveUiPreferences({
+      const result = await saveUiPreferences({
         actorUid: profile.uid,
         actorName: profile.fullName,
         prefs: uiForm,
       });
       setFeedback({
         type: 'ok',
-        text: 'Personalización de interfaz aplicada a toda la plataforma en tiempo real.',
+        text: result.cloudSyncedAll
+          ? 'Personalización de interfaz aplicada a toda la plataforma en tiempo real.'
+          : 'Apariencia guardada. Los colores personalizados se aplicaron en este navegador; cuando publiques firestore.rules en Firebase también se sincronizarán en todas las sedes.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -1033,39 +1075,189 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </div>
           </div>
 
-          {/* TEMA DE BARRA LATERAL + COLOR HOVER MODO OSCURO */}
+          {/* TEMA DE BARRA LATERAL (INCLUYE BLUR TRANSPARENTE) + COLOR HOVER UNIVERSAL */}
           <div className="pt-5 border-t border-slate-200 space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div>
-                <label className="block font-semibold text-slate-800 mb-1.5">
-                  Tema de la barra lateral (Modo Claro)
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'white', label: 'Blanco limpio' },
-                    { id: 'soft_gray', label: 'Gris suave' },
-                    { id: 'dark_slate', label: 'Pizarra oscuro' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={!canEdit}
-                      onClick={() =>
-                        setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))
-                      }
-                      className={`py-2.5 px-3 rounded-lg border font-medium transition-all cursor-pointer ${
-                        uiForm.sidebarTheme === opt.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+              <div className="space-y-3">
+                <div>
+                  <label className="block font-semibold text-slate-800 mb-1.5">
+                    Estilo de la barra lateral
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      {
+                        id: 'white',
+                        label: 'Blanco limpio',
+                        desc: 'Fondo blanco minimalista',
+                      },
+                      {
+                        id: 'soft_gray',
+                        label: 'Gris suave',
+                        desc: 'Contraste tenue y descansado',
+                      },
+                      {
+                        id: 'dark_slate',
+                        label: 'Pizarra oscuro',
+                        desc: 'Barra grafito ejecutiva',
+                      },
+                      {
+                        id: 'glass_blur',
+                        label: 'Blur transparente',
+                        desc: 'Efecto cristal esmerilado',
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() =>
+                          setUiForm((p) => ({ ...p, sidebarTheme: opt.id as UiSidebarTheme }))
+                        }
+                        className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                          uiForm.sidebarTheme === opt.id
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="block font-semibold">{opt.label}</span>
+                        <span
+                          className={`block text-[10px] mt-0.5 ${
+                            uiForm.sidebarTheme === opt.id ? 'text-white/75' : 'text-slate-500'
+                          }`}
+                        >
+                          {opt.desc}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1.5">
-                  En Modo Oscuro Total la barra lateral cambia automáticamente a oscuro. El Punto
-                  de Venta se mantiene siempre en modo claro de alto contraste.
+
+                {uiForm.sidebarTheme === 'glass_blur' && (
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">
+                          Intensidad del Efecto Blur y Transparencia
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Ajusta el desenfoque de fondo y qué tan translúcida se ve la barra lateral.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() =>
+                          setUiForm((p) => ({
+                            ...p,
+                            sidebarBlurPx: 16,
+                            sidebarTransparency: 35,
+                          }))
+                        }
+                        className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                      >
+                        Por defecto
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700">Intensidad del Blur</span>
+                        <span className="font-mono font-semibold text-slate-900">
+                          {clampSidebarBlurPx(uiForm.sidebarBlurPx)} px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={32}
+                        step={1}
+                        disabled={!canEdit}
+                        value={clampSidebarBlurPx(uiForm.sidebarBlurPx)}
+                        onChange={(e) =>
+                          setUiForm((p) => ({
+                            ...p,
+                            sidebarBlurPx: clampSidebarBlurPx(Number(e.target.value)),
+                          }))
+                        }
+                        className="w-full accent-slate-900 cursor-pointer"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { label: 'Suave (8px)', val: 8 },
+                          { label: 'Medio (16px)', val: 16 },
+                          { label: 'Intenso (26px)', val: 26 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.val}
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => setUiForm((p) => ({ ...p, sidebarBlurPx: preset.val }))}
+                            className={`px-2 py-1 rounded border text-[10px] font-medium cursor-pointer ${
+                              clampSidebarBlurPx(uiForm.sidebarBlurPx) === preset.val
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700">Nivel de Transparencia</span>
+                        <span className="font-mono font-semibold text-slate-900">
+                          {clampSidebarTransparency(uiForm.sidebarTransparency)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={10}
+                        max={85}
+                        step={5}
+                        disabled={!canEdit}
+                        value={clampSidebarTransparency(uiForm.sidebarTransparency)}
+                        onChange={(e) =>
+                          setUiForm((p) => ({
+                            ...p,
+                            sidebarTransparency: clampSidebarTransparency(Number(e.target.value)),
+                          }))
+                        }
+                        className="w-full accent-slate-900 cursor-pointer"
+                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { label: 'Sutil (20%)', val: 20 },
+                          { label: 'Equilibrado (35%)', val: 35 },
+                          { label: 'Cristal (60%)', val: 60 },
+                          { label: 'Ultra Cristal (75%)', val: 75 },
+                        ].map((preset) => (
+                          <button
+                            key={preset.val}
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() =>
+                              setUiForm((p) => ({ ...p, sidebarTransparency: preset.val }))
+                            }
+                            className={`px-2 py-1 rounded border text-[10px] font-medium cursor-pointer ${
+                              clampSidebarTransparency(uiForm.sidebarTransparency) === preset.val
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-slate-500">
+                  {uiForm.sidebarTheme === 'glass_blur'
+                    ? 'Blur transparente funciona tanto en Modo Claro como en Modo Oscuro, difuminando tarjetas y cabeceras al deslizar el menú.'
+                    : 'En Modo Oscuro Total, Blanco limpio y Gris suave cambian automáticamente a oscuro; Blur transparente conserva el efecto cristal.'}
                 </p>
               </div>
 
@@ -1073,19 +1265,23 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-slate-900">
-                      Color al pasar el cursor en barra lateral (Modo Oscuro)
+                      Color al pasar el cursor en la barra lateral
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Personaliza el color de acento cuando pasas el cursor sobre las opciones del
-                      menú izquierdo en modo oscuro.
+                      Aplica en todos los temas: Blanco limpio, Gris suave, Pizarra oscuro y Blur
+                      transparente (en modo claro y oscuro).
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={!canEdit}
                     onClick={() => {
-                      setDarkHoverHexDraft('#1e293b');
-                      setUiForm((p) => ({ ...p, darkSidebarHoverHex: '#1e293b' }));
+                      const defaultHex =
+                        uiForm.sidebarTheme === 'dark_slate' || uiForm.themeMode === 'dark'
+                          ? '#1e293b'
+                          : '#e2e8f0';
+                      setDarkHoverHexDraft(defaultHex);
+                      setUiForm((p) => ({ ...p, darkSidebarHoverHex: defaultHex }));
                     }}
                     className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
                   >
@@ -1098,7 +1294,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     <input
                       type="color"
                       disabled={!canEdit}
-                      aria-label="Color hover barra lateral modo oscuro"
+                      aria-label="Color hover barra lateral"
                       value={normalizedDarkHoverHex}
                       onChange={(e) => {
                         const hex = e.target.value.toLowerCase();
@@ -1133,6 +1329,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   <div className="flex flex-wrap items-center gap-1.5">
                     {DARK_SIDEBAR_HOVER_SWATCHES.map((sw) => {
                       const isMatch = normalizedDarkHoverHex === sw.hex;
+                      const checkClass =
+                        getContrastTextHex(sw.hex) === '#0f172a' ? 'text-slate-900' : 'text-white';
                       return (
                         <button
                           key={sw.hex}
@@ -1147,24 +1345,61 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                             isMatch ? 'ring-2 ring-slate-900 ring-offset-1' : ''
                           }`}
                         >
-                          {isMatch && <Check className="w-3 h-3 text-white" />}
+                          {isMatch && <Check className={`w-3 h-3 ${checkClass}`} />}
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Vista previa interactiva */}
-                <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
-                  <p className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                    Vista previa barra oscura (pasa el cursor o observa el acento):
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="erp-preview-dark-hover-card px-3 py-2 rounded-lg border text-xs font-medium transition-colors cursor-default">
-                      Pasa el cursor aquí
+                {/* Vista previa interactiva adaptada al tema de barra elegido */}
+                <div className="relative overflow-hidden rounded-xl border border-slate-300">
+                  {uiForm.sidebarTheme === 'glass_blur' && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-br from-blue-500/35 via-indigo-400/25 to-emerald-400/35 flex items-center justify-between px-3 pointer-events-none"
+                    >
+                      <div className="w-16 h-16 rounded-full bg-blue-600/50 blur-[1px]" />
+                      <div className="px-2 py-1 rounded bg-white/80 text-[10px] font-bold text-slate-900 shadow-sm">
+                        FONDO ERP
+                      </div>
+                      <div className="w-14 h-14 rounded-xl bg-rose-500/45 rotate-12" />
                     </div>
-                    <div className="erp-preview-dark-hover-swatch px-3 py-2 rounded-lg text-xs font-semibold text-center">
-                      Color aplicado ({normalizedDarkHoverHex.toUpperCase()})
+                  )}
+
+                  <div
+                    className={`relative p-3 space-y-2 ${
+                      uiForm.sidebarTheme === 'glass_blur'
+                        ? 'erp-preview-glass-panel text-slate-900 dark:text-slate-100'
+                        : uiForm.sidebarTheme === 'dark_slate'
+                          ? 'bg-slate-900 text-slate-100'
+                          : uiForm.sidebarTheme === 'soft_gray'
+                            ? 'bg-slate-100 text-slate-900'
+                            : 'bg-white text-slate-900'
+                    }`}
+                  >
+                    <p
+                      className={`text-[10px] font-mono uppercase tracking-wider ${
+                        uiForm.sidebarTheme === 'dark_slate' ? 'text-slate-400' : 'text-slate-500'
+                      }`}
+                    >
+                      Vista previa ({uiForm.sidebarTheme === 'glass_blur' ? `Blur ${clampSidebarBlurPx(uiForm.sidebarBlurPx)}px · Transparencia ${clampSidebarTransparency(uiForm.sidebarTransparency)}%` : uiForm.sidebarTheme === 'dark_slate' ? 'Pizarra oscuro' : uiForm.sidebarTheme === 'soft_gray' ? 'Gris suave' : 'Blanco limpio'}):
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div
+                        className={`erp-preview-sidebar-hover-card px-3 py-2 rounded-lg border text-xs font-medium transition-colors cursor-default ${
+                          uiForm.sidebarTheme === 'glass_blur'
+                            ? 'erp-preview-glass-card border-white/50 text-slate-900 dark:text-white'
+                            : uiForm.sidebarTheme === 'dark_slate'
+                              ? 'bg-slate-800 border-slate-700 text-slate-200'
+                              : 'bg-white border-slate-200 text-slate-800'
+                        }`}
+                      >
+                        Pasa el cursor aquí
+                      </div>
+                      <div className="erp-preview-dark-hover-swatch px-3 py-2 rounded-lg text-xs font-semibold text-center">
+                        Hover ({normalizedDarkHoverHex.toUpperCase()})
+                      </div>
                     </div>
                   </div>
                 </div>

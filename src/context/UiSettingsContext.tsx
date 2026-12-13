@@ -95,6 +95,16 @@ const ACCENT_TOKENS: Record<UiAccentColor, AccentThemeTokens> = {
   },
 };
 
+export function clampSidebarBlurPx(value: number | undefined): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 16;
+  return Math.max(0, Math.min(32, num));
+}
+
+export function clampSidebarTransparency(value: number | undefined): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 35;
+  return Math.max(10, Math.min(85, num));
+}
+
 const SIDEBAR_CLASSES: Record<
   UiSidebarTheme,
   { aside: string; border: string; itemIdle: string; subtext: string; footerBg: string; titleText: string }
@@ -122,6 +132,14 @@ const SIDEBAR_CLASSES: Record<
     subtext: 'text-slate-400',
     footerBg: 'bg-slate-950/60 border-slate-800',
     titleText: 'text-white',
+  },
+  glass_blur: {
+    aside: 'erp-sidebar-glass text-slate-900 dark:text-slate-100',
+    border: 'border-white/45 dark:border-slate-700/60',
+    itemIdle: 'text-slate-700 dark:text-slate-200',
+    subtext: 'text-slate-600 dark:text-slate-400',
+    footerBg: 'erp-sidebar-glass-footer border-white/45 dark:border-slate-700/60',
+    titleText: 'text-slate-900 dark:text-white',
   },
 };
 
@@ -191,6 +209,8 @@ export const UiSettingsProvider: React.FC<{
     uiPreferences.darkSidebarHoverHex,
     DEFAULT_UI_PREFERENCES.darkSidebarHoverHex || '#1e293b'
   );
+  const sidebarBlurPx = clampSidebarBlurPx(uiPreferences.sidebarBlurPx);
+  const sidebarTransparency = clampSidebarTransparency(uiPreferences.sidebarTransparency);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -200,18 +220,42 @@ export const UiSettingsProvider: React.FC<{
         ? customAccentHex
         : PRESET_ACCENT_HEX[accentKey as Exclude<UiAccentColor, 'custom'>] || '#334155';
     const resolvedAccentFg = getContrastTextHex(resolvedAccentHex);
-    const resolvedDarkHoverFg = getContrastTextHex(darkSidebarHoverHex);
+    const resolvedHoverFg = getContrastTextHex(darkSidebarHoverHex);
+
+    const bgAlpha = Math.max(0.15, Math.min(0.9, (100 - sidebarTransparency) / 100));
+    const cardAlpha = Math.max(0.18, Math.min(0.76, bgAlpha * 0.72));
+    const footerAlpha = Math.max(0.16, Math.min(0.84, bgAlpha * 0.84));
+    const glassBg = isDarkTheme
+      ? `rgba(15, 23, 42, ${bgAlpha.toFixed(2)})`
+      : `rgba(255, 255, 255, ${bgAlpha.toFixed(2)})`;
+    const glassCardBg = isDarkTheme
+      ? `rgba(30, 41, 59, ${cardAlpha.toFixed(2)})`
+      : `rgba(255, 255, 255, ${cardAlpha.toFixed(2)})`;
+    const glassFooterBg = isDarkTheme
+      ? `rgba(9, 14, 26, ${footerAlpha.toFixed(2)})`
+      : `rgba(248, 250, 252, ${footerAlpha.toFixed(2)})`;
+    const glassBorder = isDarkTheme
+      ? 'rgba(148, 163, 184, 0.18)'
+      : 'rgba(255, 255, 255, 0.55)';
 
     root.classList.toggle('dark', isDarkTheme);
     root.dataset.erpTheme = isDarkTheme ? 'dark' : 'light';
     root.dataset.erpCardStyle = cardStyle;
     root.dataset.erpAccent = accentKey;
     root.dataset.erpHover = interactiveHoverEffects ? 'on' : 'off';
+    root.dataset.erpSidebar = uiPreferences.sidebarTheme || 'white';
     root.style.colorScheme = isDarkTheme ? 'dark' : 'light';
     root.style.setProperty('--erp-accent-hex', resolvedAccentHex);
     root.style.setProperty('--erp-accent-fg', resolvedAccentFg);
     root.style.setProperty('--erp-dark-sidebar-hover-hex', darkSidebarHoverHex);
-    root.style.setProperty('--erp-dark-sidebar-hover-fg', resolvedDarkHoverFg);
+    root.style.setProperty('--erp-dark-sidebar-hover-fg', resolvedHoverFg);
+    root.style.setProperty('--erp-sidebar-hover-hex', darkSidebarHoverHex);
+    root.style.setProperty('--erp-sidebar-hover-fg', resolvedHoverFg);
+    root.style.setProperty('--erp-sidebar-blur', `${sidebarBlurPx}px`);
+    root.style.setProperty('--erp-sidebar-glass-bg', glassBg);
+    root.style.setProperty('--erp-sidebar-glass-card-bg', glassCardBg);
+    root.style.setProperty('--erp-sidebar-glass-footer-bg', glassFooterBg);
+    root.style.setProperty('--erp-sidebar-glass-border', glassBorder);
   }, [
     isDarkTheme,
     cardStyle,
@@ -219,6 +263,9 @@ export const UiSettingsProvider: React.FC<{
     interactiveHoverEffects,
     customAccentHex,
     darkSidebarHoverHex,
+    sidebarBlurPx,
+    sidebarTransparency,
+    uiPreferences.sidebarTheme,
   ]);
 
   const value = useMemo<UiSettingsContextValue>(() => {
@@ -227,6 +274,8 @@ export const UiSettingsProvider: React.FC<{
       ...uiPreferences,
       customAccentHex,
       darkSidebarHoverHex,
+      sidebarBlurPx,
+      sidebarTransparency,
       themeMode,
       cardStyle,
       interactiveHoverEffects,
@@ -238,7 +287,12 @@ export const UiSettingsProvider: React.FC<{
       ...companySettings,
     };
     const accent = ACCENT_TOKENS[mergedPrefs.accentColor] || ACCENT_TOKENS.slate;
-    const effectiveSidebarKey = isDarkTheme ? 'dark_slate' : mergedPrefs.sidebarTheme;
+    const effectiveSidebarKey: UiSidebarTheme =
+      mergedPrefs.sidebarTheme === 'glass_blur'
+        ? 'glass_blur'
+        : isDarkTheme
+          ? 'dark_slate'
+          : mergedPrefs.sidebarTheme;
     const sidebarTokens = SIDEBAR_CLASSES[effectiveSidebarKey] || SIDEBAR_CLASSES.white;
     const radiusClass = RADIUS_CLASS[mergedPrefs.borderRadius] || RADIUS_CLASS.standard;
     const densityTokens = DENSITY_CLASSES[mergedPrefs.density] || DENSITY_CLASSES.standard;
@@ -259,6 +313,8 @@ export const UiSettingsProvider: React.FC<{
     uiPreferences,
     customAccentHex,
     darkSidebarHoverHex,
+    sidebarBlurPx,
+    sidebarTransparency,
     themeMode,
     cardStyle,
     interactiveHoverEffects,

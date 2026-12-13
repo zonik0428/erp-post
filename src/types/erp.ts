@@ -1002,7 +1002,7 @@ export type UiAccentColor =
   | 'rose'
   | 'amber'
   | 'custom';
-export type UiSidebarTheme = 'white' | 'soft_gray' | 'dark_slate';
+export type UiSidebarTheme = 'white' | 'soft_gray' | 'dark_slate' | 'glass_blur';
 export type UiThemeMode = 'light' | 'dark' | 'auto';
 export type UiCardStyle = 'pure_white' | 'soft_gray' | 'high_contrast' | 'accent_tint';
 export type UiDensity = 'compact' | 'standard' | 'comfortable';
@@ -1016,6 +1016,8 @@ export interface UiPreferences {
   customAccentHex?: string;
   darkSidebarHoverHex?: string;
   sidebarTheme: UiSidebarTheme;
+  sidebarBlurPx?: number;
+  sidebarTransparency?: number;
   themeMode?: UiThemeMode;
   cardStyle?: UiCardStyle;
   interactiveHoverEffects?: boolean;
@@ -1035,6 +1037,8 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   customAccentHex: '#2563eb',
   darkSidebarHoverHex: '#1e293b',
   sidebarTheme: 'white',
+  sidebarBlurPx: 16,
+  sidebarTransparency: 35,
   themeMode: 'light',
   cardStyle: 'pure_white',
   interactiveHoverEffects: true,
