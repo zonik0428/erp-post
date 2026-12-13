@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  Building2,
   CheckCircle2,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   LogOut,
@@ -58,6 +61,7 @@ export function LoginView() {
   const [panelMode, setPanelMode] = useState<AuthPanelMode>('login');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
@@ -179,8 +183,8 @@ export function LoginView() {
 
   if (screenState === 'verify_owner_email' && firebaseUser) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
+      <div className="min-h-screen bg-slate-100/80 bg-[radial-gradient(ellipse_at_top,_rgba(15,23,42,0.06),_transparent_65%)] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl shadow-xl shadow-slate-900/5 p-8">
           <div className="flex items-center gap-3 mb-3">
             <Mail className="w-6 h-6 text-slate-800 shrink-0" />
             <h1 className="text-xl font-semibold text-slate-900">Verifica tu correo de Administrador</h1>
@@ -253,8 +257,8 @@ export function LoginView() {
 
   if (screenState === 'must_change_password' && firebaseUser && profile) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
+      <div className="min-h-screen bg-slate-100/80 bg-[radial-gradient(ellipse_at_top,_rgba(15,23,42,0.06),_transparent_65%)] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl shadow-xl shadow-slate-900/5 p-8">
           <div className="flex items-center gap-3 mb-3">
             <KeyRound className="w-6 h-6 text-amber-600 shrink-0" />
             <h1 className="text-xl font-semibold text-slate-900">Cambio de contraseña obligatorio</h1>
@@ -273,28 +277,38 @@ export function LoginView() {
           <form onSubmit={handleMandatoryPasswordSubmit} className="space-y-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">Nueva contraseña personal</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                autoComplete="new-password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Mínimo 6 caracteres"
-                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="w-full pl-3.5 pr-10 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">Confirmar nueva contraseña</label>
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={6}
                 autoComplete="new-password"
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
                 placeholder="Repite tu contraseña"
-                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
               />
             </div>
             <button
@@ -332,8 +346,8 @@ export function LoginView() {
         : 'Tu usuario ha sido bloqueado o desactivado. Comunícate con el Administrador General para restablecer el acceso.';
 
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8">
+      <div className="min-h-screen bg-slate-100/80 bg-[radial-gradient(ellipse_at_top,_rgba(15,23,42,0.06),_transparent_65%)] flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200/90 rounded-2xl shadow-xl shadow-slate-900/5 p-8">
           <div className="flex items-center gap-3 mb-4 text-red-700">
             <AlertCircle className="w-6 h-6 shrink-0" />
             <h1 className="text-xl font-semibold text-slate-900">{title}</h1>
@@ -353,24 +367,43 @@ export function LoginView() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
-      <div className="w-full max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 bg-white border border-slate-200 rounded-xl overflow-hidden">
+    <div className="min-h-screen bg-slate-100/80 bg-[radial-gradient(ellipse_at_top,_rgba(15,23,42,0.06),_transparent_65%)] flex flex-col justify-center py-10 px-4 sm:px-6 lg:px-8">
+      <div className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200/90 rounded-2xl shadow-xl shadow-slate-900/5 overflow-hidden">
         {/* Columna informativa */}
-        <div className="lg:col-span-5 bg-slate-900 text-slate-100 p-8 flex flex-col justify-between">
+        <div className="lg:col-span-5 bg-slate-900 bg-[radial-gradient(circle_at_15%_15%,rgba(16,185,129,0.16),transparent_55%),radial-gradient(circle_at_85%_85%,rgba(56,189,248,0.10),transparent_55%)] text-slate-100 p-8 sm:p-10 flex flex-col justify-between">
           <div>
-            <p className="text-xs font-medium text-slate-400 tracking-wide">Plataforma Comercial Multi-Sede</p>
-            <h1 className="mt-2 text-2xl font-semibold text-white text-balance">
+            <p className="text-xs font-medium text-emerald-300/90 tracking-wide">
+              Plataforma Comercial Multi-Sede
+            </p>
+            <h1 className="mt-2.5 text-2xl sm:text-[26px] font-semibold tracking-tight text-white text-balance leading-tight">
               Importaciones Verónica Valladares
             </h1>
             <p className="mt-3 text-sm text-slate-300 leading-relaxed">
-              Sistema de gestión empresarial centralizado para el control de accesos, cajas, inventarios y facturación electrónica.
+              Sistema de gestión empresarial centralizado para el control de accesos, cajas, inventarios y facturación electrónica SUNAT.
             </p>
+
+            <div className="mt-6 pt-5 border-t border-slate-800/90 space-y-2.5">
+              <div className="flex items-start gap-2.5 text-xs text-slate-300">
+                <Building2 className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-100">Importaciones Verónica Valladares</p>
+                  <p className="font-mono text-[11px] text-slate-400 tabular-nums">RUC 20613593692 · Sede Principal</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5 text-xs text-slate-300">
+                <Building2 className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-medium text-slate-100">Inversiones y Servicios Greitmy E.I.R.L.</p>
+                  <p className="font-mono text-[11px] text-slate-400 tabular-nums">RUC 20616332920 · Sede Secundaria</p>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="mt-8 pt-6 border-t border-slate-800 space-y-3 text-xs text-slate-300">
+          <div className="mt-8 pt-6 border-t border-slate-800/90 space-y-3 text-xs text-slate-300">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>Acceso híbrido: gerencia con Google o correo real (con recuperación) y personal con usuario corto.</span>
+              <span>Acceso híbrido: gerencia con Google o correo real y personal con usuario corto.</span>
             </div>
             <div className="flex items-start gap-2.5">
               <Lock className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
@@ -380,9 +413,9 @@ export function LoginView() {
         </div>
 
         {/* Columna de acceso */}
-        <div className="lg:col-span-7 p-8 sm:p-10">
+        <div className="lg:col-span-7 p-8 sm:p-10 lg:p-11 flex flex-col justify-center">
           <div className="mb-6">
-            <h2 className="text-xl font-semibold text-slate-900">
+            <h2 className="text-xl font-semibold tracking-tight text-slate-900">
               {panelMode === 'bootstrap'
                 ? 'Activación inicial de Administrador'
                 : panelMode === 'reset'
@@ -428,7 +461,7 @@ export function LoginView() {
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     placeholder="Ej. jose01 o zonik201694@gmail.com"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
                   />
                 </div>
 
@@ -451,16 +484,26 @@ export function LoginView() {
                       ¿Olvidaste tu contraseña?
                     </button>
                   </div>
-                  <input
-                    id="login-password"
-                    type="password"
-                    required
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 focus:border-slate-900"
-                  />
+                  <div className="relative">
+                    <input
+                      id="login-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 <button
@@ -602,28 +645,38 @@ export function LoginView() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Contraseña inicial</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    autoComplete="new-password"
-                    value={adminInitialPw}
-                    onChange={(e) => setAdminInitialPw(e.target.value)}
-                    placeholder="Mínimo 6 caracteres"
-                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={adminInitialPw}
+                      onChange={(e) => setAdminInitialPw(e.target.value)}
+                      placeholder="Mínimo 6 caracteres"
+                      className="w-full pl-3.5 pr-10 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Confirmar contraseña</label>
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
                     autoComplete="new-password"
                     value={adminConfirmPw}
                     onChange={(e) => setAdminConfirmPw(e.target.value)}
                     placeholder="Repite la clave"
-                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900"
+                    className="w-full px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900 transition-colors"
                   />
                 </div>
               </div>

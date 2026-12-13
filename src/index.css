@@ -32,6 +32,12 @@
    ============================================================ */
 
 html {
+  --erp-surface-app: #f8fafc;
+  --erp-surface-card: #ffffff;
+  --erp-surface-subtle: #f1f5f9;
+  --erp-border-subtle: #e2e8f0;
+  --erp-text-primary: #0f172a;
+  --erp-text-muted: #64748b;
   --erp-accent-hex: #0f172a;
   --erp-accent-fg: #ffffff;
   --erp-dark-sidebar-hover-hex: #1e293b;
@@ -50,6 +56,15 @@ html {
   --erp-preview-sidebar-blur: 16px;
   --erp-preview-sidebar-glass-bg: rgba(255, 255, 255, 0.65);
   --erp-preview-sidebar-glass-card-bg: rgba(255, 255, 255, 0.48);
+}
+
+html.dark {
+  --erp-surface-app: #090e1a;
+  --erp-surface-card: #0f172a;
+  --erp-surface-subtle: #172033;
+  --erp-border-subtle: #1e293b;
+  --erp-text-primary: #f8fafc;
+  --erp-text-muted: #94a3b8;
 }
 
 html[data-erp-accent="slate"] {
@@ -441,6 +456,58 @@ html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md
 }
 
 /* ============================================================
+   CABECERA SUPERIOR, TABLAS Y TRANSICIONES OPTIMIZADAS (GPU)
+   ============================================================ */
+
+.erp-header-bar {
+  background-color: color-mix(in srgb, var(--erp-surface-card) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-color: var(--erp-border-subtle);
+}
+
+html[data-erp-sidebar="glass_blur"] .erp-header-bar {
+  background-color: var(--erp-sidebar-glass-bg);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+}
+
+/* Tablas empresariales: cabeceras fijas dentro de contenedores con scroll y alineación limpia */
+.overflow-y-auto table thead th,
+.overflow-x-auto table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background-color: var(--erp-surface-subtle);
+  box-shadow: inset 0 -1px 0 var(--erp-border-subtle);
+}
+
+table td,
+table th {
+  font-variant-numeric: tabular-nums;
+}
+
+table tbody tr {
+  transition: background-color 120ms ease;
+}
+
+/* Transición rápida al cambiar de módulo (solo propiedades compositor) */
+@keyframes erpPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.erp-panel-enter {
+  animation: erpPanelEnter 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ============================================================
    EFECTO INTERACTIVO DE ZOOM Y ELEVACIÓN EN BARRA LATERAL Y CARDS
    ============================================================ */
 
@@ -450,14 +517,14 @@ html[data-erp-hover="on"] button.bg-white.border[class*="rounded-xl"],
 html[data-erp-hover="on"] button.bg-white.border[class*="rounded-2xl"],
 html[data-erp-hover="on"] div[role="button"].bg-white.border[class*="rounded-xl"] {
   transition:
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 180ms ease,
-    border-color 180ms ease;
-  will-change: transform;
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms ease,
+    border-color 160ms ease;
 }
 
 html[data-erp-hover="on"] .erp-nav-item:hover {
-  transform: translateY(-1px) scale(1.022);
+  will-change: transform;
+  transform: translateY(-1px) scale(1.018);
   box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.14);
 }
 
@@ -465,7 +532,8 @@ html[data-erp-hover="on"] .erp-hover-card:hover,
 html[data-erp-hover="on"] button.bg-white.border[class*="rounded-xl"]:not(:disabled):hover,
 html[data-erp-hover="on"] button.bg-white.border[class*="rounded-2xl"]:not(:disabled):hover,
 html[data-erp-hover="on"] div[role="button"].bg-white.border[class*="rounded-xl"]:hover {
-  transform: translateY(-2px) scale(1.015);
+  will-change: transform;
+  transform: translateY(-2px) scale(1.012);
   box-shadow: 0 12px 24px -8px rgba(15, 23, 42, 0.14);
 }
 
@@ -483,6 +551,16 @@ html[data-erp-hover="off"] button.bg-white.border[class*="rounded-xl"]:hover,
 html[data-erp-hover="off"] button.bg-white.border[class*="rounded-2xl"]:hover,
 html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl"]:hover {
   transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erp-panel-enter {
+    animation: none !important;
+  }
+  .erp-nav-item,
+  .erp-hover-card {
+    transition: none !important;
+  }
 }
 
 @media print {

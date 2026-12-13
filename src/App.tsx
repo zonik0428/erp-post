@@ -9,12 +9,14 @@ import {
   LogOut,
   Menu,
   Monitor,
+  Moon,
   Package,
   PanelLeftClose,
   PanelLeftOpen,
   ReceiptText,
   Settings,
   ShoppingBag,
+  Sun,
   X,
 } from 'lucide-react';
 import { AdminHubView, type AdminHubSubTab } from './components/AdminHubView.tsx';
@@ -64,6 +66,7 @@ import {
   subscribeSales,
 } from './services/erpStage4Service.ts';
 import {
+  saveUiPreferences,
   subscribeCompanySettings,
   subscribeProductPacks,
   subscribePurchaseOrders,
@@ -167,9 +170,11 @@ const VALID_WORKSPACE_TABS: WorkspaceTab[] = [
 function ErpWorkspaceShell({
   data,
   onActiveTabChange,
+  onQuickToggleTheme,
 }: {
   data: WorkspaceData;
   onActiveTabChange?: (tab: WorkspaceTab) => void;
+  onQuickToggleTheme: (nextMode: 'light' | 'dark') => void;
 }) {
   const { profile, role, logout, can, changeOwnPassword, hasPasswordAuth } = useAuth();
   const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass, isDarkTheme } =
@@ -714,7 +719,7 @@ function ErpWorkspaceShell({
 
       {/* Contenido principal */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-4 sm:px-8 h-14 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
+        <header className="erp-header-bar border-b px-4 sm:px-8 h-14 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -725,17 +730,61 @@ function ErpWorkspaceShell({
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
-              <span className="font-medium text-slate-900">{companySettings.tradeName}</span>
+              <span className="font-semibold text-slate-900 whitespace-nowrap shrink-0">
+                {companySettings.tradeName}
+              </span>
               <span aria-hidden="true">/</span>
-              <span className="truncate">{currentTitle}</span>
+              <span className="truncate font-medium text-slate-700">{currentTitle}</span>
             </div>
           </div>
 
-          {uiPreferences.showClockLima && (
-            <div className="text-xs text-slate-500 font-mono whitespace-nowrap shrink-0">
-              America/Lima
-            </div>
-          )}
+          <div className="flex items-center gap-3 shrink-0">
+            {(() => {
+              const myOpenShift = data.cashSessions.find(
+                (cs) => cs.status === 'open' && cs.openedByUid === profile.uid
+              );
+              const openAnyShift =
+                myOpenShift || data.cashSessions.find((cs) => cs.status === 'open');
+              const branchText = profile.branchScope.includes('ALL')
+                ? 'Todas las sedes'
+                : profile.branchScope.join(', ');
+              const contextParts = [
+                openAnyShift ? `Caja ${openAnyShift.registerCode} abierta` : branchText,
+                uiPreferences.showClockLima ? 'America/Lima' : '',
+              ].filter(Boolean);
+              if (contextParts.length === 0) return null;
+              return (
+                <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-500 font-mono whitespace-nowrap shrink-0">
+                  <span>{contextParts.join(' · ')}</span>
+                </div>
+              );
+            })()}
+
+            <button
+              type="button"
+              onClick={() => onQuickToggleTheme(isDarkTheme ? 'light' : 'dark')}
+              title={isDarkTheme ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
+              aria-label={isDarkTheme ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
+              className="p-2 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+            >
+              {isDarkTheme ? (
+                <Sun className="w-4 h-4 text-amber-500" />
+              ) : (
+                <Moon className="w-4 h-4 text-slate-600" />
+              )}
+            </button>
+
+            {(isAdmin || can('pos_ventas', 'crear')) && (
+              <button
+                type="button"
+                onClick={() => handleNavigate('pos')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${accent.primaryBtn}`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>Abrir POS</span>
+              </button>
+            )}
+          </div>
         </header>
 
         <main className={`flex-1 ${densityTokens.mainPad} max-w-7xl w-full mx-auto print:p-0 print:max-w-none`}>
@@ -745,101 +794,103 @@ function ErpWorkspaceShell({
             </div>
           )}
 
-          {activeTab === 'overview' && (
-            <OverviewPanel
-              users={data.users}
-              roles={data.roles}
-              sessions={data.sessions}
-              auditLogs={data.auditLogs}
-              branches={data.branches}
-              warehouses={data.warehouses}
-              registers={data.registers}
-              products={data.products}
-              balances={data.balances}
-              sales={data.sales}
-              cashSessions={data.cashSessions}
-              onNavigate={handleNavigate}
-            />
-          )}
-          {activeTab === 'sales_cash' && (
-            <CashControlSalesView
-              branches={data.branches}
-              registers={data.registers}
-              seriesList={data.seriesList}
-              cashSessions={data.cashSessions}
-              cashMovements={data.cashMovements}
-              sales={data.sales}
-              sunatDocuments={data.sunatDocuments}
-              customers={data.customers}
-              onOpenPos={() => setActiveTab('pos')}
-            />
-          )}
-          {activeTab === 'catalog' && (
-            <CatalogProductsView
-              branches={data.branches}
-              warehouses={data.warehouses}
-              categories={data.categories}
-              brands={data.brands}
-              products={data.products}
-              branchConfigs={data.branchConfigs}
-              priceHistory={data.priceHistory}
-              productPacks={data.productPacks}
-            />
-          )}
-          {activeTab === 'inventory' && (
-            <InventoryWarehousesView
-              branches={data.branches}
-              warehouses={data.warehouses}
-              products={data.products}
-              balances={data.balances}
-              movements={data.movements}
-              transfers={data.transfers}
-            />
-          )}
-          {activeTab === 'compras' && (
-            <ComprasView
-              branches={data.branches}
-              warehouses={data.warehouses}
-              categories={data.categories}
-              brands={data.brands}
-              products={data.products}
-              suppliers={data.suppliers}
-              purchaseOrders={data.purchaseOrders}
-              purchases={data.purchases}
-              supplierReturns={data.supplierReturns}
-            />
-          )}
-          {activeTab === 'reports' && (
-            <ReportsView
-              branches={data.branches}
-              warehouses={data.warehouses}
-              products={data.products}
-              sales={data.sales}
-              purchases={data.purchases}
-              cashSessions={data.cashSessions}
-              balances={data.balances}
-              movements={data.movements}
-              sunatDocuments={data.sunatDocuments}
-              seriesList={data.seriesList}
-            />
-          )}
-          {activeTab === 'admin_hub' && (
-            <AdminHubView
-              branches={data.branches}
-              warehouses={data.warehouses}
-              registers={data.registers}
-              seriesList={data.seriesList}
-              users={data.users}
-              supervisorPins={data.supervisorPins}
-              roles={data.roles}
-              sessions={data.sessions}
-              auditLogs={data.auditLogs}
-              preferredSubTab={adminSubTab}
-            />
-          )}
-          {activeTab === 'settings' && (isAdmin || can('panel_admin', 'editar')) && (
-            <SettingsAppearanceView branches={data.branches} />
-          )}
+          <div key={activeTab} className="erp-panel-enter">
+            {activeTab === 'overview' && (
+              <OverviewPanel
+                users={data.users}
+                roles={data.roles}
+                sessions={data.sessions}
+                auditLogs={data.auditLogs}
+                branches={data.branches}
+                warehouses={data.warehouses}
+                registers={data.registers}
+                products={data.products}
+                balances={data.balances}
+                sales={data.sales}
+                cashSessions={data.cashSessions}
+                onNavigate={handleNavigate}
+              />
+            )}
+            {activeTab === 'sales_cash' && (
+              <CashControlSalesView
+                branches={data.branches}
+                registers={data.registers}
+                seriesList={data.seriesList}
+                cashSessions={data.cashSessions}
+                cashMovements={data.cashMovements}
+                sales={data.sales}
+                sunatDocuments={data.sunatDocuments}
+                customers={data.customers}
+                onOpenPos={() => setActiveTab('pos')}
+              />
+            )}
+            {activeTab === 'catalog' && (
+              <CatalogProductsView
+                branches={data.branches}
+                warehouses={data.warehouses}
+                categories={data.categories}
+                brands={data.brands}
+                products={data.products}
+                branchConfigs={data.branchConfigs}
+                priceHistory={data.priceHistory}
+                productPacks={data.productPacks}
+              />
+            )}
+            {activeTab === 'inventory' && (
+              <InventoryWarehousesView
+                branches={data.branches}
+                warehouses={data.warehouses}
+                products={data.products}
+                balances={data.balances}
+                movements={data.movements}
+                transfers={data.transfers}
+              />
+            )}
+            {activeTab === 'compras' && (
+              <ComprasView
+                branches={data.branches}
+                warehouses={data.warehouses}
+                categories={data.categories}
+                brands={data.brands}
+                products={data.products}
+                suppliers={data.suppliers}
+                purchaseOrders={data.purchaseOrders}
+                purchases={data.purchases}
+                supplierReturns={data.supplierReturns}
+              />
+            )}
+            {activeTab === 'reports' && (
+              <ReportsView
+                branches={data.branches}
+                warehouses={data.warehouses}
+                products={data.products}
+                sales={data.sales}
+                purchases={data.purchases}
+                cashSessions={data.cashSessions}
+                balances={data.balances}
+                movements={data.movements}
+                sunatDocuments={data.sunatDocuments}
+                seriesList={data.seriesList}
+              />
+            )}
+            {activeTab === 'admin_hub' && (
+              <AdminHubView
+                branches={data.branches}
+                warehouses={data.warehouses}
+                registers={data.registers}
+                seriesList={data.seriesList}
+                users={data.users}
+                supervisorPins={data.supervisorPins}
+                roles={data.roles}
+                sessions={data.sessions}
+                auditLogs={data.auditLogs}
+                preferredSubTab={adminSubTab}
+              />
+            )}
+            {activeTab === 'settings' && (isAdmin || can('panel_admin', 'editar')) && (
+              <SettingsAppearanceView branches={data.branches} />
+            )}
+          </div>
         </main>
       </div>
 
@@ -1056,6 +1107,14 @@ function ErpWorkspace() {
   const [uiPreferences, setUiPreferences] = useState<UiPreferences>({
     ...DEFAULT_UI_PREFERENCES,
     updatedByUid: '',
+  });
+  const [quickThemeOverride, setQuickThemeOverride] = useState<'light' | 'dark' | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('erp_quick_theme_mode_v1');
+      return saved === 'light' || saved === 'dark' ? saved : null;
+    } catch {
+      return null;
+    }
   });
 
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -1344,10 +1403,64 @@ function ErpWorkspace() {
     profileBranchScopeKey,
   ]);
 
+  const handleQuickToggleTheme = (nextMode: 'light' | 'dark') => {
+    setQuickThemeOverride(nextMode);
+    try {
+      window.localStorage.setItem('erp_quick_theme_mode_v1', nextMode);
+    } catch {
+      // Ignorar errores de localStorage
+    }
+    if (profile && (profileIsSuperAdmin || can('panel_admin', 'editar'))) {
+      void saveUiPreferences({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        prefs: {
+          ...uiPreferences,
+          themeMode: nextMode,
+        },
+      })
+        .then(() => {
+          setQuickThemeOverride(null);
+          try {
+            window.localStorage.removeItem('erp_quick_theme_mode_v1');
+          } catch {
+            // Ignorar
+          }
+        })
+        .catch(() => undefined);
+    }
+  };
+
   if (screenState === 'loading') {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-        <div className="w-6 h-6 border-2 border-slate-900 border-t-transparent rounded-full animate-spin" />
+      <div className="min-h-screen bg-slate-50 flex">
+        <div className="hidden lg:flex w-72 border-r border-slate-200 bg-white p-4 flex-col gap-4 shrink-0">
+          <div className="h-10 rounded-lg bg-slate-100 animate-pulse" />
+          <div className="space-y-2.5 flex-1">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="h-12 rounded-xl bg-slate-100 animate-pulse" />
+            ))}
+          </div>
+          <div className="h-24 rounded-xl bg-slate-100 animate-pulse" />
+        </div>
+        <div className="flex-1 flex flex-col">
+          <div className="h-14 border-b border-slate-200 bg-white px-6 flex items-center justify-between">
+            <div className="h-4 w-56 rounded bg-slate-100 animate-pulse" />
+            <div className="h-8 w-28 rounded-lg bg-slate-100 animate-pulse" />
+          </div>
+          <div className="p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+            <div className="h-8 w-72 rounded bg-slate-200/70 animate-pulse" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-28 rounded-xl bg-white border border-slate-200 p-5 space-y-3">
+                  <div className="h-3 w-24 rounded bg-slate-100 animate-pulse" />
+                  <div className="h-7 w-32 rounded bg-slate-200/80 animate-pulse" />
+                </div>
+              ))}
+            </div>
+            <div className="h-64 rounded-xl bg-white border border-slate-200 animate-pulse" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -1356,10 +1469,15 @@ function ErpWorkspace() {
     return <LoginView />;
   }
 
+  const effectiveUiPreferences: UiPreferences = quickThemeOverride
+    ? { ...uiPreferences, themeMode: quickThemeOverride }
+    : uiPreferences;
+
   return (
-    <UiSettingsProvider companySettings={companySettings} uiPreferences={uiPreferences}>
+    <UiSettingsProvider companySettings={companySettings} uiPreferences={effectiveUiPreferences}>
       <ErpWorkspaceShell
         onActiveTabChange={handleActiveTabChange}
+        onQuickToggleTheme={handleQuickToggleTheme}
         data={{
           roles,
           users,

@@ -122,8 +122,8 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
       </div>
 
       {/* Tabla de eventos */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto max-h-[68vh] overflow-y-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
