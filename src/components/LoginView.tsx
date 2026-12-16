@@ -11,7 +11,6 @@ import {
   LogOut,
   Mail,
   RefreshCw,
-  UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
@@ -21,9 +20,8 @@ import {
   resolveLoginImage,
   type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
-import { INITIAL_ADMIN_USERNAME } from '../types/erp.ts';
 
-type AuthPanelMode = 'login' | 'reset' | 'bootstrap';
+type AuthPanelMode = 'login' | 'reset';
 
 export function LoginView() {
   const {
@@ -36,7 +34,6 @@ export function LoginView() {
     requestPasswordReset,
     resendVerificationEmail,
     refreshAuthSession,
-    activateInitialAdmin,
     completeMandatoryPasswordChange,
     logout,
   } = useAuth();
@@ -59,14 +56,6 @@ export function LoginView() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [pwFormError, setPwFormError] = useState<string | null>(null);
-
-  // Estado de activación inicial de administrador
-  const [bootstrapModeType, setBootstrapModeType] = useState<'real_email' | 'short_admin'>('real_email');
-  const [adminEmail, setAdminEmail] = useState('');
-  const [adminFullName, setAdminFullName] = useState('Verónica Valladares');
-  const [adminInitialPw, setAdminInitialPw] = useState('');
-  const [adminConfirmPw, setAdminConfirmPw] = useState('');
-  const [forceNextChange, setForceNextChange] = useState(false);
 
   useEffect(() => {
     const refreshAppearance = () => setLoginAppearance(readLoginAppearanceCache());
@@ -125,31 +114,6 @@ export function LoginView() {
       setInfoMessage(
         `Enviamos un enlace de recuperación a ${resetEmail.trim().toLowerCase()}. Revisa tu bandeja de entrada o carpeta de Spam.`
       );
-    } catch {
-      // Manejado en AuthContext
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleBootstrapAdminSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setInfoMessage(null);
-    clearAuthError();
-    if (adminInitialPw.length < 6) {
-      setPwFormError('La contraseña debe tener al menos 6 caracteres.');
-      return;
-    }
-    if (adminInitialPw !== adminConfirmPw) {
-      setPwFormError('Las contraseñas no coinciden.');
-      return;
-    }
-    setPwFormError(null);
-    setSubmitting(true);
-    try {
-      const targetEmail = bootstrapModeType === 'real_email' ? adminEmail : INITIAL_ADMIN_USERNAME;
-      await activateInitialAdmin(adminInitialPw, adminFullName, forceNextChange, targetEmail);
-      setPanelMode('login');
     } catch {
       // Manejado en AuthContext
     } finally {
@@ -422,17 +386,11 @@ export function LoginView() {
             isDarkDesign ? '!text-white' : 'text-slate-900'
           }`}
         >
-          {panelMode === 'bootstrap'
-            ? 'Activación inicial de Administrador'
-            : panelMode === 'reset'
-              ? 'Recuperar contraseña'
-              : 'Iniciar sesión'}
+          {panelMode === 'reset' ? 'Recuperar contraseña' : 'Iniciar sesión'}
         </h2>
-        {panelMode !== 'login' && (
+        {panelMode === 'reset' && (
           <p className={`mt-1 text-xs ${isDarkDesign ? 'text-slate-400' : 'text-slate-500'}`}>
-            {panelMode === 'bootstrap'
-              ? 'Configura por única vez el acceso principal del Administrador General.'
-              : 'Ingresa tu correo registrado para recibir un enlace de restablecimiento o creación de contraseña.'}
+            Ingresa tu correo registrado para recibir un enlace de restablecimiento o creación de contraseña.
           </p>
         )}
       </div>
@@ -594,154 +552,6 @@ export function LoginView() {
           </button>
         </form>
       )}
-
-      {panelMode === 'bootstrap' && (
-        <form onSubmit={handleBootstrapAdminSubmit} className="space-y-3.5">
-          <div
-            className={`grid grid-cols-2 gap-1.5 p-1 rounded-xl ${
-              isDarkDesign ? 'bg-slate-950/80 border border-white/10' : 'bg-slate-100'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => setBootstrapModeType('real_email')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                bootstrapModeType === 'real_email'
-                  ? isDarkDesign
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-white text-slate-900 shadow-xs'
-                  : isDarkDesign
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Correo real
-            </button>
-            <button
-              type="button"
-              onClick={() => setBootstrapModeType('short_admin')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                bootstrapModeType === 'short_admin'
-                  ? isDarkDesign
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'bg-white text-slate-900 shadow-xs'
-                  : isDarkDesign
-                    ? 'text-slate-400 hover:text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Usuario ({INITIAL_ADMIN_USERNAME})
-            </button>
-          </div>
-
-          {bootstrapModeType === 'real_email' ? (
-            <div>
-              <label className={labelClass}>Correo del Administrador General</label>
-              <input
-                type="email"
-                required
-                value={adminEmail}
-                onChange={(e) => setAdminEmail(e.target.value)}
-                placeholder="correo@empresa.com"
-                className={inputClass}
-              />
-            </div>
-          ) : (
-            <div>
-              <label className={labelClass}>Usuario Administrador</label>
-              <input type="text" disabled value={INITIAL_ADMIN_USERNAME} className={`${inputClass} opacity-75 font-mono`} />
-            </div>
-          )}
-
-          <div>
-            <label className={labelClass}>Nombre completo</label>
-            <input
-              type="text"
-              required
-              value={adminFullName}
-              onChange={(e) => setAdminFullName(e.target.value)}
-              className={inputClass}
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className={labelClass}>Contraseña inicial</label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={6}
-                  autoComplete="new-password"
-                  value={adminInitialPw}
-                  onChange={(e) => setAdminInitialPw(e.target.value)}
-                  placeholder="Mín. 6 caracteres"
-                  className={`${inputClass} pr-9`}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-            <div>
-              <label className={labelClass}>Confirmar</label>
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={6}
-                autoComplete="new-password"
-                value={adminConfirmPw}
-                onChange={(e) => setAdminConfirmPw(e.target.value)}
-                placeholder="Repite la clave"
-                className={inputClass}
-              />
-            </div>
-          </div>
-          <label
-            className={`flex items-center gap-2 text-xs cursor-pointer ${
-              isDarkDesign ? 'text-slate-300' : 'text-slate-600'
-            }`}
-          >
-            <input
-              type="checkbox"
-              checked={forceNextChange}
-              onChange={(e) => setForceNextChange(e.target.checked)}
-            />
-            <span>Solicitar cambio de contraseña en el siguiente ingreso</span>
-          </label>
-          <button type="submit" disabled={submitting} className={primaryBtnClass}>
-            {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
-            <span>{submitting ? 'Activando...' : 'Activar administrador'}</span>
-          </button>
-        </form>
-      )}
-
-      <div
-        className={`mt-6 pt-4 border-t flex items-center justify-center ${
-          isDarkDesign ? 'border-white/10' : 'border-slate-200/80'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            clearAuthError();
-            setPwFormError(null);
-            setInfoMessage(null);
-            setPanelMode((prev) => (prev === 'bootstrap' ? 'login' : 'bootstrap'));
-          }}
-          className={`text-xs font-medium underline cursor-pointer ${
-            isDarkDesign ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
-          }`}
-        >
-          {panelMode === 'bootstrap'
-            ? 'Volver al inicio de sesión'
-            : 'Primer ingreso: Activar Administrador'}
-        </button>
-      </div>
     </>
   );
 
