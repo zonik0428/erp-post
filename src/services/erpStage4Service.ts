@@ -721,7 +721,6 @@ export async function createPosSale(params: {
     throw new Error('Las cantidades del carrito deben ser mayores a cero.');
   }
 
-  let alreadyExisted = false;
   let resultSale: SaleRecord | null = null;
 
   try {
@@ -744,7 +743,6 @@ export async function createPosSale(params: {
       };
 
       const [
-        existingSnap,
         branchSnap,
         sessionSnap,
         seriesSnap,
@@ -753,7 +751,6 @@ export async function createPosSale(params: {
         packSnaps,
         directProductSnaps,
       ] = await Promise.all([
-        tx.get(saleRef),
         tx.get(branchRef),
         tx.get(sessionRef),
         tx.get(seriesRef),
@@ -768,13 +765,6 @@ export async function createPosSale(params: {
         ),
         Promise.all(directProductIds.map((productId) => readProductState(productId))),
       ]);
-
-      // 1. Verificación de idempotencia ante doble clic o reintento de red
-      if (existingSnap.exists()) {
-        alreadyExisted = true;
-        resultSale = { id: existingSnap.id, ...(existingSnap.data() as Omit<SaleRecord, 'id'>) };
-        return;
-      }
 
       // 2. Verificar sesión de caja abierta
       if (!sessionSnap.exists()) {
@@ -1289,7 +1279,7 @@ export async function createPosSale(params: {
       };
     });
 
-    if (!alreadyExisted && resultSale) {
+    if (resultSale) {
       const finalizedSale = resultSale as SaleRecord;
 
       // Registrar auditoría en segundo plano para no retrasar la emisión del comprobante en POS
@@ -1320,7 +1310,7 @@ export async function createPosSale(params: {
       throw new Error('No se pudo confirmar la venta.');
     }
 
-    return { sale: resultSale, alreadyExisted };
+    return { sale: resultSale, alreadyExisted: false };
   } catch (error) {
     if (
       error instanceof Error &&
@@ -1336,6 +1326,25 @@ export async function createPosSale(params: {
         error.message.includes('descuento'))
     ) {
       throw error;
+    }
+    try {
+      const idemSnap = await getDocs(
+        query(
+          collection(db, 'sales'),
+          where('branchCode', '==', truncate(params.branch.code, 32)),
+          where('idempotencyKey', '==', truncate(params.idempotencyKey, 64)),
+          limit(1)
+        )
+      );
+      if (!idemSnap.empty) {
+        const existingDoc = idemSnap.docs[0];
+        return {
+          sale: { id: existingDoc.id, ...(existingDoc.data() as Omit<SaleRecord, 'id'>) },
+          alreadyExisted: true,
+        };
+      }
+    } catch {
+      // Continuar con el manejo estándar del error si la consulta de idempotencia falla
     }
     handleFirestoreError(error, OperationType.WRITE, `sales/${saleId}`);
   }

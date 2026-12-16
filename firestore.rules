@@ -146,7 +146,8 @@ service cloud.firestore {
     }
 
     match /sessions/{sessionId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow get: if sessionId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.uid == request.auth.uid)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.uid == request.auth.uid);
       allow create: if sessionId.matches('^[a-zA-Z0-9_-]{1,128}$') && request.auth != null &&
         request.resource.data.keys().hasAll(['uid', 'userFullName', 'roleName', 'deviceLabel', 'status', 'startedAt', 'lastActivityAt']) &&
         request.resource.data.keys().hasOnly(['uid', 'userFullName', 'roleName', 'deviceLabel', 'status', 'startedAt', 'lastActivityAt', 'revokedByUid']) &&
@@ -163,7 +164,8 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.actorUid == request.auth.uid);
+      allow get: if logId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.actorUid == request.auth.uid)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.actorUid == request.auth.uid);
       allow create: if logId.matches('^[a-zA-Z0-9_-]{1,128}$') && request.auth != null &&
         request.resource.data.keys().hasAll(['actorUid', 'actorName', 'module', 'action', 'entityType', 'entityId', 'branchCode', 'registerCode', 'previousValues', 'newValues', 'result', 'summary', 'createdAt']) &&
         request.resource.data.keys().hasOnly(['actorUid', 'actorName', 'module', 'action', 'entityType', 'entityId', 'branchCode', 'registerCode', 'previousValues', 'newValues', 'result', 'summary', 'createdAt']) &&
@@ -175,7 +177,8 @@ service cloud.firestore {
     }
 
     match /branches/{branchId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.isActive == true);
+      allow get: if branchId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.isActive == true)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.isActive == true);
       allow create: if branchId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.keys().hasAll(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['code', 'name', 'address', 'phone', 'sunatEstablishmentCode', 'ruc', 'businessName', 'tradeName', 'fiscalAddress', 'ubigeo', 'department', 'province', 'district', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'isMain', 'isActive', 'createdAt', 'updatedAt']) &&
@@ -199,7 +202,8 @@ service cloud.firestore {
     }
 
     match /warehouses/{warehouseId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.isActive == true);
+      allow get: if warehouseId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.isActive == true)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.isActive == true);
       allow create: if warehouseId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'code', 'name', 'locationNote', 'isPrimary', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['branchId', 'branchCode', 'code', 'name', 'locationNote', 'isPrimary', 'isActive', 'createdAt', 'updatedAt']) &&
@@ -211,7 +215,8 @@ service cloud.firestore {
     }
 
     match /cash_registers/{registerId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.isActive == true);
+      allow get: if registerId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.isActive == true)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.isActive == true);
       allow create: if registerId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'code', 'name', 'status', 'assignedUserUid', 'assignedUserName', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['branchId', 'branchCode', 'code', 'name', 'status', 'assignedUserUid', 'assignedUserName', 'isActive', 'lastHeartbeatAt', 'createdAt', 'updatedAt']) &&
@@ -234,7 +239,8 @@ service cloud.firestore {
     }
 
     match /document_series/{seriesId} {
-      allow read: if isAdmin() || (request.auth != null && resource.data.isActive == true);
+      allow get: if seriesId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || resource.data.isActive == true)));
+      allow list: if isAdmin() || (request.auth != null && resource.data.isActive == true);
       allow create: if seriesId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'documentType', 'series', 'currentCorrelative', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['branchId', 'branchCode', 'documentType', 'series', 'currentCorrelative', 'isActive', 'createdAt', 'updatedAt']) &&
@@ -330,7 +336,8 @@ service cloud.firestore {
     }
 
     match /inventory_balances/{balanceId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if balanceId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if balanceId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear']) || hasPerms('compras', ['crear']) || hasPerms('productos', ['crear']) || hasPerms('pos_ventas', ['crear'])))) &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'warehouseName', 'productId', 'productCode', 'productName', 'barcode', 'quantity', 'minStock', 'averageCost', 'updatedAt']) &&
@@ -350,7 +357,8 @@ service cloud.firestore {
     }
 
     match /inventory_movements/{movementId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('productos', ['crear']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
@@ -361,7 +369,8 @@ service cloud.firestore {
     }
 
     match /stock_transfers/{transferId} {
-      allow read: if isAdmin() || hasBranch(resource.data.fromBranchCode) || hasBranch(resource.data.toBranchCode);
+      allow get: if transferId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.fromBranchCode) || hasBranch(resource.data.toBranchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.fromBranchCode) || hasBranch(resource.data.toBranchCode);
       allow create: if transferId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('inventario', ['crear']) && hasBranch(request.resource.data.fromBranchCode))) &&
         request.resource.data.keys().hasAll(['code', 'fromBranchId', 'fromBranchCode', 'fromWarehouseId', 'fromWarehouseCode', 'fromWarehouseName', 'toBranchId', 'toBranchCode', 'toWarehouseId', 'toWarehouseCode', 'toWarehouseName', 'status', 'items', 'notes', 'requestedByUid', 'requestedByName', 'authorizedByName', 'preparedByName', 'dispatchedByName', 'receivedByName', 'createdAt', 'updatedAt']) &&
@@ -401,7 +410,8 @@ service cloud.firestore {
     }
 
     match /cash_sessions/{sessionId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if sessionId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if sessionId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'registerId', 'registerCode', 'registerName', 'openedByUid', 'openedByName', 'openingAmount', 'expectedCash', 'declaredCash', 'differenceAmount', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'closingNotes', 'status', 'openedAt', 'updatedAt']) &&
@@ -419,7 +429,8 @@ service cloud.firestore {
     }
 
     match /cash_movements/{movementId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['sessionId', 'branchId', 'branchCode', 'registerId', 'registerCode', 'type', 'amount', 'reason', 'actorUid', 'actorName', 'authorizedByName', 'createdAt']) &&
@@ -431,7 +442,8 @@ service cloud.firestore {
     }
 
     match /sales/{saleId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if saleId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if saleId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['idempotencyKey', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'registerId', 'registerCode', 'sessionId', 'documentType', 'seriesId', 'series', 'correlative', 'fullNumber', 'customerId', 'customerDocType', 'customerDocNumber', 'customerName', 'sellerUid', 'sellerName', 'cashierUid', 'cashierName', 'items', 'payments', 'subtotal', 'discountTotal', 'taxTotal', 'total', 'cashReceived', 'changeAmount', 'discountAuthorizedBy', 'status', 'voidReason', 'voidedByUid', 'voidedByName', 'notes', 'createdAt', 'updatedAt']) &&
@@ -452,7 +464,8 @@ service cloud.firestore {
     }
 
     match /held_orders/{orderId} {
-      allow read: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['code', 'branchId', 'branchCode', 'sellerUid', 'sellerName', 'customerDocNumber', 'customerName', 'items', 'total', 'notes', 'status', 'createdAt', 'updatedAt']) &&
@@ -500,7 +513,8 @@ service cloud.firestore {
     }
 
     match /purchase_orders/{orderId} {
-      allow read: if isAdmin() || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode));
+      allow get: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode)))));
+      allow list: if isAdmin() || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode));
       allow create: if orderId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (hasPerms('compras', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['code', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'status', 'items', 'totalEstimatedPen', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['code', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'status', 'items', 'totalEstimatedPen', 'notes', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
@@ -514,7 +528,8 @@ service cloud.firestore {
     }
 
     match /purchases/{purchaseId} {
-      allow read: if isAdmin() || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode));
+      allow get: if purchaseId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode)))));
+      allow list: if isAdmin() || (hasPerms('compras', ['ver']) && hasBranch(resource.data.branchCode));
       allow create: if purchaseId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('compras', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['code', 'supplierId', 'supplierDocNumber', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'purchaseType', 'documentType', 'documentNumber', 'currency', 'exchangeRate', 'prorationMethod', 'extraCosts', 'items', 'subtotalGoodsPen', 'extraCostsTotalPen', 'totalLandedPen', 'orderId', 'status', 'notes', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
@@ -535,7 +550,8 @@ service cloud.firestore {
     }
 
     match /supplier_returns/{returnId} {
-      allow read: if isAdmin() || ((hasPerms('compras', ['ver']) || hasPerms('inventario', ['ver'])) && hasBranch(resource.data.branchCode));
+      allow get: if returnId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || ((hasPerms('compras', ['ver']) || hasPerms('inventario', ['ver'])) && hasBranch(resource.data.branchCode)))));
+      allow list: if isAdmin() || ((hasPerms('compras', ['ver']) || hasPerms('inventario', ['ver'])) && hasBranch(resource.data.branchCode));
       allow create: if returnId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || ((hasPerms('compras', ['crear']) || hasPerms('inventario', ['crear'])) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['code', 'purchaseId', 'purchaseCode', 'supplierId', 'supplierName', 'branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'items', 'totalPen', 'reason', 'actorUid', 'actorName', 'createdAt']) &&
@@ -545,7 +561,8 @@ service cloud.firestore {
     }
 
     match /sunat_documents/{docId} {
-      allow read: if isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('facturacion_sunat', ['ver']) || hasPerms('pos_ventas', ['ver'])));
+      allow get: if docId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || (hasBranch(resource.data.branchCode) && (hasPerms('facturacion_sunat', ['ver']) || hasPerms('pos_ventas', ['ver']))))));
+      allow list: if isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('facturacion_sunat', ['ver']) || hasPerms('pos_ventas', ['ver'])));
       allow create: if docId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('facturacion_sunat', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear'])))) &&
         request.resource.data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
