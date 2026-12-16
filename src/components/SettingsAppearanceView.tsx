@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CreditCard,
   FileCode2,
+  Image as ImageIcon,
   Laptop,
   LayoutGrid,
   Lock,
@@ -16,12 +17,14 @@ import {
   Palette,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   Shield,
   ShieldCheck,
   Sliders,
   Sparkles,
   Sun,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
@@ -33,6 +36,13 @@ import {
   useUiSettings,
 } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
+import { compressImageFileToDataUrl } from '../lib/imageUtils.ts';
+import {
+  LOGIN_DESIGN_OPTIONS,
+  normalizeLoginDesign,
+  resolveLoginImage,
+  sanitizeLoginImageUrl,
+} from '../lib/loginAppearance.ts';
 import {
   fetchSunatServerStatus,
   saveBranchCardSurchargeRule,
@@ -54,6 +64,7 @@ import {
   type UiCardStyle,
   type UiDensity,
   type UiFontScale,
+  type UiLoginDesign,
   type UiPosCardSize,
   type UiPosGridColumns,
   type UiPreferences,
@@ -259,6 +270,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     showClockLima: uiPreferences.showClockLima,
     posGridColumns: uiPreferences.posGridColumns || 'auto',
     posCardSize: uiPreferences.posCardSize || 'large',
+    loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
+    loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
+    loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
+    loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
   });
   const [customHexDraft, setCustomHexDraft] = useState<string>(
     normalizeHexColor(uiPreferences.customAccentHex, '#2563eb')
@@ -266,6 +281,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [darkHoverHexDraft, setDarkHoverHexDraft] = useState<string>(
     normalizeHexColor(uiPreferences.darkSidebarHoverHex, '#1e293b')
   );
+  const [uploadingLoginDesign, setUploadingLoginDesign] = useState<UiLoginDesign | null>(null);
+  const [loginImageError, setLoginImageError] = useState<string | null>(null);
 
   useEffect(() => {
     setCompanyForm({
@@ -342,6 +359,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       showClockLima: uiPreferences.showClockLima,
       posGridColumns: uiPreferences.posGridColumns || 'auto',
       posCardSize: uiPreferences.posCardSize || 'large',
+      loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
+      loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
+      loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
+      loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
     });
     setCustomHexDraft(nextAccentHex);
     setDarkHoverHexDraft(nextHoverHex);
@@ -536,6 +557,28 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       ? 'erp-preview-accent-swatch erp-swatch'
       : ACCENT_OPTIONS.find((a) => a.id === uiForm.accentColor)?.swatch || 'bg-slate-900';
 
+  const activeLoginDesignMeta =
+    LOGIN_DESIGN_OPTIONS.find((opt) => opt.id === normalizeLoginDesign(uiForm.loginDesign)) ||
+    LOGIN_DESIGN_OPTIONS[0];
+
+  const handleUploadLoginImage = async (
+    design: UiLoginDesign,
+    field: 'loginImageGlassUrl' | 'loginImageSplitUrl' | 'loginImageDarkUrl',
+    file: File | null
+  ) => {
+    if (!file || !canEdit) return;
+    setLoginImageError(null);
+    setUploadingLoginDesign(design);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 960, 52000);
+      setUiForm((prev) => ({ ...prev, [field]: dataUrl }));
+    } catch (err) {
+      setLoginImageError(extractReadableError(err));
+    } finally {
+      setUploadingLoginDesign(null);
+    }
+  };
+
   const settingsCards: Array<{
     id: Exclude<SettingsSection, 'hub'>;
     title: string;
@@ -547,9 +590,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   }> = [
     {
       id: 'appearance_theme',
-      title: 'Colores, Modo Oscuro y Tema',
+      title: 'Colores, Tema y Pantalla de Login',
       description:
-        'Modo oscuro total (claro, oscuro o automático), estilo y fondo de tarjetas (blanco puro, gris suave, alto contraste o tinte acento), efectos de elevación y zoom, colores y tipografía.',
+        'Diseño del inicio de sesión con foto personalizable, modo oscuro total, estilo de tarjetas, colores institucionales y tipografía.',
       badge: 'Personalización Visual',
       icon: <Palette className="w-5 h-5 text-indigo-700" />,
       accentBg: 'bg-indigo-50 border-indigo-200/70',
@@ -559,7 +602,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           : uiForm.themeMode === 'auto'
             ? 'Auto (Sistema)'
             : 'Modo Claro'
-      } · ${activeAccentLabel} · Escala ${uiForm.fontScale === 'large' ? '15px' : '14px'}`,
+      } · Login ${activeLoginDesignMeta.label} · ${activeAccentLabel}`,
     },
     {
       id: 'appearance_pos',
@@ -1488,6 +1531,254 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     {opt.label}
                   </button>
                 ))}
+              </div>
+            </div>
+          </div>
+
+          {/* DISEÑO DE PANTALLA DE INICIO DE SESIÓN (LOGIN) */}
+          <div className="pt-5 border-t border-slate-200 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                  <ImageIcon className="w-4 h-4 text-emerald-700" />
+                  Pantalla de Inicio de Sesión (Login)
+                </h2>
+                <p className="text-slate-500 mt-0.5">
+                  Elige el diseño de ingreso entre las 3 opciones disponibles y personaliza la imagen de empresa de cada una.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono font-semibold px-2.5 py-1 rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0 self-start sm:self-auto">
+                Activo: {activeLoginDesignMeta.label}
+              </span>
+            </div>
+
+            {loginImageError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center justify-between gap-2">
+                <span>{loginImageError}</span>
+                <button
+                  type="button"
+                  onClick={() => setLoginImageError(null)}
+                  className="underline cursor-pointer shrink-0"
+                >
+                  Cerrar
+                </button>
+              </div>
+            )}
+
+            {/* 3 tarjetas de selección de diseño */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {LOGIN_DESIGN_OPTIONS.map((opt) => {
+                const selected = normalizeLoginDesign(uiForm.loginDesign) === opt.id;
+                const resolved = resolveLoginImage(opt.id, uiForm);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => setUiForm((p) => ({ ...p, loginDesign: opt.id }))}
+                    className={`group rounded-2xl border p-3.5 text-left transition-all cursor-pointer flex flex-col gap-3 ${
+                      selected
+                        ? 'border-slate-900 ring-2 ring-slate-900/15 bg-slate-50'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:-translate-y-0.5'
+                    }`}
+                  >
+                    {/* Mini vista previa del diseño elegido */}
+                    <div className="relative h-32 w-full rounded-xl overflow-hidden border border-slate-200/80 bg-slate-900">
+                      {opt.id === 'glass_blur' && (
+                        <>
+                          <img
+                            src={resolved.src}
+                            alt={opt.label}
+                            referrerPolicy="no-referrer"
+                            className="absolute inset-0 w-full h-full object-cover scale-110 blur-[3px] brightness-75"
+                          />
+                          <div className="relative h-full w-full flex items-center justify-center p-3">
+                            <div className="w-36 rounded-xl bg-white/85 backdrop-blur-md border border-white/60 shadow-md p-2.5 space-y-1.5">
+                              <div className="h-2 w-16 rounded bg-slate-800/80 mx-auto" />
+                              <div className="h-3 rounded bg-white/90 border border-slate-200" />
+                              <div className="h-3 rounded bg-white/90 border border-slate-200" />
+                              <div className="h-4 rounded bg-slate-900 text-[8px] font-semibold text-white flex items-center justify-center">
+                                Ingresar
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {opt.id === 'split_photo' && (
+                        <div className="grid grid-cols-12 h-full w-full">
+                          <div className="col-span-6 relative h-full overflow-hidden">
+                            <img
+                              src={resolved.src}
+                              alt={opt.label}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent flex items-end p-2">
+                              <span className="text-[8px] font-semibold text-white leading-tight truncate">
+                                Verónica Valladares
+                              </span>
+                            </div>
+                          </div>
+                          <div className="col-span-6 bg-white p-2.5 flex flex-col justify-center gap-1.5">
+                            <div className="h-2 w-14 rounded bg-slate-800" />
+                            <div className="h-2.5 rounded bg-slate-100 border border-slate-200" />
+                            <div className="h-2.5 rounded bg-slate-100 border border-slate-200" />
+                            <div className="h-3.5 rounded bg-slate-900 text-[7px] font-semibold text-white flex items-center justify-center">
+                              Ingresar
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {opt.id === 'dark_aurora' && (
+                        <div className="relative h-full w-full bg-[#060b16] flex items-center justify-center p-3 overflow-hidden">
+                          <div className="absolute -top-6 -left-6 w-24 h-24 rounded-full bg-emerald-500/25 blur-xl" />
+                          <div className="absolute -bottom-6 -right-6 w-24 h-24 rounded-full bg-sky-500/20 blur-xl" />
+                          <div className="relative w-36 rounded-xl bg-slate-900/85 border border-white/15 p-2.5 space-y-1.5">
+                            <img
+                              src={resolved.src}
+                              alt={opt.label}
+                              referrerPolicy="no-referrer"
+                              className="w-6 h-6 rounded-lg object-cover mx-auto ring-1 ring-emerald-400/50"
+                            />
+                            <div className="h-2.5 rounded bg-slate-800 border border-slate-700" />
+                            <div className="h-3.5 rounded bg-emerald-500 text-[8px] font-semibold text-slate-950 flex items-center justify-center">
+                              Ingresar
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-950/75 text-white backdrop-blur-xs">
+                        {opt.optionNumber}
+                      </span>
+                      {selected && (
+                        <span className="absolute top-2 right-2 w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center shadow">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+
+                    <div>
+                      <span className="font-semibold text-slate-900 block">{opt.label}</span>
+                      <span className="text-[11px] text-slate-500 block mt-1 leading-snug">
+                        {opt.subtitle}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Imagen personalizada independiente por diseño */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-900">
+                  Imagen de empresa por diseño (configurable independientemente)
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Sube una foto desde tu PC o pega un enlace para cada diseño. Si no subes una imagen, se usará la fotografía corporativa predeterminada.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                {LOGIN_DESIGN_OPTIONS.map((opt) => {
+                  const customValue = sanitizeLoginImageUrl(uiForm[opt.imageField]);
+                  const resolved = resolveLoginImage(opt.id, uiForm);
+                  const isBusy = uploadingLoginDesign === opt.id;
+                  const isActiveDesign = normalizeLoginDesign(uiForm.loginDesign) === opt.id;
+
+                  return (
+                    <div
+                      key={opt.id}
+                      className={`rounded-xl bg-white border p-3.5 space-y-3 ${
+                        isActiveDesign ? 'border-slate-900/50 shadow-xs' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 text-xs truncate">
+                          {opt.imageLabel}
+                        </span>
+                        <span
+                          className={`text-[10px] font-medium px-2 py-0.5 rounded shrink-0 ${
+                            resolved.isCustom
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {resolved.isCustom ? 'Personalizada' : 'Predeterminada'}
+                        </span>
+                      </div>
+
+                      <div className="relative h-24 w-full rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
+                        <img
+                          src={resolved.src}
+                          alt={opt.imageLabel}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+
+                      <p className="text-[11px] text-slate-500 leading-snug">{opt.imageHint}</p>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-medium text-slate-800 hover:bg-slate-50 transition-colors ${
+                            canEdit && !isBusy ? 'cursor-pointer' : 'opacity-50 pointer-events-none'
+                          }`}
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{isBusy ? 'Procesando...' : 'Subir foto'}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            disabled={!canEdit || isBusy}
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0] ?? null;
+                              void handleUploadLoginImage(opt.id, opt.imageField, file);
+                              e.currentTarget.value = '';
+                            }}
+                          />
+                        </label>
+
+                        {resolved.isCustom && (
+                          <button
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => setUiForm((p) => ({ ...p, [opt.imageField]: '' }))}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Restaurar
+                          </button>
+                        )}
+                      </div>
+
+                      <div>
+                        <input
+                          type="url"
+                          disabled={!canEdit}
+                          value={customValue.startsWith('data:') ? '' : customValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setUiForm((p) => ({
+                              ...p,
+                              [opt.imageField]: val.trim(),
+                            }));
+                          }}
+                          placeholder={
+                            customValue.startsWith('data:')
+                              ? 'Foto subida desde tu equipo'
+                              : 'O pega URL https://...'
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] text-slate-800 placeholder:text-slate-400"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

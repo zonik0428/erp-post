@@ -1010,6 +1010,7 @@ export type UiFontScale = 'normal' | 'large';
 export type UiBorderRadius = 'sharp' | 'standard' | 'rounded';
 export type UiPosGridColumns = 'auto' | '3' | '4' | '5' | '6';
 export type UiPosCardSize = 'compact' | 'standard' | 'large';
+export type UiLoginDesign = 'glass_blur' | 'split_photo' | 'dark_aurora';
 
 export interface UiPreferences {
   accentColor: UiAccentColor;
@@ -1028,6 +1029,10 @@ export interface UiPreferences {
   showClockLima: boolean;
   posGridColumns: UiPosGridColumns;
   posCardSize: UiPosCardSize;
+  loginDesign?: UiLoginDesign;
+  loginImageGlassUrl?: string;
+  loginImageSplitUrl?: string;
+  loginImageDarkUrl?: string;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
 }
@@ -1049,6 +1054,10 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   showClockLima: true,
   posGridColumns: 'auto',
   posCardSize: 'large',
+  loginDesign: 'glass_blur',
+  loginImageGlassUrl: '',
+  loginImageSplitUrl: '',
+  loginImageDarkUrl: '',
 };
 
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'> = {

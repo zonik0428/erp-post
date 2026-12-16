@@ -586,7 +586,7 @@ service cloud.firestore {
           (
             docId == 'ui_preferences' &&
             request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'updatedByUid', 'updatedAt']) &&
             request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
             request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
             (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
@@ -596,6 +596,10 @@ service cloud.firestore {
             (!('themeMode' in request.resource.data) || request.resource.data.themeMode in ['light', 'dark', 'auto']) &&
             (!('cardStyle' in request.resource.data) || request.resource.data.cardStyle in ['pure_white', 'soft_gray', 'high_contrast', 'accent_tint']) &&
             (!('interactiveHoverEffects' in request.resource.data) || request.resource.data.interactiveHoverEffects is bool) &&
+            (!('loginDesign' in request.resource.data) || request.resource.data.loginDesign in ['glass_blur', 'split_photo', 'dark_aurora']) &&
+            (!('loginImageGlassUrl' in request.resource.data) || (request.resource.data.loginImageGlassUrl is string && request.resource.data.loginImageGlassUrl.size() <= 90000)) &&
+            (!('loginImageSplitUrl' in request.resource.data) || (request.resource.data.loginImageSplitUrl is string && request.resource.data.loginImageSplitUrl.size() <= 90000)) &&
+            (!('loginImageDarkUrl' in request.resource.data) || (request.resource.data.loginImageDarkUrl is string && request.resource.data.loginImageDarkUrl.size() <= 90000)) &&
             request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
           )
         );

@@ -3,6 +3,7 @@ import {
   BarChart3,
   Boxes,
   Building2,
+  CheckCircle2,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -1050,6 +1051,21 @@ function ErpWorkspaceShell({
 
 function ErpWorkspace() {
   const { screenState, profile, role, can } = useAuth();
+  const prevScreenStateRef = useRef(screenState);
+  const [showWelcomeTransition, setShowWelcomeTransition] = useState(false);
+
+  useEffect(() => {
+    const prev = prevScreenStateRef.current;
+    prevScreenStateRef.current = screenState;
+    if (prev !== 'ready' && prev !== 'loading' && screenState === 'ready') {
+      setShowWelcomeTransition(true);
+      const timer = window.setTimeout(() => setShowWelcomeTransition(false), 720);
+      return () => window.clearTimeout(timer);
+    }
+    if (screenState !== 'ready') {
+      setShowWelcomeTransition(false);
+    }
+  }, [screenState]);
 
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<WorkspaceTab, boolean>>>(() => {
     try {
@@ -1542,41 +1558,63 @@ function ErpWorkspace() {
 
   return (
     <UiSettingsProvider companySettings={companySettings} uiPreferences={effectiveUiPreferences}>
-      <ErpWorkspaceShell
-        onActiveTabChange={handleActiveTabChange}
-        onQuickToggleTheme={handleQuickToggleTheme}
-        data={{
-          roles,
-          users,
-          supervisorPins,
-          sessions,
-          auditLogs,
-          branches,
-          warehouses,
-          registers,
-          seriesList,
-          categories,
-          brands,
-          products,
-          productPacks,
-          branchConfigs,
-          priceHistory,
-          balances,
-          movements,
-          transfers,
-          customers,
-          cashSessions,
-          cashMovements,
-          sales,
-          heldOrders,
-          suppliers,
-          purchaseOrders,
-          purchases,
-          supplierReturns,
-          sunatDocuments,
-          syncError,
-        }}
-      />
+      <div className="erp-workspace-enter">
+        <ErpWorkspaceShell
+          onActiveTabChange={handleActiveTabChange}
+          onQuickToggleTheme={handleQuickToggleTheme}
+          data={{
+            roles,
+            users,
+            supervisorPins,
+            sessions,
+            auditLogs,
+            branches,
+            warehouses,
+            registers,
+            seriesList,
+            categories,
+            brands,
+            products,
+            productPacks,
+            branchConfigs,
+            priceHistory,
+            balances,
+            movements,
+            transfers,
+            customers,
+            cashSessions,
+            cashMovements,
+            sales,
+            heldOrders,
+            suppliers,
+            purchaseOrders,
+            purchases,
+            supplierReturns,
+            sunatDocuments,
+            syncError,
+          }}
+        />
+      </div>
+      {showWelcomeTransition && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-[100] pointer-events-none bg-slate-950/75 backdrop-blur-md flex items-center justify-center erp-welcome-overlay print:hidden"
+        >
+          <div className="erp-welcome-badge px-8 py-6 rounded-3xl bg-white/95 dark:bg-slate-900/95 border border-white/40 dark:border-slate-700/80 shadow-2xl flex flex-col items-center text-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div>
+              <p className="text-base font-semibold text-slate-900 dark:text-white">
+                ¡Bienvenido, {profile.fullName}!
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Ingresando al sistema...
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </UiSettingsProvider>
   );
 }

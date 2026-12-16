@@ -507,6 +507,111 @@ table tbody tr {
   animation: erpPanelEnter 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Animaciones de Login e Ingreso al ERP */
+@keyframes erpLoginCardEnter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes erpLoginShake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(5px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes erpBtnShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+@keyframes erpWelcomeOverlayFade {
+  0% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes erpWelcomeBadgePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(8px);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.03) translateY(-4px);
+  }
+}
+
+@keyframes erpWorkspaceEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.erp-login-card-enter {
+  animation: erpLoginCardEnter 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.erp-login-shake {
+  animation: erpLoginShake 340ms ease-in-out;
+}
+
+.erp-btn-shimmer {
+  animation: erpBtnShimmer 1.15s ease-in-out infinite;
+}
+
+.erp-welcome-overlay {
+  animation: erpWelcomeOverlayFade 700ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.erp-welcome-badge {
+  animation: erpWelcomeBadgePop 700ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.erp-workspace-enter {
+  animation: erpWorkspaceEnter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 /* ============================================================
    EFECTO INTERACTIVO DE ZOOM Y ELEVACIÓN EN BARRA LATERAL Y CARDS
    ============================================================ */
@@ -554,7 +659,13 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .erp-panel-enter {
+  .erp-panel-enter,
+  .erp-login-card-enter,
+  .erp-login-shake,
+  .erp-btn-shimmer,
+  .erp-welcome-overlay,
+  .erp-welcome-badge,
+  .erp-workspace-enter {
     animation: none !important;
   }
   .erp-nav-item,

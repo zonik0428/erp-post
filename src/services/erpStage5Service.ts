@@ -17,6 +17,11 @@ import { sha256Hex } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
+  normalizeLoginDesign,
+  sanitizeLoginImageUrl,
+  writeLoginAppearanceCache,
+} from '../lib/loginAppearance.ts';
+import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
   PAYMENT_METHOD_OPTIONS,
@@ -396,6 +401,7 @@ export function subscribeUiPreferences(
   const emitMerged = () => {
     const localOverride = readLocalUiPrefsOverride();
     if (!localOverride) {
+      writeLoginAppearanceCache(latestRemote);
       onData(latestRemote);
       return;
     }
@@ -404,16 +410,20 @@ export function subscribeUiPreferences(
       typeof latestRemote.customAccentHex === 'string' ||
       typeof latestRemote.darkSidebarHoverHex === 'string' ||
       typeof latestRemote.sidebarBlurPx === 'number' ||
-      typeof latestRemote.sidebarTransparency === 'number';
+      typeof latestRemote.sidebarTransparency === 'number' ||
+      typeof latestRemote.loginDesign === 'string';
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
+      writeLoginAppearanceCache(latestRemote);
       onData(latestRemote);
       return;
     }
-    onData({
+    const merged: UiPreferences = {
       ...latestRemote,
       ...localOverride.fields,
-    });
+    };
+    writeLoginAppearanceCache(merged);
+    onData(merged);
   };
 
   const onLocalUpdate = () => emitMerged();
@@ -2642,6 +2652,17 @@ export async function saveUiPreferences(params: {
   const cleanSubtitle = truncate(params.prefs.brandSubtitle || 'Plataforma Comercial Multi-Sede', 80);
   const posGridColumns = params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns;
   const posCardSize = params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize;
+  const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
+  const loginImageGlassUrl = sanitizeLoginImageUrl(params.prefs.loginImageGlassUrl);
+  const loginImageSplitUrl = sanitizeLoginImageUrl(params.prefs.loginImageSplitUrl);
+  const loginImageDarkUrl = sanitizeLoginImageUrl(params.prefs.loginImageDarkUrl);
+
+  writeLoginAppearanceCache({
+    loginDesign,
+    loginImageGlassUrl,
+    loginImageSplitUrl,
+    loginImageDarkUrl,
+  });
 
   const effectiveUid = auth.currentUser?.uid || params.actorUid;
   const ref = doc(db, 'company_settings', 'ui_preferences');
@@ -2662,6 +2683,10 @@ export async function saveUiPreferences(params: {
     showClockLima: Boolean(params.prefs.showClockLima),
     posGridColumns,
     posCardSize,
+    loginDesign,
+    loginImageGlassUrl,
+    loginImageSplitUrl,
+    loginImageDarkUrl,
     updatedByUid: effectiveUid,
     updatedAt: serverTimestamp(),
   };
@@ -2719,6 +2744,10 @@ export async function saveUiPreferences(params: {
           sidebarTheme: params.prefs.sidebarTheme,
           sidebarBlurPx,
           sidebarTransparency,
+          loginDesign,
+          loginImageGlassUrl,
+          loginImageSplitUrl,
+          loginImageDarkUrl,
         });
       } catch (secondErr) {
         if (!isFirestorePermissionDenied(secondErr)) {
@@ -2737,6 +2766,10 @@ export async function saveUiPreferences(params: {
           interactiveHoverEffects,
           posGridColumns,
           posCardSize,
+          loginDesign,
+          loginImageGlassUrl,
+          loginImageSplitUrl,
+          loginImageDarkUrl,
         });
       }
     }
@@ -2763,10 +2796,11 @@ export async function saveUiPreferences(params: {
         density: params.prefs.density,
         posGridColumns,
         posCardSize,
+        loginDesign,
         cloudSyncedAll,
       },
       result: 'success',
-      summary: `Apariencia actualizada (tema ${themeMode}, barra ${params.prefs.sidebarTheme}, hover ${darkSidebarHoverHex}).`,
+      summary: `Apariencia actualizada (tema ${themeMode}, barra ${params.prefs.sidebarTheme}, login ${loginDesign}).`,
     });
 
     return { cloudSyncedAll };

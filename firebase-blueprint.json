@@ -760,6 +760,10 @@
         "showClockLima": { "type": "boolean" },
         "posGridColumns": { "type": "string", "enum": ["auto", "3", "4", "5", "6"] },
         "posCardSize": { "type": "string", "enum": ["compact", "standard", "large"] },
+        "loginDesign": { "type": "string", "enum": ["glass_blur", "split_photo", "dark_aurora"] },
+        "loginImageGlassUrl": { "type": "string", "maxLength": 90000 },
+        "loginImageSplitUrl": { "type": "string", "maxLength": 90000 },
+        "loginImageDarkUrl": { "type": "string", "maxLength": 90000 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
