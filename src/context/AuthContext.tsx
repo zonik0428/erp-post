@@ -1,9 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
-  GoogleAuthProvider,
   onAuthStateChanged,
   signInWithEmailAndPassword,
-  signInWithPopup,
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
@@ -54,7 +52,6 @@ interface AuthContextValue {
   hasPasswordAuth: boolean;
   clearAuthError: () => void;
   loginWithUsernamePassword: (identifier: string, password: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
   requestPasswordReset: (emailOrIdentifier: string) => Promise<void>;
   resendVerificationEmail: () => Promise<void>;
   refreshAuthSession: () => Promise<void>;
@@ -305,34 +302,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [failedAttempts, lockoutUntilMs, hydrateUser]
   );
 
-  const loginWithGoogle = useCallback(async () => {
-    setAuthError(null);
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    try {
-      const cred = await signInWithPopup(auth, provider);
-      setFailedAttempts(0);
-      setLockoutUntilMs(0);
-      await hydrateUser(cred.user, { reuseTabSession: false });
-    } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      let friendly = extractReadableError(err);
-      if (raw.includes('popup-closed-by-user')) {
-        friendly = 'Se cerró la ventana de Google antes de completar el ingreso.';
-      } else if (raw.includes('popup-blocked')) {
-        friendly = 'El navegador bloqueó la ventana emergente de Google. Permite popups para este sitio o ingresa con correo y contraseña.';
-      } else if (raw.includes('unauthorized-domain')) {
-        friendly =
-          'El inicio con Google requiere usar localhost o un dominio HTTPS autorizado en Firebase Console. En red local por IP (http://192.168.x.x), inicia sesión con tu correo y contraseña.';
-      } else if (raw.includes('operation-not-allowed')) {
-        friendly =
-          'El proveedor Google aún no está habilitado en Firebase Console > Authentication > Sign-in method.';
-      }
-      setAuthError(friendly);
-      throw new Error(friendly);
-    }
-  }, [hydrateUser]);
-
   const requestPasswordReset = useCallback(async (emailOrIdentifier: string) => {
     setAuthError(null);
     const trimmed = emailOrIdentifier.trim().toLowerCase();
@@ -471,7 +440,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         hasPasswordAuth,
         clearAuthError,
         loginWithUsernamePassword,
-        loginWithGoogle,
         requestPasswordReset,
         resendVerificationEmail,
         refreshAuthSession,

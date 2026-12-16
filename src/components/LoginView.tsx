@@ -21,30 +21,7 @@ import {
   resolveLoginImage,
   type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
-import { INITIAL_ADMIN_USERNAME, OWNER_ADMIN_EMAIL } from '../types/erp.ts';
-
-function GoogleMarkIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3.01h3.88c2.27-2.09 3.54-5.17 3.54-8.88Z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.88-3.01c-1.07.72-2.44 1.15-4.05 1.15-3.11 0-5.75-2.1-6.69-4.93H1.3v3.1A12 12 0 0 0 12 24Z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.31 14.3A7.2 7.2 0 0 1 4.94 12c0-.8.14-1.57.37-2.3V6.6H1.3A12 12 0 0 0 0 12c0 1.94.46 3.77 1.3 5.4l4.01-3.1Z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.3 6.6l4.01 3.1C6.25 6.87 8.89 4.77 12 4.77Z"
-      />
-    </svg>
-  );
-}
+import { INITIAL_ADMIN_USERNAME } from '../types/erp.ts';
 
 type AuthPanelMode = 'login' | 'reset' | 'bootstrap';
 
@@ -56,7 +33,6 @@ export function LoginView() {
     authError,
     clearAuthError,
     loginWithUsernamePassword,
-    loginWithGoogle,
     requestPasswordReset,
     resendVerificationEmail,
     refreshAuthSession,
@@ -76,7 +52,6 @@ export function LoginView() {
   const [showPassword, setShowPassword] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [shakeOnError, setShakeOnError] = useState(false);
 
@@ -87,7 +62,7 @@ export function LoginView() {
 
   // Estado de activación inicial de administrador
   const [bootstrapModeType, setBootstrapModeType] = useState<'real_email' | 'short_admin'>('real_email');
-  const [adminEmail, setAdminEmail] = useState(OWNER_ADMIN_EMAIL);
+  const [adminEmail, setAdminEmail] = useState('');
   const [adminFullName, setAdminFullName] = useState('Verónica Valladares');
   const [adminInitialPw, setAdminInitialPw] = useState('');
   const [adminConfirmPw, setAdminConfirmPw] = useState('');
@@ -134,20 +109,6 @@ export function LoginView() {
       // Manejado en AuthContext
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setInfoMessage(null);
-    setPwFormError(null);
-    clearAuthError();
-    setGoogleSubmitting(true);
-    try {
-      await loginWithGoogle();
-    } catch {
-      // Manejado en AuthContext
-    } finally {
-      setGoogleSubmitting(false);
     }
   };
 
@@ -419,7 +380,7 @@ export function LoginView() {
           : 'Usuario sin perfil activo';
     const message =
       screenState === 'no_account'
-        ? `La credencial (${firebaseUser.email || 'sin correo'}) no tiene un perfil asignado en la base de datos. Si eres trabajador, solicita al Administrador General que registre tu usuario en Personal. Si eres el propietario, inicia con Google usando ${OWNER_ADMIN_EMAIL}.`
+        ? `La credencial (${firebaseUser.email || 'sin correo'}) no tiene un perfil activo asignado en la base de datos. Solicita al Administrador General que registre o habilite tu usuario en Personal.`
         : 'Tu usuario ha sido bloqueado o desactivado. Comunícate con el Administrador General para restablecer el acceso.';
 
     return renderBackdropLayer(
@@ -453,10 +414,6 @@ export function LoginView() {
     ? 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-950 bg-emerald-400 rounded-xl hover:bg-emerald-300 active:scale-[0.985] disabled:opacity-75 transition-all shadow-lg shadow-emerald-500/20 cursor-pointer whitespace-nowrap'
     : 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 active:scale-[0.985] disabled:opacity-75 transition-all shadow-md shadow-slate-900/15 cursor-pointer whitespace-nowrap';
 
-  const googleBtnClass = isDarkDesign
-    ? 'w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-slate-100 bg-white/5 border border-white/15 rounded-xl hover:bg-white/10 active:scale-[0.985] disabled:opacity-60 transition-all cursor-pointer whitespace-nowrap'
-    : 'w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white/95 border border-slate-300/90 rounded-xl hover:bg-slate-50 active:scale-[0.985] disabled:opacity-60 transition-all cursor-pointer whitespace-nowrap';
-
   const renderFormBody = () => (
     <>
       <div className={design === 'split_photo' ? 'mb-6' : 'mb-6 text-center'}>
@@ -475,7 +432,7 @@ export function LoginView() {
           <p className={`mt-1 text-xs ${isDarkDesign ? 'text-slate-400' : 'text-slate-500'}`}>
             {panelMode === 'bootstrap'
               ? 'Configura por única vez el acceso principal del Administrador General.'
-              : 'Ingresa tu correo registrado para recibir un enlace de restablecimiento.'}
+              : 'Ingresa tu correo registrado para recibir un enlace de restablecimiento o creación de contraseña.'}
           </p>
         )}
       </div>
@@ -576,7 +533,7 @@ export function LoginView() {
 
             <button
               type="submit"
-              disabled={submitting || googleSubmitting}
+              disabled={submitting}
               className={primaryBtnClass}
             >
               {submitting && (
@@ -598,43 +555,6 @@ export function LoginView() {
               )}
             </button>
           </form>
-
-          <div className="relative py-1.5">
-            <div className="absolute inset-0 flex items-center">
-              <div
-                className={`w-full border-t ${
-                  isDarkDesign ? 'border-white/10' : 'border-slate-200/80'
-                }`}
-              />
-            </div>
-            <div className="relative flex justify-center text-[11px]">
-              <span
-                className={`px-2.5 rounded-full ${
-                  isDarkDesign
-                    ? 'bg-slate-900 text-slate-400'
-                    : design === 'glass_blur'
-                      ? 'bg-white/80 text-slate-500'
-                      : 'bg-white text-slate-400'
-                }`}
-              >
-                o
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={submitting || googleSubmitting}
-            onClick={() => void handleGoogleLogin()}
-            className={googleBtnClass}
-          >
-            {googleSubmitting ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <GoogleMarkIcon />
-            )}
-            <span>{googleSubmitting ? 'Conectando...' : 'Continuar con Google'}</span>
-          </button>
         </div>
       )}
 
@@ -722,7 +642,7 @@ export function LoginView() {
                 required
                 value={adminEmail}
                 onChange={(e) => setAdminEmail(e.target.value)}
-                placeholder={OWNER_ADMIN_EMAIL}
+                placeholder="correo@empresa.com"
                 className={inputClass}
               />
             </div>
