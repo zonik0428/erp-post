@@ -42,12 +42,14 @@ import {
   batchDeleteUnusedProducts,
   batchSetProductsActive,
   countProductsForScope,
+  deleteCatalogProductsBatchChunked,
   downloadProductsImportTemplateExcel,
   exportProductsCatalogExcel,
   fetchFilteredProductsServer,
   fetchProductsPage,
   importProductsChunked,
   initializeBaseCategoriesAndBrands,
+  matchWarehouseByInput,
   parseProductsSpreadsheetFile,
   recordInventoryMovement,
   saveBranchProductConfig,
@@ -55,6 +57,7 @@ import {
   saveCategory,
   saveProduct,
   searchProductsServer,
+  type BulkLotDeleteProgress,
   type ChunkedImportProgress,
   type ParsedImportProductRow,
 } from '../services/erpStage3Service.ts';
@@ -370,12 +373,20 @@ export function CatalogProductsView({
   const [importProgress, setImportProgress] = useState<ChunkedImportProgress | null>(null);
   const [pausedAtIndex, setPausedAtIndex] = useState<number | null>(null);
   const [importErrors, setImportErrors] = useState<{ rowNumber: number; sku: string; message: string }[]>([]);
+  const [importDefaultWarehouseId, setImportDefaultWarehouseId] = useState('');
+  const [importExistingStockMode, setImportExistingStockMode] = useState<'set' | 'add'>('set');
   const shouldPauseRef = useRef(false);
 
   // Selección múltiple, acciones masivas y generador de etiquetas de código de barras
   const [selectedLabelProductIds, setSelectedLabelProductIds] = useState<string[]>([]);
   const [bulkProcessing, setBulkProcessing] = useState(false);
   const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [lotDeleteModalOpen, setLotDeleteModalOpen] = useState(false);
+  const [lotDeleteScope, setLotDeleteScope] = useState<'all' | 'filtered'>('all');
+  const [lotDeleteClearStock, setLotDeleteClearStock] = useState(false);
+  const [lotDeleteRunning, setLotDeleteRunning] = useState(false);
+  const [lotDeleteProgress, setLotDeleteProgress] = useState<BulkLotDeleteProgress | null>(null);
+  const lotDeletePauseRef = useRef(false);
   const [bulkReport, setBulkReport] = useState<{
     deletedNames: string[];
     blocked: { product: Product; reason: string }[];
@@ -870,6 +881,98 @@ export function CatalogProductsView({
     }
   };
 
+  const hasActiveCatalogFilter =
+    searchTerm.trim() !== '' ||
+    categoryFilter !== 'all' ||
+    brandFilter !== 'all' ||
+    scopeFilter !== 'all' ||
+    statusFilter !== 'active';
+
+  const handleConfirmLotDelete = async () => {
+    if (!profile || lotDeleteRunning) return;
+    lotDeletePauseRef.current = false;
+    setLotDeleteRunning(true);
+    setLotDeleteProgress(null);
+    setFeedback(null);
+
+    const q = searchTerm.trim().toLowerCase();
+    const filterFn =
+      lotDeleteScope === 'filtered' && hasActiveCatalogFilter
+        ? (p: Product) => {
+            if (statusFilter === 'active' && !p.isActive) return false;
+            if (statusFilter === 'inactive' && p.isActive) return false;
+            if (categoryFilter !== 'all' && p.categoryId !== categoryFilter) return false;
+            if (brandFilter !== 'all' && p.brandId !== brandFilter) return false;
+            if (scopeFilter === 'global' && !p.isGlobal) return false;
+            if (scopeFilter !== 'all' && scopeFilter !== 'global') {
+              if (p.isGlobal || p.exclusiveBranchCode !== scopeFilter) return false;
+            }
+            if (q) {
+              const matches =
+                (p.nameLower || p.name.toLowerCase()).includes(q) ||
+                p.internalCode.toLowerCase().includes(q) ||
+                p.barcode.toLowerCase().includes(q) ||
+                p.categoryName.toLowerCase().includes(q) ||
+                p.brandName.toLowerCase().includes(q);
+              if (!matches) return false;
+            }
+            return true;
+          }
+        : undefined;
+
+    try {
+      const res = await deleteCatalogProductsBatchChunked({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        isAdminUser,
+        branchScope: profile.branchScope,
+        productPacks,
+        clearUnusedStock: lotDeleteClearStock,
+        filterPredicate: filterFn,
+        shouldPauseRef: lotDeletePauseRef,
+        onProgress: (prog) => setLotDeleteProgress(prog),
+      });
+
+      extraMapRef.current.clear();
+      cursorRef.current = null;
+      hasMoreRef.current = true;
+      setExtraPagedProducts([]);
+      setProductsCursor(null);
+      setHasMoreProducts(true);
+      setServerSearchHits([]);
+      setServerFilterHits([]);
+      setSelectedLabelProductIds([]);
+      setCurrentPage(1);
+      void refreshServerCounts();
+
+      setLotDeleteModalOpen(false);
+      if (res.blocked.length > 0) {
+        setBulkReport({ deletedNames: res.deletedNames, blocked: res.blocked });
+        setFeedback({
+          type: res.deletedIds.length > 0 ? 'success' : 'error',
+          text: res.paused
+            ? `Eliminación detenida tras borrar ${res.deletedIds.length.toLocaleString('es-PE')} producto(s). ${res.blocked.length.toLocaleString('es-PE')} protegidos.`
+            : res.deletedIds.length > 0
+              ? `Eliminación por lote completada: ${res.deletedIds.length.toLocaleString('es-PE')} producto(s) eliminados. ${res.blocked.length.toLocaleString('es-PE')} producto(s) tienen historial o stock y fueron protegidos.`
+              : `No se eliminaron productos (${res.blocked.length.toLocaleString('es-PE')} protegidos por historial o stock).`,
+        });
+      } else {
+        setBulkReport(null);
+        setFeedback({
+          type: 'success',
+          text: res.paused
+            ? `Eliminación detenida tras borrar ${res.deletedIds.length.toLocaleString('es-PE')} producto(s).`
+            : `Eliminación por lote completada: ${res.deletedIds.length.toLocaleString('es-PE')} producto(s) eliminados definitivamente.`,
+        });
+      }
+    } catch (err) {
+      setLotDeleteModalOpen(false);
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setLotDeleteRunning(false);
+    }
+  };
+
   const handleProductImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1083,6 +1186,7 @@ export function CatalogProductsView({
       await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
       const rows = await parseProductsSpreadsheetFile(file, {
         onProgress: (parsed, total) => setParseProgress({ parsed, total }),
+        warehouses: accessibleWarehouses,
       });
       setParsedRows(rows);
     } catch (err) {
@@ -1106,8 +1210,11 @@ export function CatalogProductsView({
         rows: parsedRows,
         existingCategories: categories,
         existingBrands: brands,
+        warehouses: accessibleWarehouses,
+        defaultWarehouseId: importDefaultWarehouseId || accessibleWarehouses[0]?.id,
+        existingStockMode: importExistingStockMode,
         startIndex: resumeIndex,
-        batchSize: 120,
+        batchSize: 100,
         shouldPauseRef,
         onProgress: (prog) => {
           setImportProgress(prog);
@@ -1122,7 +1229,7 @@ export function CatalogProductsView({
         void refreshServerCounts();
         setFeedback({
           type: 'success',
-          text: `Importación pausada en ${res.processedCount} filas (${res.createdCount} nuevos, ${res.updatedCount} actualizados). Puedes reanudar en cualquier momento.`,
+          text: `Importación pausada en ${res.processedCount} filas (${res.createdCount} nuevos, ${res.updatedCount} actualizados, ${res.stockSyncedCount} saldos en inventario). Puedes reanudar en cualquier momento.`,
         });
         return;
       }
@@ -1150,9 +1257,13 @@ export function CatalogProductsView({
       setImportFileName('');
       setImportProgress(null);
       setParseProgress(null);
+      const stockSuffix =
+        res.stockSyncedCount > 0
+          ? ` y ${res.stockSyncedCount.toLocaleString('es-PE')} registros sincronizados en Inventario/Kárdex`
+          : '';
       setFeedback({
         type: 'success',
-        text: `Importación por lotes completada: ${res.createdCount} productos nuevos y ${res.updatedCount} actualizados.`,
+        text: `Importación completada: ${res.createdCount} productos nuevos, ${res.updatedCount} actualizados${stockSuffix}.`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
@@ -1250,17 +1361,36 @@ export function CatalogProductsView({
             <button
               type="button"
               onClick={() => {
+                const defaultWh =
+                  accessibleWarehouses.find((w) => w.isPrimary) ?? accessibleWarehouses[0];
                 setParsedRows([]);
                 setImportFileName('');
                 setImportProgress(null);
                 setPausedAtIndex(null);
                 setImportErrors([]);
+                setImportDefaultWarehouseId(defaultWh?.id ?? '');
+                setImportExistingStockMode('set');
                 setImportModalOpen(true);
               }}
               className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4" />
               Importar Excel / CSV
+            </button>
+          )}
+          {canDeleteProducts && (serverTotalCount ?? mergedProducts.length) > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setLotDeleteScope('all');
+                setLotDeleteClearStock(false);
+                setLotDeleteProgress(null);
+                setLotDeleteModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+              Eliminar todo el lote
             </button>
           )}
           {canCreate && (
@@ -2909,20 +3039,75 @@ export function CatalogProductsView({
 
             <div className="p-6 space-y-4 overflow-y-auto text-xs">
               <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <p className="font-semibold text-slate-900">1. Descarga la plantilla oficial Excel (.xlsx)</p>
-                  <p className="text-slate-500 mt-0.5">
-                    Obligatorios: <strong>nombre</strong> y <strong>precio_venta</strong>. Los demás (codigo_interno, codigo_barras, categoria, subcategoria, marca, unidad_medida, precio_compra, precio_mayor, stock_minimo, sede_exclusiva, descripcion, imagen_url) son opcionales y se autollenan con valores base si quedan vacíos.
+                <div className="space-y-1">
+                  <p className="font-semibold text-slate-900">1. Descarga o re-importa tu Excel (.xlsx / .csv)</p>
+                  <p className="text-slate-500">
+                    Obligatorios: <strong>nombre</strong> y <strong>precio_venta</strong>. Al re-importar el mismo archivo, el sistema verifica por <strong>codigo_interno</strong>, <strong>codigo_barras</strong> o <strong>nombre</strong> y actualiza/sobrescribe los campos sin duplicar.
+                  </p>
+                  <p className="text-[11px] text-slate-600">
+                    Para inventario y Kárdex incluye <strong>stock_inicial</strong> y <strong>almacen</strong>. Códigos disponibles:{' '}
+                    {accessibleWarehouses.length > 0 ? (
+                      <span className="font-mono font-semibold text-slate-800">
+                        {accessibleWarehouses.map((w) => `${w.code} (${w.name})`).join(' · ')}
+                      </span>
+                    ) : (
+                      <span className="text-amber-700">Sin almacenes activos</span>
+                    )}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => void downloadProductsImportTemplateExcel()}
+                  onClick={() => void downloadProductsImportTemplateExcel(accessibleWarehouses)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   Descargar plantilla
                 </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-lg bg-white border border-slate-200">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Almacén por defecto para Stock Inicial
+                  </label>
+                  <select
+                    value={importDefaultWarehouseId}
+                    disabled={importing || parsingImport}
+                    onChange={(e) => setImportDefaultWarehouseId(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:opacity-60"
+                  >
+                    {accessibleWarehouses.length === 0 ? (
+                      <option value="">Sin almacén disponible</option>
+                    ) : (
+                      accessibleWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.code} — {w.name} ({w.branchCode})
+                        </option>
+                      ))
+                    )}
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Se usa si la columna <strong>almacen</strong> está vacía en el Excel.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Si el producto ya existe y trae stock_inicial
+                  </label>
+                  <select
+                    value={importExistingStockMode}
+                    disabled={importing || parsingImport}
+                    onChange={(e) => setImportExistingStockMode(e.target.value as 'set' | 'add')}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:opacity-60"
+                  >
+                    <option value="set">Sobrescribir / establecer stock exacto del Excel</option>
+                    <option value="add">Sumar stock_inicial al stock actual en almacén</option>
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Si dejas la celda <strong>stock_inicial</strong> vacía, el stock actual no se modifica.
+                  </p>
+                </div>
               </div>
 
               <div className="p-4 rounded-lg border border-dashed border-slate-300 text-center space-y-2.5">
@@ -3014,6 +3199,7 @@ export function CatalogProductsView({
                     <span>
                       Nuevos: <strong className="text-slate-900">{importProgress.createdCount.toLocaleString('es-PE')}</strong> ·{' '}
                       Actualizados: <strong className="text-slate-900">{importProgress.updatedCount.toLocaleString('es-PE')}</strong> ·{' '}
+                      Stock/Kárdex: <strong className="text-slate-900">{importProgress.stockSyncedCount.toLocaleString('es-PE')}</strong> ·{' '}
                       Errores: <strong>{importErrors.length}</strong>
                     </span>
                     {importing && <span className="text-slate-500">Procesando en segundo plano, espera un momento...</span>}
@@ -3054,28 +3240,43 @@ export function CatalogProductsView({
                         <th className="py-2 px-3">Fila</th>
                         <th className="py-2 px-3">SKU</th>
                         <th className="py-2 px-3">Producto</th>
-                        <th className="py-2 px-3 text-right">Costo</th>
                         <th className="py-2 px-3 text-right">Venta</th>
+                        <th className="py-2 px-3 text-right">Stock Ini.</th>
+                        <th className="py-2 px-3">Almacén</th>
                         <th className="py-2 px-3">Validación</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {parsedRows.slice(0, 100).map((r) => (
-                        <tr key={`${r.rowNumber}_${r.internalCode}`} className={r.error ? 'bg-red-50/70' : ''}>
-                          <td className="py-2 px-3 font-mono text-slate-500">{r.rowNumber}</td>
-                          <td className="py-2 px-3 font-mono text-slate-800">{r.internalCode || '—'}</td>
-                          <td className="py-2 px-3 text-slate-900 truncate max-w-[220px]">{r.name || '—'}</td>
-                          <td className="py-2 px-3 text-right font-mono">{formatPEN(r.purchasePrice)}</td>
-                          <td className="py-2 px-3 text-right font-mono">{formatPEN(r.salePrice)}</td>
-                          <td className="py-2 px-3">
-                            {r.error ? (
-                              <span className="text-red-700 font-medium">{r.error}</span>
-                            ) : (
-                              <span className="text-emerald-700 font-medium">Válida</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {parsedRows.slice(0, 100).map((r) => {
+                        const previewWh = r.warehouseInput
+                          ? matchWarehouseByInput(r.warehouseInput, accessibleWarehouses)
+                          : r.exclusiveBranchCode
+                            ? accessibleWarehouses.find((w) => w.branchCode === r.exclusiveBranchCode && w.isPrimary) ??
+                              accessibleWarehouses.find((w) => w.branchCode === r.exclusiveBranchCode)
+                            : accessibleWarehouses.find((w) => w.id === importDefaultWarehouseId) ??
+                              accessibleWarehouses[0];
+                        return (
+                          <tr key={`${r.rowNumber}_${r.internalCode}`} className={r.error ? 'bg-red-50/70' : ''}>
+                            <td className="py-2 px-3 font-mono text-slate-500">{r.rowNumber}</td>
+                            <td className="py-2 px-3 font-mono text-slate-800">{r.internalCode || '—'}</td>
+                            <td className="py-2 px-3 text-slate-900 truncate max-w-[200px]">{r.name || '—'}</td>
+                            <td className="py-2 px-3 text-right font-mono">{formatPEN(r.salePrice)}</td>
+                            <td className="py-2 px-3 text-right font-mono">
+                              {r.hasInitialStock ? r.initialStock : '—'}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-600">
+                              {r.hasInitialStock ? (previewWh?.code ?? r.warehouseInput ?? 'Sin almacén') : '—'}
+                            </td>
+                            <td className="py-2 px-3">
+                              {r.error ? (
+                                <span className="text-red-700 font-medium">{r.error}</span>
+                              ) : (
+                                <span className="text-emerald-700 font-medium">Válida</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -3084,7 +3285,7 @@ export function CatalogProductsView({
 
             <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="text-slate-500">
-                Lotes optimizados de hasta 120 productos con pausa/reanudación para catálogos de 15,000+ SKUs.
+                Lotes optimizados de hasta 100 productos por ciclo (producto + stock + Kárdex) con pausa/reanudación.
               </span>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -3488,6 +3689,160 @@ export function CatalogProductsView({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {bulkProcessing ? 'Verificando y eliminando...' : 'Confirmar eliminación'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ELIMINACIÓN COMPLETA POR LOTE (UN SOLO CLICK) */}
+      {lotDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Eliminar lote completo de productos
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={lotDeleteRunning}
+                onClick={() => setLotDeleteModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs text-slate-700">
+              <p>
+                Esta acción verifica y elimina de un solo golpe todos los productos del catálogo en lotes rápidos, protegiendo automáticamente los productos que ya tengan ventas, compras, packs o pedidos pendientes.
+              </p>
+
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                <p className="font-semibold text-slate-900">Alcance a eliminar:</p>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="lotDeleteScope"
+                    disabled={lotDeleteRunning}
+                    checked={lotDeleteScope === 'all'}
+                    onChange={() => setLotDeleteScope('all')}
+                    className="mt-0.5 cursor-pointer"
+                  />
+                  <span>
+                    <strong>Todo el catálogo completo</strong>{' '}
+                    ({(serverTotalCount ?? mergedProducts.length).toLocaleString('es-PE')} productos registrados)
+                  </span>
+                </label>
+                {hasActiveCatalogFilter && (
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="lotDeleteScope"
+                      disabled={lotDeleteRunning}
+                      checked={lotDeleteScope === 'filtered'}
+                      onChange={() => setLotDeleteScope('filtered')}
+                      className="mt-0.5 cursor-pointer"
+                    />
+                    <span>
+                      <strong>Solo productos del filtro actual</strong> (categoría, marca, sede, estado o búsqueda activa)
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3.5 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={lotDeleteRunning}
+                  checked={lotDeleteClearStock}
+                  onChange={(e) => setLotDeleteClearStock(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 cursor-pointer"
+                />
+                <span className="text-slate-800">
+                  <strong>Incluir productos con stock en almacén</strong> (si no tienen ventas ni compras registradas, limpia su stock a 0 y los elimina definitivamente).
+                </span>
+              </label>
+
+              {(lotDeleteRunning || lotDeleteProgress) && (
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between font-medium text-slate-800">
+                    <span className="inline-flex items-center gap-2">
+                      {lotDeleteRunning && <Loader2 className="w-4 h-4 animate-spin text-red-600 shrink-0" />}
+                      <span>{lotDeleteProgress?.phaseLabel || 'Iniciando depuración del catálogo...'}</span>
+                    </span>
+                    {lotDeleteProgress && lotDeleteProgress.totalToDelete > 0 && (
+                      <span className="font-mono font-bold tabular-nums text-slate-900">
+                        {Math.round(
+                          (lotDeleteProgress.deletedCount / Math.max(1, lotDeleteProgress.totalToDelete)) * 100
+                        )}
+                        %
+                      </span>
+                    )}
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                    {lotDeleteProgress && lotDeleteProgress.phase === 'deleting' && lotDeleteProgress.totalToDelete > 0 ? (
+                      <div
+                        className="h-full bg-red-600 transition-all duration-200"
+                        style={{
+                          width: `${Math.max(
+                            4,
+                            Math.min(
+                              100,
+                              Math.round(
+                                (lotDeleteProgress.deletedCount / Math.max(1, lotDeleteProgress.totalToDelete)) * 100
+                              )
+                            )
+                          )}%`,
+                        }}
+                      />
+                    ) : (
+                      <div className="h-full w-2/3 bg-red-600 rounded-full animate-pulse" />
+                    )}
+                  </div>
+                  {lotDeleteProgress && lotDeleteProgress.scannedProducts > 0 && (
+                    <p className="text-[11px] text-slate-600 tabular-nums">
+                      Analizados: <strong>{lotDeleteProgress.scannedProducts.toLocaleString('es-PE')}</strong> ·{' '}
+                      Eliminables: <strong className="text-red-700">{lotDeleteProgress.deletableCount.toLocaleString('es-PE')}</strong> ·{' '}
+                      Protegidos: <strong>{lotDeleteProgress.blockedCount.toLocaleString('es-PE')}</strong>
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={lotDeleteRunning}
+                onClick={() => setLotDeleteModalOpen(false)}
+                className="px-4 py-2 font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              {lotDeleteRunning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    lotDeletePauseRef.current = true;
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-amber-800 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 cursor-pointer"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  Detener
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={lotDeleteRunning}
+                onClick={() => void handleConfirmLotDelete()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                {lotDeleteRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                {lotDeleteRunning ? 'Eliminando lote...' : 'Eliminar todo el lote'}
               </button>
             </div>
           </div>

@@ -351,7 +351,7 @@ service cloud.firestore {
         (!('reservedQuantity' in request.resource.data) || (request.resource.data.reservedQuantity is number && request.resource.data.reservedQuantity >= 0)) &&
         request.resource.data.updatedAt == request.time;
       allow update: if balanceId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
-        (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
+        (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('productos', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
         request.resource.data.quantity is number &&
         (request.resource.data.quantity >= 0 || ((isAdmin() || hasPerms('pos_ventas', ['crear'])) && exists(/databases/$(database)/documents/company_settings/main) && get(/databases/$(database)/documents/company_settings/main).data.get('allowNegativeStock', false) == true)) &&
         (!('reservedQuantity' in request.resource.data) || (request.resource.data.reservedQuantity is number && request.resource.data.reservedQuantity >= 0)) &&
@@ -366,7 +366,7 @@ service cloud.firestore {
       allow get: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
       allow list: if isAdmin() || hasBranch(resource.data.branchCode);
       allow create: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
-        (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('productos', ['crear']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
+        (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('inventario', ['crear', 'editar']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('productos', ['crear', 'editar']) || hasPerms('pos_ventas', ['crear', 'anular']) || hasPerms('facturacion_sunat', ['anular'])))) &&
         request.resource.data.keys().hasAll(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
         request.resource.data.keys().hasOnly(['branchId', 'branchCode', 'warehouseId', 'warehouseCode', 'productId', 'productCode', 'productName', 'movementType', 'quantityDelta', 'previousQuantity', 'newQuantity', 'unitCost', 'referenceType', 'referenceId', 'notes', 'actorUid', 'actorName', 'createdAt']) &&
         request.resource.data.movementType in ['entrada', 'salida', 'ajuste_positivo', 'ajuste_negativo', 'conteo_fisico', 'transferencia_salida', 'transferencia_entrada'] &&

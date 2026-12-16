@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
@@ -27,6 +30,7 @@ import {
   fetchInventoryBalancesPage,
   fetchInventoryMovementsPage,
   recordInventoryMovement,
+  searchInventoryBalancesServer,
   transferBetweenWarehousesImmediate,
 } from '../services/erpStage3Service.ts';
 import {
@@ -52,6 +56,31 @@ interface InventoryWarehousesViewProps {
 }
 
 type InventorySubTab = 'stock' | 'kardex' | 'physical_count' | 'transfers';
+
+const INVENTORY_PAGE_SIZE = 20;
+
+function buildInvPaginationSlots(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const slots: (number | 'ellipsis')[] = [1];
+  const left = Math.max(2, currentPage - 1);
+  const right = Math.min(totalPages - 1, currentPage + 1);
+
+  if (currentPage <= 4) {
+    for (let p = 2; p <= 5; p++) slots.push(p);
+    slots.push('ellipsis');
+  } else if (currentPage >= totalPages - 3) {
+    slots.push('ellipsis');
+    for (let p = totalPages - 4; p <= totalPages - 1; p++) slots.push(p);
+  } else {
+    slots.push('ellipsis');
+    for (let p = left; p <= right; p++) slots.push(p);
+    slots.push('ellipsis');
+  }
+  slots.push(totalPages);
+  return slots;
+}
 
 export function InventoryWarehousesView({
   branches,
@@ -134,6 +163,16 @@ export function InventoryWarehousesView({
   const [hasMoreMov, setHasMoreMov] = useState(true);
   const [loadingMoreMov, setLoadingMoreMov] = useState(false);
 
+  const [stockPage, setStockPage] = useState(1);
+  const [kardexPage, setKardexPage] = useState(1);
+  const [serverBalSearchResults, setServerBalSearchResults] = useState<InventoryBalance[] | null>(null);
+  const [searchingServerBal, setSearchingServerBal] = useState(false);
+
+  useEffect(() => {
+    setStockPage(1);
+    setKardexPage(1);
+  }, [searchTerm, branchFilter, warehouseFilter, stockAlertFilter, movementTypeFilter]);
+
   useEffect(() => {
     if (!profile) return;
     let active = true;
@@ -153,6 +192,41 @@ export function InventoryWarehousesView({
     };
   }, [profile?.uid, isAdminUser, profile?.branchScope, balances.length, movements.length]);
 
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (!profile || subTab !== 'stock' || trimmed.length < 2) {
+      setServerBalSearchResults(null);
+      setSearchingServerBal(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingServerBal(true);
+    const timer = window.setTimeout(() => {
+      void searchInventoryBalancesServer({
+        isAdminUser,
+        branchScope: profile.branchScope,
+        warehouseId: warehouseFilter,
+        searchTerm: trimmed,
+        maxResults: 80,
+      })
+        .then((res) => {
+          if (!cancelled) setServerBalSearchResults(res);
+        })
+        .catch(() => {
+          if (!cancelled) setServerBalSearchResults(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingServerBal(false);
+        });
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope]);
+
   const handleLoadMoreBalances = async () => {
     if (!profile || loadingMoreBal) return;
     setLoadingMoreBal(true);
@@ -161,7 +235,7 @@ export function InventoryWarehousesView({
         isAdminUser,
         branchScope: profile.branchScope,
         warehouseId: warehouseFilter,
-        pageSize: 100,
+        pageSize: 200,
         cursor: balCursor,
       });
       setExtraBalances((prev) => {
@@ -208,8 +282,13 @@ export function InventoryWarehousesView({
     extraBalances.forEach((b) => {
       if (!map.has(b.id)) map.set(b.id, b);
     });
+    if (serverBalSearchResults) {
+      serverBalSearchResults.forEach((b) => {
+        if (!map.has(b.id)) map.set(b.id, b);
+      });
+    }
     return Array.from(map.values());
-  }, [balances, extraBalances]);
+  }, [balances, extraBalances, serverBalSearchResults]);
 
   const allMovements = useMemo(() => {
     const map = new Map<string, InventoryMovement>();
@@ -225,6 +304,36 @@ export function InventoryWarehousesView({
     products.forEach((p) => map.set(p.id, p));
     return map;
   }, [products]);
+
+  const resolveProductForBalance = (bal: InventoryBalance): Product => {
+    const cached = productsById.get(bal.productId);
+    if (cached) return cached;
+    return {
+      id: bal.productId,
+      internalCode: bal.productCode,
+      barcode: bal.barcode,
+      name: bal.productName,
+      nameLower: bal.productName.toLowerCase(),
+      description: '',
+      categoryId: '',
+      categoryName: '',
+      subCategoryName: '',
+      brandId: '',
+      brandName: '',
+      unitOfMeasure: 'UND',
+      imageUrl: '',
+      purchasePrice: bal.averageCost,
+      averageCost: bal.averageCost,
+      salePrice: 0,
+      wholesalePrice: 0,
+      extraPrices: {},
+      variantsSummary: [],
+      minStockDefault: bal.minStock,
+      isGlobal: true,
+      exclusiveBranchCode: '',
+      isActive: true,
+    };
+  };
 
   const accessibleWarehouses = useMemo(() => {
     if (isAdminUser) return warehouses.filter((w) => w.isActive);
@@ -301,6 +410,20 @@ export function InventoryWarehousesView({
       return true;
     });
   }, [allMovements, branchFilter, warehouseFilter, movementTypeFilter, searchTerm]);
+
+  const stockTotalPages = Math.max(1, Math.ceil(filteredBalances.length / INVENTORY_PAGE_SIZE));
+  const safeStockPage = Math.min(stockPage, stockTotalPages);
+  const pagedBalances = useMemo(() => {
+    const start = (safeStockPage - 1) * INVENTORY_PAGE_SIZE;
+    return filteredBalances.slice(start, start + INVENTORY_PAGE_SIZE);
+  }, [filteredBalances, safeStockPage]);
+
+  const kardexTotalPages = Math.max(1, Math.ceil(filteredMovements.length / INVENTORY_PAGE_SIZE));
+  const safeKardexPage = Math.min(kardexPage, kardexTotalPages);
+  const pagedMovements = useMemo(() => {
+    const start = (safeKardexPage - 1) * INVENTORY_PAGE_SIZE;
+    return filteredMovements.slice(start, start + INVENTORY_PAGE_SIZE);
+  }, [filteredMovements, safeKardexPage]);
 
   // Almacén activo para conteo físico
   const selectedCountWarehouse = useMemo(() => {
@@ -465,8 +588,8 @@ export function InventoryWarehousesView({
     if (!profile || !rowTransferBalance) return;
     const fromWh = warehouses.find((w) => w.id === rowTransferBalance.warehouseId);
     const destWh = warehouses.find((w) => w.isActive && w.id === rowTrDestWarehouseId);
-    const product = productsById.get(rowTransferBalance.productId);
-    if (!fromWh || !destWh || !product) {
+    const product = resolveProductForBalance(rowTransferBalance);
+    if (!fromWh || !destWh) {
       setFeedback({ type: 'error', text: 'Selecciona un almacén destino válido.' });
       return;
     }
@@ -535,9 +658,9 @@ export function InventoryWarehousesView({
     e.preventDefault();
     if (!profile || !rowRemoveBalance) return;
     const warehouse = warehouses.find((w) => w.id === rowRemoveBalance.warehouseId);
-    const product = productsById.get(rowRemoveBalance.productId);
-    if (!warehouse || !product) {
-      setFeedback({ type: 'error', text: 'Producto o almacén no encontrado.' });
+    const product = resolveProductForBalance(rowRemoveBalance);
+    if (!warehouse) {
+      setFeedback({ type: 'error', text: 'Almacén no encontrado.' });
       return;
     }
 
@@ -583,9 +706,9 @@ export function InventoryWarehousesView({
     e.preventDefault();
     if (!profile || !rowAdjustBalance) return;
     const warehouse = warehouses.find((w) => w.id === rowAdjustBalance.warehouseId);
-    const product = productsById.get(rowAdjustBalance.productId);
-    if (!warehouse || !product) {
-      setFeedback({ type: 'error', text: 'Producto o almacén no encontrado.' });
+    const product = resolveProductForBalance(rowAdjustBalance);
+    if (!warehouse) {
+      setFeedback({ type: 'error', text: 'Almacén no encontrado.' });
       return;
     }
 
@@ -636,14 +759,14 @@ export function InventoryWarehousesView({
   };
 
   const toggleSelectAllFiltered = () => {
-    const allFilteredSelected =
-      filteredBalances.length > 0 && filteredBalances.every((b) => selectedBalanceIds.has(b.id));
+    const allPageSelected =
+      pagedBalances.length > 0 && pagedBalances.every((b) => selectedBalanceIds.has(b.id));
     setSelectedBalanceIds((prev) => {
       const next = new Set(prev);
-      if (allFilteredSelected) {
-        filteredBalances.forEach((b) => next.delete(b.id));
+      if (allPageSelected) {
+        pagedBalances.forEach((b) => next.delete(b.id));
       } else {
-        filteredBalances.forEach((b) => next.add(b.id));
+        pagedBalances.forEach((b) => next.add(b.id));
       }
       return next;
     });
@@ -666,8 +789,8 @@ export function InventoryWarehousesView({
 
     for (const bal of selectedBalancesList) {
       const warehouse = warehouses.find((w) => w.id === bal.warehouseId);
-      const product = productsById.get(bal.productId);
-      if (!warehouse || !product) continue;
+      const product = resolveProductForBalance(bal);
+      if (!warehouse) continue;
       const rawVal = bulkRealDrafts[bal.id];
       const realQty = Number(rawVal);
       if (!Number.isFinite(realQty) || realQty < 0) {
@@ -981,15 +1104,18 @@ export function InventoryWarehousesView({
       {subTab === 'stock' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="relative">
+              <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar producto o SKU..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                placeholder="Buscar producto, SKU o código..."
+                className="w-full pl-9 pr-16 py-2 text-xs border border-slate-300 rounded-lg"
               />
+              {searchingServerBal && (
+                <Loader2 className="w-3.5 h-3.5 text-slate-500 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+              )}
             </div>
 
             <select
@@ -1066,7 +1192,7 @@ export function InventoryWarehousesView({
                   {balances.length === 0 ? 'Sin movimientos de stock registrados aún' : 'No hay existencias que coincidan con el filtro'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  Usa "Registrar movimiento" para ingresar mercadería inicial a los almacenes de tus sedes.
+                  Usa "Registrar movimiento" o importa tu Excel con stock_inicial y almacen para registrar mercadería en tus almacenes.
                 </p>
               </div>
             ) : (
@@ -1080,8 +1206,8 @@ export function InventoryWarehousesView({
                             type="checkbox"
                             aria-label="Seleccionar todos"
                             checked={
-                              filteredBalances.length > 0 &&
-                              filteredBalances.every((b) => selectedBalanceIds.has(b.id))
+                              pagedBalances.length > 0 &&
+                              pagedBalances.every((b) => selectedBalanceIds.has(b.id))
                             }
                             onChange={toggleSelectAllFiltered}
                             className="rounded border-slate-300 cursor-pointer"
@@ -1095,11 +1221,11 @@ export function InventoryWarehousesView({
                       <th className="py-3 px-4 text-right">Costo Prom.</th>
                       <th className="py-3 px-4 text-right">Valorizado</th>
                       <th className="py-3 px-4">Estado</th>
-                      <th className="py-3 px-4 text-right">Acciones</th>
+                      <th className="py-3 px-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredBalances.map((b) => {
+                    {pagedBalances.map((b) => {
                       const isZero = b.quantity <= 0;
                       const isLow = !isZero && b.quantity <= b.minStock;
                       const val = b.quantity * b.averageCost;
@@ -1123,7 +1249,7 @@ export function InventoryWarehousesView({
                           </td>
                           <td className="py-3 px-4">
                             <p className="font-medium text-slate-900">{b.productName}</p>
-                            <p className="font-mono text-[11px] text-slate-500">{b.productCode}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{b.productCode || b.barcode || 'Sin SKU'}</p>
                           </td>
                           <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                             {b.quantity}
@@ -1146,9 +1272,9 @@ export function InventoryWarehousesView({
                               <span className="text-emerald-700 font-medium">Óptimo</span>
                             )}
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className={`py-3 px-4 text-right sticky right-0 border-l border-slate-100 ${isSelected ? 'bg-slate-50' : 'bg-white'}`}>
                             {canCreateMov && (
-                              <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                              <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => openRowTransferModal(b)}
@@ -1184,20 +1310,63 @@ export function InventoryWarehousesView({
                 </table>
               </div>
             )}
-            {hasMoreBal && (serverBalancesCount === null || allBalances.length < serverBalancesCount) && (
-              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500 tabular-nums">
-                  Mostrando {allBalances.length.toLocaleString('es-PE')}
-                  {serverBalancesCount !== null ? ` de ${serverBalancesCount.toLocaleString('es-PE')} saldos` : ''}
+            {filteredBalances.length > 0 && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <span className="text-slate-600 tabular-nums">
+                  Mostrando <strong>{((safeStockPage - 1) * INVENTORY_PAGE_SIZE + 1).toLocaleString('es-PE')}</strong>–<strong>{Math.min(filteredBalances.length, safeStockPage * INVENTORY_PAGE_SIZE).toLocaleString('es-PE')}</strong> de{' '}
+                  <strong>{filteredBalances.length.toLocaleString('es-PE')}</strong> saldos
+                  {serverBalancesCount !== null && serverBalancesCount > allBalances.length
+                    ? ` (${serverBalancesCount.toLocaleString('es-PE')} en servidor)`
+                    : ''}
                 </span>
-                <button
-                  type="button"
-                  disabled={loadingMoreBal}
-                  onClick={() => void handleLoadMoreBalances()}
-                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingMoreBal ? 'Cargando...' : 'Cargar más existencias (+100)'}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeStockPage <= 1}
+                    onClick={() => setStockPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Anterior
+                  </button>
+                  {buildInvPaginationSlots(safeStockPage, stockTotalPages).map((slot, sIdx) =>
+                    slot === 'ellipsis' ? (
+                      <span key={`sep_${sIdx}`} className="px-1.5 text-slate-400">...</span>
+                    ) : (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setStockPage(slot)}
+                        className={`min-w-[30px] px-2 py-1.5 font-mono font-medium rounded-md border cursor-pointer tabular-nums ${
+                          slot === safeStockPage
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {slot}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={safeStockPage >= stockTotalPages}
+                    onClick={() => setStockPage((p) => Math.min(stockTotalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    Siguiente
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  {hasMoreBal && (serverBalancesCount === null || allBalances.length < serverBalancesCount) && (
+                    <button
+                      type="button"
+                      disabled={loadingMoreBal}
+                      onClick={() => void handleLoadMoreBalances()}
+                      className="ml-1 px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingMoreBal ? 'Cargando...' : 'Cargar más (+200)'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1262,7 +1431,7 @@ export function InventoryWarehousesView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredMovements.map((m) => (
+                    {pagedMovements.map((m) => (
                       <tr key={m.id} className="hover:bg-slate-50/70">
                         <td className="py-3 px-4 font-mono text-[11px] text-slate-600 tabular-nums whitespace-nowrap">
                           {formatLimaDateTime(m.createdAt)}
@@ -1272,7 +1441,7 @@ export function InventoryWarehousesView({
                         </td>
                         <td className="py-3 px-4">
                           <p className="font-medium text-slate-900">{m.productName}</p>
-                          <p className="font-mono text-[11px] text-slate-500">{m.productCode}</p>
+                          <p className="font-mono text-[11px] text-slate-500">{m.productCode || 'Sin SKU'}</p>
                         </td>
                         <td className="py-3 px-4 text-slate-800">
                           {INVENTORY_MOVEMENT_LABELS[m.movementType] ?? m.movementType}
@@ -1301,20 +1470,63 @@ export function InventoryWarehousesView({
                 </table>
               </div>
             )}
-            {hasMoreMov && (serverMovementsCount === null || allMovements.length < serverMovementsCount) && (
-              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500 tabular-nums">
-                  Mostrando {allMovements.length.toLocaleString('es-PE')}
-                  {serverMovementsCount !== null ? ` de ${serverMovementsCount.toLocaleString('es-PE')} movimientos` : ''}
+            {filteredMovements.length > 0 && (
+              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <span className="text-slate-600 tabular-nums">
+                  Mostrando <strong>{((safeKardexPage - 1) * INVENTORY_PAGE_SIZE + 1).toLocaleString('es-PE')}</strong>–<strong>{Math.min(filteredMovements.length, safeKardexPage * INVENTORY_PAGE_SIZE).toLocaleString('es-PE')}</strong> de{' '}
+                  <strong>{filteredMovements.length.toLocaleString('es-PE')}</strong> movimientos
+                  {serverMovementsCount !== null && serverMovementsCount > allMovements.length
+                    ? ` (${serverMovementsCount.toLocaleString('es-PE')} en servidor)`
+                    : ''}
                 </span>
-                <button
-                  type="button"
-                  disabled={loadingMoreMov}
-                  onClick={() => void handleLoadMoreMovements()}
-                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingMoreMov ? 'Cargando...' : 'Cargar más movimientos Kárdex (+100)'}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeKardexPage <= 1}
+                    onClick={() => setKardexPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Anterior
+                  </button>
+                  {buildInvPaginationSlots(safeKardexPage, kardexTotalPages).map((slot, kIdx) =>
+                    slot === 'ellipsis' ? (
+                      <span key={`ksep_${kIdx}`} className="px-1.5 text-slate-400">...</span>
+                    ) : (
+                      <button
+                        key={slot}
+                        type="button"
+                        onClick={() => setKardexPage(slot)}
+                        className={`min-w-[30px] px-2 py-1.5 font-mono font-medium rounded-md border cursor-pointer tabular-nums ${
+                          slot === safeKardexPage
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {slot}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={safeKardexPage >= kardexTotalPages}
+                    onClick={() => setKardexPage((p) => Math.min(kardexTotalPages, p + 1))}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    Siguiente
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  {hasMoreMov && (serverMovementsCount === null || allMovements.length < serverMovementsCount) && (
+                    <button
+                      type="button"
+                      disabled={loadingMoreMov}
+                      onClick={() => void handleLoadMoreMovements()}
+                      className="ml-1 px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                    >
+                      {loadingMoreMov ? 'Cargando...' : 'Cargar más (+100)'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
