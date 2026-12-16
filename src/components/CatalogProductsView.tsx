@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
   Barcode,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   Edit3,
@@ -12,6 +14,7 @@ import {
   History,
   ImagePlus,
   Layers,
+  Loader2,
   Package,
   Pause,
   Play,
@@ -41,6 +44,7 @@ import {
   countProductsForScope,
   downloadProductsImportTemplateExcel,
   exportProductsCatalogExcel,
+  fetchFilteredProductsServer,
   fetchProductsPage,
   importProductsChunked,
   initializeBaseCategoriesAndBrands,
@@ -83,13 +87,129 @@ interface CatalogProductsViewProps {
 
 type CatalogSubTab = 'catalog' | 'packs' | 'branch_prices' | 'taxonomy' | 'history';
 
+const CATALOG_PAGE_SIZE = 20;
+
+function compareProductsFast(a: Product, b: Product): number {
+  const an = a.nameLower || a.name.toLowerCase();
+  const bn = b.nameLower || b.name.toLowerCase();
+  return an < bn ? -1 : an > bn ? 1 : 0;
+}
+
+function buildPaginationSlots(currentPage: number, totalPages: number): (number | 'ellipsis')[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, idx) => idx + 1);
+  }
+  const slots: (number | 'ellipsis')[] = [1];
+  const left = Math.max(2, currentPage - 1);
+  const right = Math.min(totalPages - 1, currentPage + 1);
+
+  if (currentPage <= 4) {
+    for (let p = 2; p <= 5; p++) slots.push(p);
+    slots.push('ellipsis');
+  } else if (currentPage >= totalPages - 3) {
+    slots.push('ellipsis');
+    for (let p = totalPages - 4; p <= totalPages - 1; p++) slots.push(p);
+  } else {
+    slots.push('ellipsis');
+    for (let p = left; p <= right; p++) slots.push(p);
+    slots.push('ellipsis');
+  }
+  slots.push(totalPages);
+  return slots;
+}
+
+function PaginationBar({
+  currentPage,
+  totalPages,
+  totalItems,
+  pageSize,
+  loading,
+  itemLabel = 'productos',
+  onPageChange,
+}: {
+  currentPage: number;
+  totalPages: number;
+  totalItems: number;
+  pageSize: number;
+  loading?: boolean;
+  itemLabel?: string;
+  onPageChange: (nextPage: number) => void;
+}) {
+  const safeTotalPages = Math.max(1, totalPages);
+  const safePage = Math.min(Math.max(1, currentPage), safeTotalPages);
+  const startIdx = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
+  const endIdx = Math.min(totalItems, safePage * pageSize);
+  const slots = buildPaginationSlots(safePage, safeTotalPages);
+
+  return (
+    <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <div className="text-slate-600 tabular-nums flex items-center gap-2">
+        <span>
+          Mostrando <strong>{startIdx.toLocaleString('es-PE')}</strong>–<strong>{endIdx.toLocaleString('es-PE')}</strong> de{' '}
+          <strong>{totalItems.toLocaleString('es-PE')}</strong> {itemLabel}
+        </span>
+        {loading && (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            Cargando página...
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={loading || safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-45 cursor-pointer"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
+          Anterior
+        </button>
+
+        {slots.map((slot, idx) =>
+          slot === 'ellipsis' ? (
+            <span key={`e_${idx}`} className="px-1.5 text-slate-400 select-none">
+              ...
+            </span>
+          ) : (
+            <button
+              key={slot}
+              type="button"
+              disabled={loading}
+              onClick={() => onPageChange(slot)}
+              className={`min-w-[32px] h-8 px-2 font-mono text-xs font-semibold rounded-md border transition-colors cursor-pointer tabular-nums ${
+                slot === safePage
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {slot}
+            </button>
+          )
+        )}
+
+        <button
+          type="button"
+          disabled={loading || safePage >= safeTotalPages}
+          onClick={() => onPageChange(safePage + 1)}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-45 cursor-pointer"
+        >
+          Siguiente
+          <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function ProductThumbnail({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
   const validUrl = isDisplayableProductImage(src) && !failed;
 
   if (!validUrl) {
     return (
-      <div className="w-10 h-10 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0">
+      <div className="w-9 h-9 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0">
         <Package className="w-4 h-4 text-slate-400" />
       </div>
     );
@@ -99,9 +219,11 @@ function ProductThumbnail({ src, alt }: { src: string; alt: string }) {
     <img
       src={src}
       alt={alt}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="w-10 h-10 rounded-md border border-slate-200 object-cover bg-white shrink-0"
+      className="w-9 h-9 rounded-md border border-slate-200 object-cover bg-white shrink-0"
     />
   );
 }
@@ -242,6 +364,8 @@ export function CatalogProductsView({
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [parsedRows, setParsedRows] = useState<ParsedImportProductRow[]>([]);
   const [importFileName, setImportFileName] = useState('');
+  const [parsingImport, setParsingImport] = useState(false);
+  const [parseProgress, setParseProgress] = useState<{ parsed: number; total: number } | null>(null);
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<ChunkedImportProgress | null>(null);
   const [pausedAtIndex, setPausedAtIndex] = useState<number | null>(null);
@@ -263,28 +387,42 @@ export function CatalogProductsView({
   const [labelQueue, setLabelQueue] = useState<BarcodeLabelItem[]>([]);
   const [labelAddSearch, setLabelAddSearch] = useState('');
 
-  // Escalabilidad 8,000–15,000 SKUs: conteo servidor, paginación cursor y búsqueda servidor
+  // Escalabilidad 8,000–15,000+ SKUs: conteo servidor, paginación 20/pág y filtros en servidor
   const isAdminUser = Boolean(profile?.isSuperAdmin) || Boolean(profile?.branchScope.includes('ALL'));
   const [serverTotalCount, setServerTotalCount] = useState<number | null>(null);
+  const [serverActiveCount, setServerActiveCount] = useState<number | null>(null);
   const [extraPagedProducts, setExtraPagedProducts] = useState<Product[]>([]);
   const [productsCursor, setProductsCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreProducts, setHasMoreProducts] = useState(true);
   const [loadingPage, setLoadingPage] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [branchPricesPage, setBranchPricesPage] = useState(1);
   const [serverSearchHits, setServerSearchHits] = useState<Product[]>([]);
+  const [serverFilterHits, setServerFilterHits] = useState<Product[]>([]);
   const [searchingServer, setSearchingServer] = useState(false);
 
-  useEffect(() => {
+  const cursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const hasMoreRef = useRef(true);
+  const extraMapRef = useRef<Map<string, Product>>(new Map());
+  const pageJumpTokenRef = useRef(0);
+
+  const refreshServerCounts = useCallback(async () => {
     if (!profile) return;
-    let active = true;
-    void countProductsForScope(isAdminUser, profile.branchScope)
-      .then((count) => {
-        if (active) setServerTotalCount(count);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [profile?.uid, isAdminUser, profile?.branchScope, products.length]);
+    try {
+      const [total, active] = await Promise.all([
+        countProductsForScope(isAdminUser, profile.branchScope, false),
+        isAdminUser ? countProductsForScope(true, profile.branchScope, true) : Promise.resolve(null),
+      ]);
+      setServerTotalCount(total);
+      if (active !== null) setServerActiveCount(active);
+    } catch {
+      // Ignorar errores transitorios de conteo
+    }
+  }, [profile?.uid, isAdminUser, profile?.branchScope]);
+
+  useEffect(() => {
+    void refreshServerCounts();
+  }, [refreshServerCounts]);
 
   useEffect(() => {
     const term = searchTerm.trim();
@@ -300,7 +438,7 @@ export function CatalogProductsView({
         term,
         isAdminUser,
         branchScope: profile.branchScope,
-        maxResults: 50,
+        maxResults: 120,
       })
         .then((hits) => {
           if (!cancelled) setServerSearchHits(hits);
@@ -311,48 +449,87 @@ export function CatalogProductsView({
         .finally(() => {
           if (!cancelled) setSearchingServer(false);
         });
-    }, 250);
+    }, 240);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [searchTerm, profile?.uid, isAdminUser, profile?.branchScope]);
 
-  const handleLoadMoreProducts = async () => {
-    if (!profile || loadingPage) return;
-    setLoadingPage(true);
-    try {
-      const page = await fetchProductsPage({
-        isAdminUser,
-        branchScope: profile.branchScope,
-        pageSize: 100,
-        cursor: productsCursor,
-      });
-      setExtraPagedProducts((prev) => {
-        const map = new Map(prev.map((p) => [p.id, p]));
-        page.items.forEach((p) => map.set(p.id, p));
-        return Array.from(map.values());
-      });
-      setProductsCursor(page.nextCursor);
-      setHasMoreProducts(page.hasMore);
-    } catch (err) {
-      setFeedback({ type: 'error', text: extractReadableError(err) });
-    } finally {
-      setLoadingPage(false);
+  const hasAttributeFilter =
+    categoryFilter !== 'all' ||
+    brandFilter !== 'all' ||
+    scopeFilter !== 'all' ||
+    statusFilter === 'inactive';
+
+  useEffect(() => {
+    if (!profile || !hasAttributeFilter || searchTerm.trim().length >= 2) {
+      setServerFilterHits([]);
+      return;
     }
-  };
+    let cancelled = false;
+    setSearchingServer(true);
+    void fetchFilteredProductsServer({
+      isAdminUser,
+      branchScope: profile.branchScope,
+      categoryId: categoryFilter,
+      brandId: brandFilter,
+      scopeFilter,
+      statusFilter,
+      maxResults: 600,
+    })
+      .then((hits) => {
+        if (!cancelled) setServerFilterHits(hits);
+      })
+      .catch(() => {
+        if (!cancelled) setServerFilterHits([]);
+      })
+      .finally(() => {
+        if (!cancelled) setSearchingServer(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    profile?.uid,
+    isAdminUser,
+    profile?.branchScope,
+    hasAttributeFilter,
+    categoryFilter,
+    brandFilter,
+    scopeFilter,
+    statusFilter,
+    searchTerm,
+  ]);
+
+  // Reiniciar a página 1 al cambiar cualquier filtro o búsqueda
+  useEffect(() => {
+    setCurrentPage(1);
+    setBranchPricesPage(1);
+  }, [searchTerm, categoryFilter, brandFilter, scopeFilter, statusFilter, selectedBranchCode]);
 
   const mergedProducts = useMemo(() => {
+    if (extraPagedProducts.length === 0 && serverSearchHits.length === 0 && serverFilterHits.length === 0) {
+      return products;
+    }
     const map = new Map<string, Product>();
-    products.forEach((p) => map.set(p.id, p));
-    extraPagedProducts.forEach((p) => {
+    for (let i = 0; i < products.length; i++) {
+      map.set(products[i].id, products[i]);
+    }
+    for (let i = 0; i < extraPagedProducts.length; i++) {
+      const p = extraPagedProducts[i];
       if (!map.has(p.id)) map.set(p.id, p);
-    });
-    serverSearchHits.forEach((p) => {
+    }
+    for (let i = 0; i < serverSearchHits.length; i++) {
+      const p = serverSearchHits[i];
       if (!map.has(p.id)) map.set(p.id, p);
-    });
-    return Array.from(map.values()).sort((a, b) => a.nameLower.localeCompare(b.nameLower, 'es'));
-  }, [products, extraPagedProducts, serverSearchHits]);
+    }
+    for (let i = 0; i < serverFilterHits.length; i++) {
+      const p = serverFilterHits[i];
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
+    return Array.from(map.values()).sort(compareProductsFast);
+  }, [products, extraPagedProducts, serverSearchHits, serverFilterHits]);
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -367,7 +544,7 @@ export function CatalogProductsView({
       }
       if (q) {
         const matches =
-          p.nameLower.includes(q) ||
+          (p.nameLower || p.name.toLowerCase()).includes(q) ||
           p.internalCode.toLowerCase().includes(q) ||
           p.barcode.toLowerCase().includes(q) ||
           p.categoryName.toLowerCase().includes(q) ||
@@ -377,6 +554,111 @@ export function CatalogProductsView({
       return true;
     });
   }, [mergedProducts, searchTerm, categoryFilter, brandFilter, scopeFilter, statusFilter]);
+
+  const isBroadServerList =
+    searchTerm.trim().length === 0 &&
+    categoryFilter === 'all' &&
+    brandFilter === 'all' &&
+    scopeFilter === 'all' &&
+    (statusFilter === 'all' || (statusFilter === 'active' && isAdminUser));
+
+  const effectiveTotalItems = useMemo(() => {
+    if (!isBroadServerList || !hasMoreProducts) {
+      return filteredProducts.length;
+    }
+    if (statusFilter === 'active' && serverActiveCount !== null) {
+      return Math.max(filteredProducts.length, serverActiveCount);
+    }
+    if (statusFilter === 'all' && serverTotalCount !== null) {
+      return Math.max(filteredProducts.length, serverTotalCount);
+    }
+    return filteredProducts.length;
+  }, [
+    isBroadServerList,
+    hasMoreProducts,
+    filteredProducts.length,
+    statusFilter,
+    serverActiveCount,
+    serverTotalCount,
+  ]);
+
+  const totalCatalogPages = Math.max(1, Math.ceil(effectiveTotalItems / CATALOG_PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalCatalogPages);
+
+  const pagedCatalogProducts = useMemo(() => {
+    const start = (safeCurrentPage - 1) * CATALOG_PAGE_SIZE;
+    return filteredProducts.slice(start, start + CATALOG_PAGE_SIZE);
+  }, [filteredProducts, safeCurrentPage]);
+
+  const handleCatalogPageChange = async (targetPage: number) => {
+    const clampedPage = Math.max(1, Math.min(targetPage, totalCatalogPages));
+    const neededCount = clampedPage * CATALOG_PAGE_SIZE;
+
+    if (filteredProducts.length >= neededCount || !hasMoreRef.current || !profile) {
+      setCurrentPage(clampedPage);
+      return;
+    }
+
+    const token = ++pageJumpTokenRef.current;
+    setLoadingPage(true);
+    try {
+      const localMap = new Map(mergedProducts.map((p) => [p.id, p]));
+      let matchingEstimate = filteredProducts.length;
+
+      while (matchingEstimate < neededCount && hasMoreRef.current) {
+        if (pageJumpTokenRef.current !== token) return;
+        const missing = neededCount - matchingEstimate;
+        const skippingSubscribed = extraMapRef.current.size < products.length;
+        const fetchSize = skippingSubscribed || missing > 150 ? 500 : 120;
+        const page = await fetchProductsPage({
+          isAdminUser,
+          branchScope: profile.branchScope,
+          pageSize: fetchSize,
+          cursor: cursorRef.current,
+        });
+        if (pageJumpTokenRef.current !== token) return;
+
+        for (const item of page.items) {
+          extraMapRef.current.set(item.id, item);
+          if (!localMap.has(item.id)) {
+            localMap.set(item.id, item);
+            const okStatus =
+              statusFilter === 'all' ||
+              (statusFilter === 'active' && item.isActive) ||
+              (statusFilter === 'inactive' && !item.isActive);
+            const okCat = categoryFilter === 'all' || item.categoryId === categoryFilter;
+            const okBrand = brandFilter === 'all' || item.brandId === brandFilter;
+            const okScope =
+              scopeFilter === 'all' ||
+              (scopeFilter === 'global' && item.isGlobal) ||
+              (!item.isGlobal && item.exclusiveBranchCode === scopeFilter);
+            if (okStatus && okCat && okBrand && okScope) {
+              matchingEstimate++;
+            }
+          }
+        }
+        cursorRef.current = page.nextCursor;
+        hasMoreRef.current = page.hasMore;
+        setProductsCursor(page.nextCursor);
+        setHasMoreProducts(page.hasMore);
+        if (!page.hasMore || page.items.length === 0) break;
+      }
+
+      if (pageJumpTokenRef.current !== token) return;
+      setExtraPagedProducts(Array.from(extraMapRef.current.values()));
+      const finalPage = Math.max(1, Math.min(clampedPage, Math.ceil(Math.max(1, matchingEstimate) / CATALOG_PAGE_SIZE)));
+      setCurrentPage(finalPage);
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      if (pageJumpTokenRef.current === token) {
+        setLoadingPage(false);
+      }
+    }
+  };
+
+  // Mantener productsCursor sincronizado si se resetea
+  void productsCursor;
 
   const branchConfigMap = useMemo(() => {
     const map = new Map<string, BranchProductConfig>();
@@ -487,17 +769,18 @@ export function CatalogProductsView({
     setLabelModalOpen(true);
   };
 
-  const toggleProductSelection = (productId: string) => {
+  const selectedIdSet = useMemo(() => new Set(selectedLabelProductIds), [selectedLabelProductIds]);
+
+  const toggleProductSelection = useCallback((productId: string) => {
     setSelectedLabelProductIds((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
-  };
+  }, []);
 
   const selectedProducts = useMemo(() => {
     if (selectedLabelProductIds.length === 0) return [];
-    const set = new Set(selectedLabelProductIds);
-    return mergedProducts.filter((p) => set.has(p.id));
-  }, [mergedProducts, selectedLabelProductIds]);
+    return mergedProducts.filter((p) => selectedIdSet.has(p.id));
+  }, [mergedProducts, selectedLabelProductIds.length, selectedIdSet]);
 
   const handleBatchSetActive = async (targetProducts: Product[], nextActive: boolean) => {
     if (!profile || targetProducts.length === 0 || bulkProcessing) return;
@@ -511,14 +794,22 @@ export function CatalogProductsView({
         isActive: nextActive,
       });
       const targetIds = new Set(targetProducts.map((p) => p.id));
+      targetIds.forEach((id) => {
+        const ex = extraMapRef.current.get(id);
+        if (ex) extraMapRef.current.set(id, { ...ex, isActive: nextActive });
+      });
       setExtraPagedProducts((prev) =>
         prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
       );
       setServerSearchHits((prev) =>
         prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
       );
+      setServerFilterHits((prev) =>
+        prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
+      );
       setSelectedLabelProductIds((prev) => prev.filter((id) => !targetIds.has(id)));
       setBulkReport(null);
+      void refreshServerCounts();
       setFeedback({
         type: 'success',
         text: nextActive
@@ -547,9 +838,12 @@ export function CatalogProductsView({
       });
       const deletedSet = new Set(res.deletedIds);
       if (deletedSet.size > 0) {
+        deletedSet.forEach((id) => extraMapRef.current.delete(id));
         setExtraPagedProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
         setServerSearchHits((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setServerFilterHits((prev) => prev.filter((p) => !deletedSet.has(p.id)));
         setSelectedLabelProductIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        void refreshServerCounts();
       }
       setBulkDeleteModalOpen(false);
       if (res.blocked.length > 0) {
@@ -656,6 +950,17 @@ export function CatalogProductsView({
         stockNote = ` con stock inicial de ${initialQty} en ${targetWh.code}`;
       }
 
+      extraMapRef.current.set(savedProduct.id, savedProduct);
+      setExtraPagedProducts((prev) => {
+        const idx = prev.findIndex((p) => p.id === savedProduct.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = savedProduct;
+          return next;
+        }
+        return [savedProduct, ...prev];
+      });
+      void refreshServerCounts();
       setProductModalOpen(false);
       const savedLabel = savedProduct.internalCode || savedProduct.name;
       setFeedback({
@@ -763,19 +1068,28 @@ export function CatalogProductsView({
 
   const handleImportFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setFeedback(null);
     setImportProgress(null);
     setPausedAtIndex(null);
     setImportErrors([]);
+    setParsedRows([]);
+    setImportFileName(file.name);
+    setParsingImport(true);
+    setParseProgress({ parsed: 0, total: 0 });
     try {
-      const rows = await parseProductsSpreadsheetFile(file);
+      // Ceder un frame para pintar el spinner de carga antes de decodificar el archivo Excel
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 30));
+      const rows = await parseProductsSpreadsheetFile(file, {
+        onProgress: (parsed, total) => setParseProgress({ parsed, total }),
+      });
       setParsedRows(rows);
-      setImportFileName(file.name);
     } catch (err) {
+      setImportFileName('');
       setFeedback({ type: 'error', text: extractReadableError(err) });
     } finally {
-      e.target.value = '';
+      setParsingImport(false);
     }
   };
 
@@ -793,7 +1107,7 @@ export function CatalogProductsView({
         existingCategories: categories,
         existingBrands: brands,
         startIndex: resumeIndex,
-        batchSize: 30,
+        batchSize: 120,
         shouldPauseRef,
         onProgress: (prog) => {
           setImportProgress(prog);
@@ -805,12 +1119,22 @@ export function CatalogProductsView({
 
       if (res.pausedAtIndex !== null) {
         setPausedAtIndex(res.pausedAtIndex);
+        void refreshServerCounts();
         setFeedback({
           type: 'success',
           text: `Importación pausada en ${res.processedCount} filas (${res.createdCount} nuevos, ${res.updatedCount} actualizados). Puedes reanudar en cualquier momento.`,
         });
         return;
       }
+
+      extraMapRef.current.clear();
+      cursorRef.current = null;
+      hasMoreRef.current = true;
+      setExtraPagedProducts([]);
+      setProductsCursor(null);
+      setHasMoreProducts(true);
+      setCurrentPage(1);
+      void refreshServerCounts();
 
       if (res.rowErrors.length > 0) {
         setImportErrors(res.rowErrors);
@@ -825,6 +1149,7 @@ export function CatalogProductsView({
       setParsedRows([]);
       setImportFileName('');
       setImportProgress(null);
+      setParseProgress(null);
       setFeedback({
         type: 'success',
         text: `Importación por lotes completada: ${res.createdCount} productos nuevos y ${res.updatedCount} actualizados.`,
@@ -851,8 +1176,27 @@ export function CatalogProductsView({
     URL.revokeObjectURL(url);
   };
 
-  const validImportCount = parsedRows.filter((r) => !r.error).length;
-  const errorImportCount = parsedRows.filter((r) => Boolean(r.error)).length;
+  const { validImportCount, errorImportCount } = useMemo(() => {
+    let valid = 0;
+    let errs = 0;
+    for (let i = 0; i < parsedRows.length; i++) {
+      if (parsedRows[i].error) errs++;
+      else valid++;
+    }
+    return { validImportCount: valid, errorImportCount: errs };
+  }, [parsedRows]);
+
+  const branchPriceFilteredProducts = useMemo(() => {
+    if (!activeBranch) return [];
+    return filteredProducts.filter((p) => p.isGlobal || p.exclusiveBranchCode === activeBranch.code);
+  }, [filteredProducts, activeBranch]);
+
+  const totalBranchPricePages = Math.max(1, Math.ceil(branchPriceFilteredProducts.length / CATALOG_PAGE_SIZE));
+  const safeBranchPricesPage = Math.min(branchPricesPage, totalBranchPricePages);
+  const pagedBranchPriceProducts = useMemo(() => {
+    const start = (safeBranchPricesPage - 1) * CATALOG_PAGE_SIZE;
+    return branchPriceFilteredProducts.slice(start, start + CATALOG_PAGE_SIZE);
+  }, [branchPriceFilteredProducts, safeBranchPricesPage]);
 
   return (
     <div className="space-y-6">
@@ -864,8 +1208,11 @@ export function CatalogProductsView({
             Productos, Precios y Packs
           </h1>
           <p className="mt-1 text-xs text-slate-500 tabular-nums">
-            {serverTotalCount !== null ? `${serverTotalCount.toLocaleString('es-PE')} en servidor · ` : ''}
-            {mergedProducts.filter((p) => p.isActive).length} activos cargados · {categories.filter((c) => c.isActive).length} categorías · {brands.filter((b) => b.isActive).length} marcas
+            {serverTotalCount !== null ? `${serverTotalCount.toLocaleString('es-PE')} registrados · ` : ''}
+            {serverActiveCount !== null
+              ? `${serverActiveCount.toLocaleString('es-PE')} activos · `
+              : `${mergedProducts.filter((p) => p.isActive).length} activos en caché · `}
+            {categories.filter((c) => c.isActive).length} categorías · {brands.filter((b) => b.isActive).length} marcas
           </p>
         </div>
 
@@ -1077,10 +1424,14 @@ export function CatalogProductsView({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedLabelProductIds(filteredProducts.map((p) => p.id))}
+                  onClick={() =>
+                    setSelectedLabelProductIds((prev) =>
+                      Array.from(new Set([...prev, ...pagedCatalogProducts.map((p) => p.id)]))
+                    )
+                  }
                   className="text-slate-300 hover:text-white underline cursor-pointer"
                 >
-                  Seleccionar visibles ({filteredProducts.length})
+                  Seleccionar esta página ({pagedCatalogProducts.length})
                 </button>
                 <button
                   type="button"
@@ -1183,33 +1534,42 @@ export function CatalogProductsView({
           )}
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            {filteredProducts.length === 0 ? (
+            {pagedCatalogProducts.length === 0 ? (
               <div className="p-10 text-center space-y-2">
-                <Package className="w-8 h-8 text-slate-300 mx-auto" />
-                <p className="text-sm font-medium text-slate-700">
-                  {products.length === 0 ? 'Aún no hay productos registrados' : 'No se encontraron productos con los filtros actuales'}
-                </p>
-                <p className="text-xs text-slate-500">
-                  {products.length === 0
-                    ? 'Registra un producto manualmente o carga tu archivo Excel con "Importar Excel / CSV".'
-                    : 'Prueba limpiando los filtros de búsqueda o categoría.'}
-                </p>
+                {loadingPage || searchingServer ? (
+                  <>
+                    <Loader2 className="w-8 h-8 text-slate-500 animate-spin mx-auto" />
+                    <p className="text-sm font-medium text-slate-700">Buscando productos en servidor...</p>
+                  </>
+                ) : (
+                  <>
+                    <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="text-sm font-medium text-slate-700">
+                      {products.length === 0 ? 'Aún no hay productos registrados' : 'No se encontraron productos con los filtros actuales'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {products.length === 0
+                        ? 'Registra un producto manualmente o carga tu archivo Excel con "Importar Excel / CSV".'
+                        : 'Prueba limpiando los filtros de búsqueda o categoría.'}
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto relative">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                      <th className="py-3 pl-4 pr-2 w-8">
+                      <th className="py-2.5 pl-3 pr-1.5 w-8">
                         <input
                           type="checkbox"
-                          aria-label="Seleccionar todos los productos visibles"
+                          aria-label="Seleccionar todos los productos de esta página"
                           checked={
-                            filteredProducts.length > 0 &&
-                            filteredProducts.every((p) => selectedLabelProductIds.includes(p.id))
+                            pagedCatalogProducts.length > 0 &&
+                            pagedCatalogProducts.every((p) => selectedIdSet.has(p.id))
                           }
                           onChange={(e) => {
-                            const targetIds = filteredProducts.map((p) => p.id);
+                            const targetIds = pagedCatalogProducts.map((p) => p.id);
                             if (e.target.checked) {
                               setSelectedLabelProductIds((prev) =>
                                 Array.from(new Set([...prev, ...targetIds]))
@@ -1223,137 +1583,138 @@ export function CatalogProductsView({
                           className="rounded border-slate-300"
                         />
                       </th>
-                      <th className="py-3 px-4">Producto / SKU</th>
-                      <th className="py-3 px-4">Categoría y Marca</th>
-                      <th className="py-3 px-4">Unidad / Variantes</th>
-                      {canViewCosts && <th className="py-3 px-4 text-right">Costo</th>}
-                      <th className="py-3 px-4 text-right">Precio Venta</th>
-                      <th className="py-3 px-4 text-right">Precio Mayor</th>
-                      <th className="py-3 px-4">Alcance / Estado</th>
-                      <th className="py-3 px-4 text-right">Acciones</th>
+                      <th className="py-2.5 px-2.5">Producto / SKU</th>
+                      <th className="py-2.5 px-2.5">Categoría / Marca</th>
+                      <th className="py-2.5 px-2.5">Unidad</th>
+                      {canViewCosts && <th className="py-2.5 px-2 text-right whitespace-nowrap">Costo</th>}
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">Venta</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">Mayor</th>
+                      <th className="py-2.5 px-2.5 whitespace-nowrap">Alcance / Estado</th>
+                      <th className="py-2.5 pl-2 pr-3 text-right sticky right-0 z-10 bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                        Acciones
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredProducts.map((p) => {
+                  <tbody className={`divide-y divide-slate-100 text-xs transition-opacity ${loadingPage ? 'opacity-50' : 'opacity-100'}`}>
+                    {pagedCatalogProducts.map((p) => {
                       const offerVal = Number(p.extraPrices?.oferta ?? 0);
                       return (
-                      <tr key={p.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 pl-4 pr-2">
-                          <input
-                            type="checkbox"
-                            aria-label={`Seleccionar ${p.name}`}
-                            checked={selectedLabelProductIds.includes(p.id)}
-                            onChange={() => toggleProductSelection(p.id)}
-                            className="rounded border-slate-300"
-                          />
-                        </td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-3">
-                            <ProductThumbnail src={p.imageUrl} alt={p.name} />
-                            <div className="min-w-0">
-                              <p className="font-medium text-slate-900 truncate max-w-xs">{p.name}</p>
-                              <p className="font-mono text-[11px] text-slate-500">
-                                {p.internalCode || 'Sin SKU'}
-                                {p.barcode ? ` · EAN ${p.barcode}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-slate-700">
-                          <p className="font-medium text-slate-800">{p.categoryName || '—'}</p>
-                          <p className="text-slate-500">
-                            {p.brandName || 'Genérico'}
-                            {p.subCategoryName ? ` · ${p.subCategoryName}` : ''}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 text-slate-600">
-                          <span className="font-mono text-[11px] font-medium text-slate-800">{p.unitOfMeasure}</span>
-                          {p.variantsSummary.length > 0 && (
-                            <p className="text-[11px] text-slate-500 truncate max-w-[170px]">
-                              {p.variantsSummary.join(' · ')}
-                            </p>
-                          )}
-                        </td>
-                        {canViewCosts && (
-                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                            {formatPEN(p.purchasePrice)}
+                        <tr key={p.id} className="group hover:bg-slate-50">
+                          <td className="py-2.5 pl-3 pr-1.5">
+                            <input
+                              type="checkbox"
+                              aria-label={`Seleccionar ${p.name}`}
+                              checked={selectedIdSet.has(p.id)}
+                              onChange={() => toggleProductSelection(p.id)}
+                              className="rounded border-slate-300"
+                            />
                           </td>
-                        )}
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          <p>{formatPEN(p.salePrice)}</p>
-                          {offerVal > 0 && (
-                            <p className="text-[10px] font-medium text-rose-600">
-                              Oferta {formatPEN(offerVal)}
+                          <td className="py-2.5 px-2.5">
+                            <div className="flex items-center gap-2.5">
+                              <ProductThumbnail src={p.imageUrl} alt={p.name} />
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 truncate max-w-[190px] xl:max-w-[235px]" title={p.name}>
+                                  {p.name}
+                                </p>
+                                <p className="font-mono text-[11px] text-slate-500 truncate max-w-[190px] xl:max-w-[235px]">
+                                  {p.internalCode || 'Sin SKU'}
+                                  {p.barcode ? ` · ${p.barcode}` : ''}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2.5 text-slate-700 max-w-[140px]">
+                            <p className="font-medium text-slate-800 truncate">{p.categoryName || '—'}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {p.brandName || 'Genérico'}
+                              {p.subCategoryName ? ` · ${p.subCategoryName}` : ''}
                             </p>
+                          </td>
+                          <td className="py-2.5 px-2.5 text-slate-600 max-w-[96px]">
+                            <span className="font-mono text-[11px] font-medium text-slate-800">{p.unitOfMeasure}</span>
+                            {p.variantsSummary.length > 0 && (
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {p.variantsSummary.join(' · ')}
+                              </p>
+                            )}
+                          </td>
+                          {canViewCosts && (
+                            <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                              {formatPEN(p.purchasePrice)}
+                            </td>
                           )}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                          {formatPEN(p.wholesalePrice)}
-                        </td>
-                        <td className="py-3 px-4">
-                          <p className="text-slate-700">
-                            {p.isGlobal ? 'Todas las sedes' : `Exclusivo ${p.exclusiveBranchCode}`}
-                          </p>
-                          <p className={p.isActive ? 'text-emerald-700 font-medium' : 'text-slate-400 font-medium'}>
-                            {p.isActive ? 'Activo' : 'Inactivo'}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openBarcodeLabelsModal([p])}
-                              title="Imprimir etiqueta de código de barras"
-                              className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                            >
-                              <Barcode className="w-3.5 h-3.5" />
-                              Etiqueta
-                            </button>
-                            {canCreate && (
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            <p>{formatPEN(p.salePrice)}</p>
+                            {offerVal > 0 && (
+                              <p className="text-[10px] font-medium text-rose-600">
+                                Oferta {formatPEN(offerVal)}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatPEN(p.wholesalePrice)}
+                          </td>
+                          <td className="py-2.5 px-2.5 whitespace-nowrap">
+                            <p className="text-[11px] text-slate-700">
+                              {p.isGlobal ? 'Todas las sedes' : p.exclusiveBranchCode}
+                            </p>
+                            <p className={`text-[11px] font-medium ${p.isActive ? 'text-emerald-700' : 'text-slate-400'}`}>
+                              {p.isActive ? 'Activo' : 'Inactivo'}
+                            </p>
+                          </td>
+                          <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap sticky right-0 z-10 bg-white group-hover:bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
-                                onClick={() => openDuplicateProductModal(p)}
-                                title="Duplicar producto para crear una variante rápida"
-                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                                onClick={() => openBarcodeLabelsModal([p])}
+                                title="Imprimir etiqueta de código de barras"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
                               >
-                                <Copy className="w-3.5 h-3.5" />
-                                Duplicar
+                                <Barcode className="w-3.5 h-3.5" />
+                                <span className="hidden xl:inline">Etiqueta</span>
                               </button>
-                            )}
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => openProductModal(p)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                Editar
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+                              {canCreate && (
+                                <button
+                                  type="button"
+                                  onClick={() => openDuplicateProductModal(p)}
+                                  title="Duplicar producto para crear una variante rápida"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                  Duplicar
+                                </button>
+                              )}
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => openProductModal(p)}
+                                  title="Editar producto"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-900 bg-slate-100 border border-slate-300 rounded-md hover:bg-slate-200 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Editar
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
                       );
                     })}
                   </tbody>
                 </table>
               </div>
             )}
-            {hasMoreProducts && (serverTotalCount === null || mergedProducts.length < serverTotalCount) && (
-              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500 tabular-nums">
-                  Mostrando {mergedProducts.length.toLocaleString('es-PE')}
-                  {serverTotalCount !== null ? ` de ${serverTotalCount.toLocaleString('es-PE')} productos registrados` : ' productos'}
-                </span>
-                <button
-                  type="button"
-                  disabled={loadingPage}
-                  onClick={() => void handleLoadMoreProducts()}
-                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingPage ? 'Cargando lote...' : 'Cargar más productos (+100)'}
-                </button>
-              </div>
+
+            {effectiveTotalItems > 0 && (
+              <PaginationBar
+                currentPage={safeCurrentPage}
+                totalPages={totalCatalogPages}
+                totalItems={effectiveTotalItems}
+                pageSize={CATALOG_PAGE_SIZE}
+                loading={loadingPage}
+                itemLabel="productos"
+                onPageChange={(nextPage) => void handleCatalogPageChange(nextPage)}
+              />
             )}
           </div>
         </div>
@@ -1409,61 +1770,69 @@ export function CatalogProductsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredProducts
-                      .filter((p) => p.isGlobal || p.exclusiveBranchCode === activeBranch.code)
-                      .map((p) => {
-                        const cfg = branchConfigMap.get(`${activeBranch.code}_${p.id}`);
-                        const effSale = cfg ? cfg.salePrice : p.salePrice;
-                        const effWholesale = cfg ? cfg.wholesalePrice : p.wholesalePrice;
-                        const effMin = cfg ? cfg.minStock : p.minStockDefault;
-                        const effEnabled = cfg ? cfg.isEnabled : p.isActive;
-                        const hasOverride = Boolean(cfg && cfg.salePrice !== p.salePrice);
+                    {pagedBranchPriceProducts.map((p) => {
+                      const cfg = branchConfigMap.get(`${activeBranch.code}_${p.id}`);
+                      const effSale = cfg ? cfg.salePrice : p.salePrice;
+                      const effWholesale = cfg ? cfg.wholesalePrice : p.wholesalePrice;
+                      const effMin = cfg ? cfg.minStock : p.minStockDefault;
+                      const effEnabled = cfg ? cfg.isEnabled : p.isActive;
+                      const hasOverride = Boolean(cfg && cfg.salePrice !== p.salePrice);
 
-                        return (
-                          <tr key={p.id} className="hover:bg-slate-50/70">
-                            <td className="py-3 px-4">
-                              <p className="font-medium text-slate-900">{p.name}</p>
-                              <p className="font-mono text-[11px] text-slate-500">{p.internalCode}</p>
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
-                              {formatPEN(p.salePrice)}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                              {formatPEN(effSale)}
-                              {hasOverride && (
-                                <span className="ml-1.5 text-[10px] font-sans font-medium text-amber-700">
-                                  Personalizado
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                              {formatPEN(effWholesale)}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                              {effMin}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className={effEnabled ? 'text-emerald-700 font-medium' : 'text-slate-400 font-medium'}>
-                                {effEnabled ? 'Habilitado en sede' : 'Deshabilitado en sede'}
+                      return (
+                        <tr key={p.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-slate-900">{p.name}</p>
+                            <p className="font-mono text-[11px] text-slate-500">{p.internalCode || 'Sin SKU'}</p>
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
+                            {formatPEN(p.salePrice)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            {formatPEN(effSale)}
+                            {hasOverride && (
+                              <span className="ml-1.5 text-[10px] font-sans font-medium text-amber-700">
+                                Personalizado
                               </span>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  onClick={() => openBranchPriceModal(p)}
-                                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                                >
-                                  Ajustar tarifa
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {formatPEN(effWholesale)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {effMin}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className={effEnabled ? 'text-emerald-700 font-medium' : 'text-slate-400 font-medium'}>
+                              {effEnabled ? 'Habilitado en sede' : 'Deshabilitado en sede'}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => openBranchPriceModal(p)}
+                                className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                              >
+                                Ajustar tarifa
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+              {branchPriceFilteredProducts.length > 0 && (
+                <PaginationBar
+                  currentPage={safeBranchPricesPage}
+                  totalPages={totalBranchPricePages}
+                  totalItems={branchPriceFilteredProducts.length}
+                  pageSize={CATALOG_PAGE_SIZE}
+                  itemLabel="productos"
+                  onPageChange={(nextPage) => setBranchPricesPage(nextPage)}
+                />
+              )}
             </div>
           )}
         </div>
@@ -2530,8 +2899,9 @@ export function CatalogProductsView({
               </div>
               <button
                 type="button"
+                disabled={importing || parsingImport}
                 onClick={() => setImportModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2555,45 +2925,99 @@ export function CatalogProductsView({
                 </button>
               </div>
 
-              <div className="p-4 rounded-lg border border-dashed border-slate-300 text-center space-y-2">
-                <label className="inline-flex items-center gap-2 px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  Seleccionar archivo .xlsx o .csv
+              <div className="p-4 rounded-lg border border-dashed border-slate-300 text-center space-y-2.5">
+                <label
+                  className={`inline-flex items-center gap-2 px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 ${
+                    importing || parsingImport ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                  }`}
+                >
+                  {parsingImport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  {parsingImport ? 'Leyendo archivo...' : 'Seleccionar archivo .xlsx o .csv'}
                   <input
                     type="file"
                     accept=".xlsx,.xls,.csv"
+                    disabled={importing || parsingImport}
                     onChange={(e) => void handleImportFileSelect(e)}
                     className="hidden"
                   />
                 </label>
-                {importFileName && (
-                  <p className="text-slate-600">
-                    Archivo cargado: <span className="font-semibold text-slate-900">{importFileName}</span> · {validImportCount} filas válidas · {errorImportCount} con error
+
+                {parsingImport && (
+                  <div className="max-w-md mx-auto p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2 text-left">
+                    <div className="flex items-center justify-between text-xs font-medium text-slate-800">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-900" />
+                        Analizando filas de {importFileName}...
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {parseProgress && parseProgress.total > 0
+                          ? `${Math.min(100, Math.round((parseProgress.parsed / parseProgress.total) * 100))}%`
+                          : 'Leyendo...'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                      {parseProgress && parseProgress.total > 0 ? (
+                        <div
+                          className="h-full bg-slate-900 transition-all duration-150"
+                          style={{
+                            width: `${Math.min(100, Math.round((parseProgress.parsed / parseProgress.total) * 100))}%`,
+                          }}
+                        />
+                      ) : (
+                        <div className="h-full w-2/3 bg-slate-800 rounded-full animate-pulse" />
+                      )}
+                    </div>
+                    {parseProgress && parseProgress.total > 0 && (
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {parseProgress.parsed.toLocaleString('es-PE')} / {parseProgress.total.toLocaleString('es-PE')} filas validadas
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {!parsingImport && importFileName && (
+                  <p className="text-slate-600 tabular-nums">
+                    Archivo cargado: <span className="font-semibold text-slate-900">{importFileName}</span> ·{' '}
+                    <span className="text-emerald-700 font-semibold">{validImportCount.toLocaleString('es-PE')} filas válidas</span> ·{' '}
+                    {errorImportCount} con error
                   </p>
                 )}
               </div>
 
-              {importProgress && (
-                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+              {(importing || importProgress) && importProgress && (
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-800">
-                    <span>
-                      Progreso: {importProgress.processedCount} / {importProgress.totalValidCount} filas (Lote {importProgress.currentChunk} de {importProgress.totalChunks})
+                    <span className="inline-flex items-center gap-2">
+                      {importing && <Loader2 className="w-4 h-4 animate-spin text-slate-900 shrink-0" />}
+                      <span>
+                        {importing ? 'Subiendo catálogo: ' : 'Estado: '}
+                        {importProgress.processedCount.toLocaleString('es-PE')} /{' '}
+                        {importProgress.totalValidCount.toLocaleString('es-PE')} filas (Lote {importProgress.currentChunk} de {importProgress.totalChunks})
+                      </span>
                     </span>
-                    <span className="font-mono tabular-nums">
+                    <span className="font-mono font-bold tabular-nums text-slate-900">
                       {Math.round((importProgress.processedCount / Math.max(1, importProgress.totalValidCount)) * 100)}%
                     </span>
                   </div>
-                  <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                  <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-slate-900 transition-all duration-200"
+                      className={`h-full bg-slate-900 transition-all duration-300 ${importing ? 'animate-pulse' : ''}`}
                       style={{
-                        width: `${Math.min(100, Math.round((importProgress.processedCount / Math.max(1, importProgress.totalValidCount)) * 100))}%`,
+                        width: `${Math.max(
+                          importing ? 4 : 0,
+                          Math.min(100, Math.round((importProgress.processedCount / Math.max(1, importProgress.totalValidCount)) * 100))
+                        )}%`,
                       }}
                     />
                   </div>
-                  <p className="text-[11px] text-slate-600 tabular-nums">
-                    Nuevos: {importProgress.createdCount} · Actualizados: {importProgress.updatedCount} · Errores: {importErrors.length}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums">
+                    <span>
+                      Nuevos: <strong className="text-slate-900">{importProgress.createdCount.toLocaleString('es-PE')}</strong> ·{' '}
+                      Actualizados: <strong className="text-slate-900">{importProgress.updatedCount.toLocaleString('es-PE')}</strong> ·{' '}
+                      Errores: <strong>{importErrors.length}</strong>
+                    </span>
+                    {importing && <span className="text-slate-500">Procesando en segundo plano, espera un momento...</span>}
+                  </div>
                 </div>
               )}
 
@@ -2660,12 +3084,12 @@ export function CatalogProductsView({
 
             <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
               <span className="text-slate-500">
-                Lotes seguros de 30 SKUs con pausa/reanudación para catálogos de 8,000–15,000 productos.
+                Lotes optimizados de hasta 120 productos con pausa/reanudación para catálogos de 15,000+ SKUs.
               </span>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={importing}
+                  disabled={importing || parsingImport}
                   onClick={() => setImportModalOpen(false)}
                   className="px-4 py-2 font-medium text-slate-700 border border-slate-300 rounded-lg disabled:opacity-50 cursor-pointer"
                 >
@@ -2696,11 +3120,12 @@ export function CatalogProductsView({
                 {pausedAtIndex === null && (
                   <button
                     type="button"
-                    disabled={importing || validImportCount === 0}
+                    disabled={importing || parsingImport || validImportCount === 0}
                     onClick={() => void handleConfirmImport(0)}
-                    className="px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                   >
-                    {importing ? 'Procesando lotes...' : `Importar ${validImportCount} productos`}
+                    {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {importing ? 'Importando lotes...' : `Importar ${validImportCount.toLocaleString('es-PE')} productos`}
                   </button>
                 )}
               </div>

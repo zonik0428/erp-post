@@ -122,6 +122,18 @@ function timestampToMs(value?: Timestamp | null): number {
   }
 }
 
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
+
+function compareProductNames(a: Product, b: Product): number {
+  const an = a.nameLower || a.name.toLowerCase();
+  const bn = b.nameLower || b.name.toLowerCase();
+  return an < bn ? -1 : an > bn ? 1 : 0;
+}
+
 // ============================================================
 // SUSCRIPCIONES EN TIEMPO REAL
 // ============================================================
@@ -190,13 +202,26 @@ export function subscribeProducts(
   const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
 
   if (hasGlobalScope) {
-    const q = query(collection(db, path), limit(1500));
-    return onSnapshot(
+    const q = query(collection(db, path), orderBy('nameLower', 'asc'), limit(1500));
+    let isFirst = true;
+    let debounceTimer: number | null = null;
+    let latestList: Product[] = [];
+
+    const unsub = onSnapshot(
       q,
       (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
-        list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
-        onData(list);
+        latestList = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+        latestList.sort(compareProductNames);
+        if (isFirst) {
+          isFirst = false;
+          onData(latestList);
+          return;
+        }
+        if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+        debounceTimer = window.setTimeout(() => {
+          debounceTimer = null;
+          onData(latestList);
+        }, 260);
       },
       (error) => {
         try {
@@ -206,26 +231,47 @@ export function subscribeProducts(
         }
       }
     );
+
+    return () => {
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      unsub();
+    };
   }
 
   // Consulta particionada para cumplir reglas de aislamiento por sede
   const globalMap = new Map<string, Product>();
   const branchMap = new Map<string, Product>();
-  const emitMerged = () => {
+  let isFirstEmit = true;
+  let emitTimer: number | null = null;
+
+  const flushMerged = () => {
     const merged = new Map<string, Product>([...globalMap, ...branchMap]);
     const list = Array.from(merged.values());
-    list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    list.sort(compareProductNames);
     onData(list);
+  };
+
+  const scheduleEmit = () => {
+    if (isFirstEmit) {
+      isFirstEmit = false;
+      flushMerged();
+      return;
+    }
+    if (emitTimer !== null) window.clearTimeout(emitTimer);
+    emitTimer = window.setTimeout(() => {
+      emitTimer = null;
+      flushMerged();
+    }, 260);
   };
 
   const unsubs: Unsubscribe[] = [];
   unsubs.push(
     onSnapshot(
-      query(collection(db, path), where('isGlobal', '==', true), limit(1200)),
+      query(collection(db, path), where('isGlobal', '==', true), orderBy('nameLower', 'asc'), limit(1200)),
       (snap) => {
         globalMap.clear();
         snap.docs.forEach((d) => globalMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
-        emitMerged();
+        scheduleEmit();
       },
       (error) => {
         try {
@@ -245,7 +291,7 @@ export function subscribeProducts(
         (snap) => {
           branchMap.clear();
           snap.docs.forEach((d) => branchMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
-          emitMerged();
+          scheduleEmit();
         },
         (error) => {
           try {
@@ -258,7 +304,10 @@ export function subscribeProducts(
     );
   }
 
-  return () => unsubs.forEach((u) => u());
+  return () => {
+    if (emitTimer !== null) window.clearTimeout(emitTimer);
+    unsubs.forEach((u) => u());
+  };
 }
 
 export function subscribeBranchProductConfigs(
@@ -1392,7 +1441,10 @@ function parseCsvLines(text: string): string[][] {
   });
 }
 
-export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedImportProductRow[]> {
+export async function parseProductsSpreadsheetFile(
+  file: File,
+  options?: { onProgress?: (parsed: number, total: number) => void }
+): Promise<ParsedImportProductRow[]> {
   let rawRows: unknown[][];
 
   if (file.name.toLowerCase().endsWith('.csv')) {
@@ -1405,6 +1457,10 @@ export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedIm
   if (rawRows.length < 2) {
     throw new Error('El archivo debe contener una fila de encabezados y al menos una fila de producto.');
   }
+
+  const totalDataRows = rawRows.length - 1;
+  options?.onProgress?.(0, totalDataRows);
+  await yieldToMainThread();
 
   const headers = rawRows[0].map((h) =>
     String(h ?? '')
@@ -1490,8 +1546,14 @@ export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedIm
       imageUrl: truncate(rawImg, 400),
       error: rowError,
     });
+
+    if (i % 350 === 0) {
+      options?.onProgress?.(i, totalDataRows);
+      await yieldToMainThread();
+    }
   }
 
+  options?.onProgress?.(totalDataRows, totalDataRows);
   return results;
 }
 
@@ -2586,11 +2648,14 @@ export interface CursorPageResult<T> {
 
 export async function countProductsForScope(
   isAdminUser: boolean,
-  branchScope: string[]
+  branchScope: string[],
+  onlyActive = false
 ): Promise<number> {
   const hasGlobal = isAdminUser || branchScope.includes('ALL');
   if (hasGlobal) {
-    const snap = await getCountFromServer(collection(db, 'products'));
+    const snap = onlyActive
+      ? await getCountFromServer(query(collection(db, 'products'), where('isActive', '==', true)))
+      : await getCountFromServer(collection(db, 'products'));
     return snap.data().count;
   }
   const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
@@ -2628,7 +2693,7 @@ export async function fetchProductsPage(params: {
   pageSize?: number;
   cursor?: QueryDocumentSnapshot<DocumentData> | null;
 }): Promise<CursorPageResult<Product>> {
-  const pageSize = params.pageSize ?? 50;
+  const pageSize = params.pageSize ?? 100;
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const constraints: QueryConstraint[] = [];
 
@@ -2650,19 +2715,25 @@ export async function fetchProductsPage(params: {
   if (!hasGlobal && !params.cursor) {
     const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
     if (scopes.length > 0) {
-      const branchSnap = await getDocs(
-        query(
-          collection(db, 'products'),
-          where('exclusiveBranchCode', 'in', scopes),
-          orderBy('nameLower', 'asc'),
-          limit(pageSize)
+      const branchSnaps = await Promise.all(
+        scopes.map((bCode) =>
+          getDocs(
+            query(
+              collection(db, 'products'),
+              where('exclusiveBranchCode', '==', bCode),
+              orderBy('nameLower', 'asc'),
+              limit(pageSize)
+            )
+          )
         )
       );
       const map = new Map(items.map((p) => [p.id, p]));
-      branchSnap.docs.forEach((d) => {
-        map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      branchSnaps.forEach((bSnap) => {
+        bSnap.docs.forEach((d) => {
+          map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+        });
       });
-      const merged = Array.from(map.values()).sort((a, b) => a.nameLower.localeCompare(b.nameLower, 'es'));
+      const merged = Array.from(map.values()).sort(compareProductNames);
       return {
         items: merged,
         nextCursor: snap.docs[snap.docs.length - 1] ?? null,
@@ -2676,6 +2747,118 @@ export async function fetchProductsPage(params: {
     nextCursor: snap.docs[snap.docs.length - 1] ?? null,
     hasMore: snap.docs.length === pageSize,
   };
+}
+
+export async function fetchFilteredProductsServer(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  categoryId: string;
+  brandId: string;
+  scopeFilter: string;
+  statusFilter: 'all' | 'active' | 'inactive';
+  maxResults?: number;
+}): Promise<Product[]> {
+  const maxResults = params.maxResults ?? 600;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const byId = new Map<string, Product>();
+
+  const collect = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
+    for (const d of docs) {
+      if (!byId.has(d.id)) {
+        byId.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      }
+    }
+  };
+
+  if (hasGlobal) {
+    if (params.categoryId !== 'all') {
+      const snap = await getDocs(
+        query(
+          collection(db, 'products'),
+          where('categoryId', '==', params.categoryId),
+          orderBy('nameLower', 'asc'),
+          limit(maxResults)
+        )
+      );
+      collect(snap.docs);
+    } else if (params.scopeFilter !== 'all' && params.scopeFilter !== 'global') {
+      const snap = await getDocs(
+        query(
+          collection(db, 'products'),
+          where('exclusiveBranchCode', '==', params.scopeFilter),
+          orderBy('nameLower', 'asc'),
+          limit(maxResults)
+        )
+      );
+      collect(snap.docs);
+    } else if (params.brandId !== 'all') {
+      const snap = await getDocs(
+        query(
+          collection(db, 'products'),
+          where('brandId', '==', params.brandId),
+          limit(maxResults)
+        )
+      );
+      collect(snap.docs);
+    } else if (params.statusFilter === 'inactive') {
+      const snap = await getDocs(
+        query(
+          collection(db, 'products'),
+          where('isActive', '==', false),
+          limit(maxResults)
+        )
+      );
+      collect(snap.docs);
+    }
+  } else {
+    const queries: Promise<void>[] = [];
+    if (params.scopeFilter === 'all' || params.scopeFilter === 'global') {
+      queries.push(
+        getDocs(
+          query(
+            collection(db, 'products'),
+            where('isGlobal', '==', true),
+            orderBy('nameLower', 'asc'),
+            limit(maxResults)
+          )
+        ).then((s) => collect(s.docs))
+      );
+    }
+    const targetBranches =
+      params.scopeFilter !== 'all' && params.scopeFilter !== 'global'
+        ? scopes.includes(params.scopeFilter)
+          ? [params.scopeFilter]
+          : []
+        : scopes;
+    for (const bCode of targetBranches) {
+      queries.push(
+        getDocs(
+          query(
+            collection(db, 'products'),
+            where('exclusiveBranchCode', '==', bCode),
+            orderBy('nameLower', 'asc'),
+            limit(maxResults)
+          )
+        ).then((s) => collect(s.docs))
+      );
+    }
+    await Promise.all(queries);
+  }
+
+  return Array.from(byId.values())
+    .filter((p) => {
+      if (params.statusFilter === 'active' && !p.isActive) return false;
+      if (params.statusFilter === 'inactive' && p.isActive) return false;
+      if (params.categoryId !== 'all' && p.categoryId !== params.categoryId) return false;
+      if (params.brandId !== 'all' && p.brandId !== params.brandId) return false;
+      if (params.scopeFilter === 'global' && !p.isGlobal) return false;
+      if (params.scopeFilter !== 'all' && params.scopeFilter !== 'global') {
+        if (p.isGlobal || p.exclusiveBranchCode !== params.scopeFilter) return false;
+      }
+      return true;
+    })
+    .sort(compareProductNames);
 }
 
 export async function searchProductsServer(params: {
@@ -2884,17 +3067,30 @@ export async function importProductsChunked(params: {
     throw new Error('No hay filas válidas para importar.');
   }
 
-  const batchSize = Math.min(30, Math.max(10, params.batchSize ?? 30));
+  const batchSize = Math.min(150, Math.max(20, params.batchSize ?? 120));
   const startIndex = Math.max(0, params.startIndex ?? 0);
 
   const categoryByLower = new Map(params.existingCategories.map((c) => [c.name.toLowerCase(), c]));
   const brandByLower = new Map(params.existingBrands.map((b) => [b.name.toLowerCase(), b]));
 
+  const totalChunks = Math.ceil(validRows.length / batchSize);
+  params.onProgress?.({
+    processedCount: startIndex,
+    totalValidCount: validRows.length,
+    createdCount: 0,
+    updatedCount: 0,
+    currentChunk: Math.floor(startIndex / batchSize) + 1,
+    totalChunks,
+    rowErrors: [],
+  });
+  await yieldToMainThread();
+
   // 1. Crear categorías y marcas faltantes en lotes de máximo 300 ops
   let taxBatch = writeBatch(db);
   let taxOps = 0;
 
-  for (const row of validRows) {
+  for (let rIdx = 0; rIdx < validRows.length; rIdx++) {
+    const row = validRows[rIdx];
     const catKey = row.categoryName.toLowerCase();
     if (!categoryByLower.has(catKey)) {
       const catId = sanitizeDocId(`cat_${row.categoryName}`);
@@ -2919,6 +3115,7 @@ export async function importProductsChunked(params: {
         await taxBatch.commit();
         taxBatch = writeBatch(db);
         taxOps = 0;
+        await yieldToMainThread();
       }
     }
 
@@ -2942,11 +3139,17 @@ export async function importProductsChunked(params: {
         await taxBatch.commit();
         taxBatch = writeBatch(db);
         taxOps = 0;
+        await yieldToMainThread();
       }
+    }
+
+    if (rIdx > 0 && rIdx % 500 === 0) {
+      await yieldToMainThread();
     }
   }
   if (taxOps > 0) {
     await taxBatch.commit();
+    await yieldToMainThread();
   }
 
   let createdCount = 0;
@@ -2954,7 +3157,6 @@ export async function importProductsChunked(params: {
   let processedCount = startIndex;
   let pausedAtIndex: number | null = null;
   const rowErrors: { rowNumber: number; sku: string; message: string }[] = [];
-  const totalChunks = Math.ceil(validRows.length / batchSize);
 
   for (let idx = startIndex; idx < validRows.length; idx += batchSize) {
     if (params.shouldPauseRef?.current) {
@@ -2967,17 +3169,25 @@ export async function importProductsChunked(params: {
       new Set(chunk.map((r) => r.internalCode.toUpperCase()).filter(Boolean))
     );
 
-    // Consultar existencia real en Firestore por SKU (lote <= 30) para no sobreescribir mal en catálogos de 15k SKUs
+    // Consultar existencia real en Firestore por SKU en sublotes paralelos de <= 30 (permite lotes de 120-150 productos)
     const existingBySku = new Map<string, Product>();
     if (skus.length > 0) {
-      const existingSnap = await getDocs(
-        query(collection(db, 'products'), where('internalCode', 'in', skus))
+      const skuSubChunks: string[][] = [];
+      for (let sIdx = 0; sIdx < skus.length; sIdx += 30) {
+        skuSubChunks.push(skus.slice(sIdx, sIdx + 30));
+      }
+      const snaps = await Promise.all(
+        skuSubChunks.map((sub) =>
+          getDocs(query(collection(db, 'products'), where('internalCode', 'in', sub)))
+        )
       );
-      existingSnap.docs.forEach((d) => {
-        const data = d.data() as Omit<Product, 'id'>;
-        if (data.internalCode) {
-          existingBySku.set(data.internalCode.toUpperCase(), { id: d.id, ...data });
-        }
+      snaps.forEach((existingSnap) => {
+        existingSnap.docs.forEach((d) => {
+          const data = d.data() as Omit<Product, 'id'>;
+          if (data.internalCode) {
+            existingBySku.set(data.internalCode.toUpperCase(), { id: d.id, ...data });
+          }
+        });
       });
     }
 
@@ -3075,6 +3285,7 @@ export async function importProductsChunked(params: {
       totalChunks,
       rowErrors: [...rowErrors],
     });
+    await yieldToMainThread();
   }
 
   await recordAuditLog({
