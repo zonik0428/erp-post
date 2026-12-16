@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getCountFromServer,
   getDoc,
@@ -30,11 +31,15 @@ import type {
   BranchProductConfig,
   Brand,
   Category,
+  HeldOrder,
   InventoryBalance,
   InventoryMovement,
   InventoryMovementType,
   PriceHistoryEntry,
   Product,
+  ProductPack,
+  PurchaseRecord,
+  SaleRecord,
   StockTransfer,
   StockTransferItem,
   Warehouse,
@@ -70,6 +75,20 @@ function nonNegNumber(val: unknown, fallback = 0): number {
 
 function nonNegInt(val: unknown, fallback = 0): number {
   const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.trunc(num);
+}
+
+function parseOptionalNumber(raw: string, fallback: number): number {
+  if (raw.trim() === '') return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  return Math.round(num * 1000) / 1000;
+}
+
+function parseOptionalInt(raw: string, fallback: number): number {
+  if (raw.trim() === '') return fallback;
+  const num = Number(raw);
   if (!Number.isFinite(num) || num < 0) return fallback;
   return Math.trunc(num);
 }
@@ -723,11 +742,8 @@ export interface SaveProductParams {
 }
 
 export async function saveProduct(params: SaveProductParams): Promise<Product> {
-  let cleanCode = sanitizeSku(params.internalCode);
-  if (!params.existing && cleanCode.length === 0) {
-    cleanCode = await generateNextCorrelativeSku(params.knownProducts);
-  }
-  if (cleanCode.length < 2) {
+  const cleanCode = sanitizeSku(params.internalCode);
+  if (cleanCode.length === 1) {
     throw new Error('Si ingresas un SKU manual, debe tener al menos 2 caracteres alfanuméricos.');
   }
   const cleanName = truncate(params.name, 160);
@@ -736,7 +752,11 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
   }
 
   const safeImg = normalizeSafeImageUrl(params.imageUrl);
-  const productId = params.existing ? params.existing.id : sanitizeDocId(`prod_${cleanCode}`);
+  const productId = params.existing
+    ? params.existing.id
+    : cleanCode
+      ? sanitizeDocId(`prod_${cleanCode}`)
+      : doc(collection(db, 'products')).id;
   const path = `products/${productId}`;
 
   const purchasePrice = nonNegNumber(params.purchasePrice);
@@ -747,7 +767,8 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
   const extraPricesClean: Record<string, number> = {};
   Object.entries(params.extraPrices).slice(0, 10).forEach(([k, v]) => {
     const key = truncate(k, 40);
-    if (key) extraPricesClean[key] = nonNegNumber(v);
+    const cleanVal = nonNegNumber(v);
+    if (key && cleanVal > 0) extraPricesClean[key] = cleanVal;
   });
 
   const variantsClean = params.variantsSummary
@@ -756,12 +777,14 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
     .slice(0, 15);
 
   const exclusiveCode = params.isGlobal ? '' : truncate(params.exclusiveBranchCode, 32);
-  const effectiveCode = params.existing ? params.existing.internalCode : cleanCode;
+  const effectiveCode = cleanCode || (params.existing ? params.existing.internalCode : '');
+  const codeLabel = effectiveCode || cleanName;
   const averageCost = params.existing && params.existing.averageCost > 0 ? params.existing.averageCost : purchasePrice;
 
   try {
     if (params.existing) {
       await updateDoc(doc(db, 'products', productId), {
+        internalCode: effectiveCode,
         barcode: truncate(params.barcode, 64),
         name: cleanName,
         nameLower: cleanName.toLowerCase(),
@@ -793,7 +816,7 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
         const histRef = doc(collection(db, 'price_history'));
         await setDoc(histRef, {
           productId,
-          productCode: params.existing.internalCode,
+          productCode: effectiveCode,
           productName: cleanName,
           branchCode: 'GLOBAL',
           previousSalePrice: params.existing.salePrice,
@@ -874,7 +897,7 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
         isActive: params.isActive,
       },
       result: 'success',
-      summary: `${params.existing ? 'Edición' : 'Alta'} de producto ${effectiveCode} — ${cleanName}.`,
+      summary: `${params.existing ? 'Edición' : 'Alta'} de producto ${codeLabel}${effectiveCode ? ` — ${cleanName}` : ''}.`,
     });
 
     return {
@@ -904,6 +927,350 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function batchSetProductsActive(params: {
+  actorUid: string;
+  actorName: string;
+  products: Product[];
+  isActive: boolean;
+}): Promise<number> {
+  if (params.products.length === 0) return 0;
+
+  try {
+    let updatedCount = 0;
+    let batch = writeBatch(db);
+    let ops = 0;
+
+    for (const prod of params.products) {
+      if (prod.isActive === params.isActive) continue;
+      batch.update(doc(db, 'products', prod.id), {
+        isActive: params.isActive,
+        updatedAt: serverTimestamp(),
+      });
+      ops++;
+      updatedCount++;
+      if (ops >= 400) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+    }
+
+    if (updatedCount > 0) {
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'productos',
+        action: params.isActive ? 'BATCH_ENABLE_PRODUCTS' : 'BATCH_DISABLE_PRODUCTS',
+        entityType: 'product_batch',
+        entityId: `status_${Date.now()}`,
+        branchCode: 'ALL',
+        previousValues: { isActive: !params.isActive },
+        newValues: { isActive: params.isActive, count: updatedCount },
+        result: 'success',
+        summary: `${params.isActive ? 'Habilitación' : 'Inhabilitación'} masiva de ${updatedCount} producto(s).`,
+      });
+    }
+
+    return updatedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'products');
+  }
+}
+
+export interface BatchDeleteProductsResult {
+  deletedIds: string[];
+  deletedNames: string[];
+  blocked: { product: Product; reason: string }[];
+}
+
+export async function batchDeleteUnusedProducts(params: {
+  actorUid: string;
+  actorName: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  products: Product[];
+  productPacks?: ProductPack[];
+}): Promise<BatchDeleteProductsResult> {
+  if (params.products.length === 0) {
+    return { deletedIds: [], deletedNames: [], blocked: [] };
+  }
+
+  const targetIds = new Set(params.products.map((p) => p.id));
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
+  const usedInSales = new Set<string>();
+  const usedInPurchases = new Set<string>();
+  const usedInHeldOrders = new Set<string>();
+  const usedInPacks = new Set<string>();
+  const stockQtyByProductId = new Map<string, number>();
+  const zeroBalanceIdsByProductId = new Map<string, string[]>();
+  const configIdsByProductId = new Map<string, string[]>();
+
+  try {
+    // 1. Verificar ventas registradas (sales)
+    const scanSalesBranch = async (branchCode: string | null) => {
+      let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      let scanned = 0;
+      while (scanned < 5000) {
+        const constraints: QueryConstraint[] = [];
+        if (branchCode) constraints.push(where('branchCode', '==', branchCode));
+        constraints.push(orderBy('createdAt', 'desc'));
+        if (cursor) constraints.push(startAfter(cursor));
+        constraints.push(limit(500));
+        const snap = await getDocs(query(collection(db, 'sales'), ...constraints));
+        snap.docs.forEach((d) => {
+          const data = d.data() as Partial<SaleRecord>;
+          if (Array.isArray(data.items)) {
+            for (const item of data.items) {
+              if (item.productId && targetIds.has(item.productId)) {
+                usedInSales.add(item.productId);
+              }
+            }
+          }
+        });
+        scanned += snap.docs.length;
+        if (snap.docs.length < 500) break;
+        cursor = snap.docs[snap.docs.length - 1] ?? null;
+        if (!cursor) break;
+      }
+    };
+
+    if (hasGlobal) {
+      await scanSalesBranch(null);
+    } else {
+      await Promise.all(scopes.map((b) => scanSalesBranch(b)));
+    }
+
+    // 2. Verificar movimientos de kardex (venta_pos / compra)
+    if (hasGlobal) {
+      await Promise.all(
+        params.products.map(async (p) => {
+          const movSnap = await getDocs(
+            query(collection(db, 'inventory_movements'), where('productId', '==', p.id), limit(20))
+          );
+          movSnap.docs.forEach((d) => {
+            const mov = d.data() as Partial<InventoryMovement>;
+            if (mov.referenceType === 'venta_pos') usedInSales.add(p.id);
+            else if (mov.referenceType === 'compra') usedInPurchases.add(p.id);
+          });
+        })
+      );
+    } else if (scopes.length > 0) {
+      const movSnap = await getDocs(
+        query(collection(db, 'inventory_movements'), where('branchCode', 'in', scopes), orderBy('createdAt', 'desc'), limit(1500))
+      );
+      movSnap.docs.forEach((d) => {
+        const mov = d.data() as Partial<InventoryMovement>;
+        if (!mov.productId || !targetIds.has(mov.productId)) return;
+        if (mov.referenceType === 'venta_pos') usedInSales.add(mov.productId);
+        else if (mov.referenceType === 'compra') usedInPurchases.add(mov.productId);
+      });
+    }
+
+    // 3. Verificar compras registradas (si el usuario tiene permiso de compras)
+    try {
+      const purSnap = hasGlobal
+        ? await getDocs(query(collection(db, 'purchases'), limit(1500)))
+        : scopes.length > 0
+          ? await getDocs(query(collection(db, 'purchases'), where('branchCode', 'in', scopes), limit(1500)))
+          : null;
+      purSnap?.docs.forEach((d) => {
+        const pur = d.data() as Partial<PurchaseRecord>;
+        if (Array.isArray(pur.items)) {
+          for (const it of pur.items) {
+            if (it.productId && targetIds.has(it.productId)) {
+              usedInPurchases.add(it.productId);
+            }
+          }
+        }
+      });
+    } catch {
+      // Si el rol no tiene lectura en compras, la verificación por kardex arriba ya cubre las entradas por compra
+    }
+
+    // 4. Verificar pedidos en espera / proformas / adelantos pendientes
+    const heldSnap = hasGlobal
+      ? await getDocs(query(collection(db, 'held_orders'), where('status', '==', 'pending'), limit(500)))
+      : scopes.length > 0
+        ? await getDocs(query(collection(db, 'held_orders'), where('branchCode', 'in', scopes), limit(500)))
+        : null;
+    heldSnap?.docs.forEach((d) => {
+      const ho = d.data() as Partial<HeldOrder>;
+      if (ho.status !== 'pending') return;
+      if (Array.isArray(ho.items)) {
+        for (const it of ho.items) {
+          if (it.productId && targetIds.has(it.productId)) usedInHeldOrders.add(it.productId);
+        }
+      }
+      if (Array.isArray(ho.reservedItems)) {
+        for (const ri of ho.reservedItems) {
+          if (ri.productId && targetIds.has(ri.productId)) usedInHeldOrders.add(ri.productId);
+        }
+      }
+    });
+
+    // 5. Verificar packs / promociones
+    (params.productPacks || []).forEach((pack) => {
+      for (const comp of pack.items) {
+        if (comp.productId && targetIds.has(comp.productId)) usedInPacks.add(comp.productId);
+      }
+    });
+    if (hasGlobal) {
+      try {
+        const packsSnap = await getDocs(query(collection(db, 'product_packs'), limit(300)));
+        packsSnap.docs.forEach((d) => {
+          const pk = d.data() as Partial<ProductPack>;
+          if (Array.isArray(pk.items)) {
+            for (const comp of pk.items) {
+              if (comp.productId && targetIds.has(comp.productId)) usedInPacks.add(comp.productId);
+            }
+          }
+        });
+      } catch {
+        // fallback con los packs cargados en sesión
+      }
+    }
+
+    // 6. Verificar saldos en almacén y configuraciones por sede
+    if (hasGlobal) {
+      await Promise.all(
+        params.products.map(async (p) => {
+          const [balSnap, cfgSnap] = await Promise.all([
+            getDocs(query(collection(db, 'inventory_balances'), where('productId', '==', p.id), limit(50))),
+            getDocs(query(collection(db, 'branch_product_configs'), where('productId', '==', p.id), limit(50))),
+          ]);
+          let totalStock = 0;
+          const zeroBalIds: string[] = [];
+          balSnap.docs.forEach((d) => {
+            const bal = d.data() as Partial<InventoryBalance>;
+            const qty = Number(bal.quantity) || 0;
+            const res = Number(bal.reservedQuantity) || 0;
+            if (qty !== 0 || res !== 0) {
+              totalStock += Math.abs(qty) + Math.abs(res);
+            } else {
+              zeroBalIds.push(d.id);
+            }
+          });
+          if (totalStock > 0) stockQtyByProductId.set(p.id, totalStock);
+          if (zeroBalIds.length > 0) zeroBalanceIdsByProductId.set(p.id, zeroBalIds);
+          if (cfgSnap.docs.length > 0) {
+            configIdsByProductId.set(p.id, cfgSnap.docs.map((d) => d.id));
+          }
+        })
+      );
+    } else if (scopes.length > 0) {
+      const [balSnap, cfgSnap] = await Promise.all([
+        getDocs(query(collection(db, 'inventory_balances'), where('branchCode', 'in', scopes), limit(2000))),
+        getDocs(query(collection(db, 'branch_product_configs'), where('branchCode', 'in', scopes), limit(2000))),
+      ]);
+      balSnap.docs.forEach((d) => {
+        const bal = d.data() as Partial<InventoryBalance>;
+        if (!bal.productId || !targetIds.has(bal.productId)) return;
+        const qty = Number(bal.quantity) || 0;
+        const res = Number(bal.reservedQuantity) || 0;
+        if (qty !== 0 || res !== 0) {
+          stockQtyByProductId.set(bal.productId, (stockQtyByProductId.get(bal.productId) || 0) + Math.abs(qty) + Math.abs(res));
+        } else {
+          const list = zeroBalanceIdsByProductId.get(bal.productId) || [];
+          list.push(d.id);
+          zeroBalanceIdsByProductId.set(bal.productId, list);
+        }
+      });
+      cfgSnap.docs.forEach((d) => {
+        const cfg = d.data() as Partial<BranchProductConfig>;
+        if (!cfg.productId || !targetIds.has(cfg.productId)) return;
+        const list = configIdsByProductId.get(cfg.productId) || [];
+        list.push(d.id);
+        configIdsByProductId.set(cfg.productId, list);
+      });
+    }
+
+    const deletable: Product[] = [];
+    const blocked: { product: Product; reason: string }[] = [];
+
+    for (const p of params.products) {
+      if (usedInSales.has(p.id)) {
+        blocked.push({ product: p, reason: 'Ya tiene ventas registradas (usa Inhabilitar)' });
+      } else if (usedInPurchases.has(p.id)) {
+        blocked.push({ product: p, reason: 'Tiene compras registradas (usa Inhabilitar)' });
+      } else if (usedInHeldOrders.has(p.id)) {
+        blocked.push({ product: p, reason: 'Está en un pedido en espera o proforma pendiente' });
+      } else if (usedInPacks.has(p.id)) {
+        blocked.push({ product: p, reason: 'Forma parte de un Pack / Promoción' });
+      } else if ((stockQtyByProductId.get(p.id) || 0) > 0) {
+        blocked.push({
+          product: p,
+          reason: `Tiene stock en almacén (${stockQtyByProductId.get(p.id)} und.); ajústalo a 0 o usa Inhabilitar`,
+        });
+      } else {
+        deletable.push(p);
+      }
+    }
+
+    const deletedIds: string[] = [];
+    const deletedNames: string[] = [];
+    let batch = writeBatch(db);
+    let ops = 0;
+
+    const flushIfNeeded = async () => {
+      if (ops >= 350) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    };
+
+    for (const p of deletable) {
+      batch.delete(doc(db, 'products', p.id));
+      ops++;
+      await flushIfNeeded();
+
+      for (const cfgId of configIdsByProductId.get(p.id) || []) {
+        batch.delete(doc(db, 'branch_product_configs', cfgId));
+        ops++;
+        await flushIfNeeded();
+      }
+      for (const balId of zeroBalanceIdsByProductId.get(p.id) || []) {
+        batch.delete(doc(db, 'inventory_balances', balId));
+        ops++;
+        await flushIfNeeded();
+      }
+
+      deletedIds.push(p.id);
+      deletedNames.push(p.name);
+    }
+
+    if (ops > 0) {
+      await batch.commit();
+    }
+
+    if (deletedIds.length > 0) {
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'productos',
+        action: 'DELETE_UNUSED_PRODUCTS',
+        entityType: 'product_batch',
+        entityId: `del_${Date.now()}`,
+        branchCode: 'ALL',
+        previousValues: { deletedNames: deletedNames.slice(0, 15) },
+        newValues: { deletedCount: deletedIds.length, blockedCount: blocked.length },
+        result: 'success',
+        summary: `Eliminación segura de ${deletedIds.length} producto(s) nuevos sin ventas (${blocked.length} protegidos).`,
+      });
+    }
+
+    return { deletedIds, deletedNames, blocked };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'products');
   }
 }
 
@@ -1066,9 +1433,9 @@ export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedIm
   const idxDesc = colIndex(['descripcion', 'detalle']);
   const idxImg = colIndex(['imagen_url', 'url_imagen', 'imagen']);
 
-  if (idxSku === -1 || idxName === -1 || idxSale === -1) {
+  if (idxName === -1 || idxSale === -1) {
     throw new Error(
-      'Faltan columnas obligatorias en el archivo. Usa la plantilla oficial (codigo_interno, nombre, precio_venta).'
+      'Faltan columnas obligatorias en el archivo. Debes incluir al menos: nombre y precio_venta.'
     );
   }
 
@@ -1082,17 +1449,27 @@ export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedIm
 
     const getCell = (idx: number): string => (idx >= 0 && row[idx] !== null && row[idx] !== undefined ? String(row[idx]).trim() : '');
     const rawSku = getCell(idxSku);
-    const cleanSku = sanitizeSku(rawSku);
+    const cleanSku = rawSku ? sanitizeSku(rawSku) : '';
     const name = truncate(getCell(idxName), 160);
-    const purchasePrice = nonNegNumber(getCell(idxPurchase), 0);
-    const salePrice = nonNegNumber(getCell(idxSale), 0);
-    const wholesalePrice = nonNegNumber(getCell(idxWholesale), salePrice);
-    const minStockDefault = nonNegInt(getCell(idxMinStock), 5);
+    const rawSale = getCell(idxSale);
+    const salePriceNum = Number(rawSale);
+    const salePrice = rawSale !== '' && Number.isFinite(salePriceNum) && salePriceNum >= 0
+      ? Math.round(salePriceNum * 1000) / 1000
+      : 0;
+    const purchasePrice = parseOptionalNumber(getCell(idxPurchase), 0);
+    const wholesalePrice = parseOptionalNumber(getCell(idxWholesale), 0);
+    const minStockDefault = parseOptionalInt(getCell(idxMinStock), 5);
+    const rawBranch = getCell(idxBranch).toUpperCase();
+    const exclusiveBranchCode =
+      !rawBranch || rawBranch === 'ALL' || rawBranch === 'TODAS' || rawBranch === 'GLOBAL'
+        ? ''
+        : truncate(rawBranch, 32);
     const rawImg = getCell(idxImg);
 
     let rowError: string | undefined;
-    if (cleanSku.length < 2) rowError = 'SKU inválido (mín. 2 caracteres)';
+    if (cleanSku.length === 1) rowError = 'SKU inválido (déjalo vacío o mín. 2 caracteres)';
     else if (name.length < 2) rowError = 'Nombre inválido';
+    else if (rawSale === '' || !Number.isFinite(salePriceNum) || salePriceNum < 0) rowError = 'Precio de venta inválido';
     else if (rawImg && !/^https?:\/\//i.test(rawImg)) rowError = 'URL de imagen debe iniciar con http(s)://';
 
     results.push({
@@ -1108,7 +1485,7 @@ export async function parseProductsSpreadsheetFile(file: File): Promise<ParsedIm
       salePrice,
       wholesalePrice,
       minStockDefault,
-      exclusiveBranchCode: truncate(getCell(idxBranch).toUpperCase(), 32),
+      exclusiveBranchCode,
       description: truncate(getCell(idxDesc), 500),
       imageUrl: truncate(rawImg, 400),
       error: rowError,
@@ -1133,7 +1510,11 @@ export async function importProductsBatch(params: {
 
   const categoryByLower = new Map(params.existingCategories.map((c) => [c.name.toLowerCase(), c]));
   const brandByLower = new Map(params.existingBrands.map((b) => [b.name.toLowerCase(), b]));
-  const productBySku = new Map(params.existingProducts.map((p) => [p.internalCode.toUpperCase(), p]));
+  const productBySku = new Map(
+    params.existingProducts
+      .filter((p) => p.internalCode.trim() !== '')
+      .map((p) => [p.internalCode.toUpperCase(), p])
+  );
 
   try {
     // 1. Crear categorías y marcas faltantes del Excel primero
@@ -1195,9 +1576,13 @@ export async function importProductsBatch(params: {
     for (const row of validRows) {
       const cat = categoryByLower.get(row.categoryName.toLowerCase());
       const brand = brandByLower.get(row.brandName.toLowerCase());
-      const existing = productBySku.get(row.internalCode.toUpperCase());
+      const existing = row.internalCode ? productBySku.get(row.internalCode.toUpperCase()) : undefined;
       const isGlobal = !row.exclusiveBranchCode || row.exclusiveBranchCode === 'ALL';
-      const productId = existing ? existing.id : sanitizeDocId(`prod_${row.internalCode}`);
+      const productId = existing
+        ? existing.id
+        : row.internalCode
+          ? sanitizeDocId(`prod_${row.internalCode}`)
+          : doc(collection(db, 'products')).id;
 
       if (existing) {
         updatedCount++;
@@ -1322,19 +1707,19 @@ export async function downloadProductsImportTemplateExcel(): Promise<void> {
       '',
     ],
     [
-      'NAV-ARBOL-180',
-      '7750987654321',
-      'Árbol Navideño Nevado 1.80m Premium',
-      'Artículos Navideños',
-      'Árboles',
-      'Importado / Estándar',
-      'UND',
-      95.0,
-      189.0,
-      165.0,
-      4,
+      '',
+      '',
+      'Producto Ejemplo Sin SKU (Campos Mínimos)',
+      '',
+      '',
+      '',
+      '',
+      null,
+      25.0,
+      null,
+      5,
       'SEDE-01',
-      'Incluye base metálica plegable',
+      '',
       '',
     ],
   ];
@@ -2578,7 +2963,9 @@ export async function importProductsChunked(params: {
     }
 
     const chunk = validRows.slice(idx, idx + batchSize);
-    const skus = Array.from(new Set(chunk.map((r) => r.internalCode.toUpperCase())));
+    const skus = Array.from(
+      new Set(chunk.map((r) => r.internalCode.toUpperCase()).filter(Boolean))
+    );
 
     // Consultar existencia real en Firestore por SKU (lote <= 30) para no sobreescribir mal en catálogos de 15k SKUs
     const existingBySku = new Map<string, Product>();
@@ -2588,7 +2975,9 @@ export async function importProductsChunked(params: {
       );
       existingSnap.docs.forEach((d) => {
         const data = d.data() as Omit<Product, 'id'>;
-        existingBySku.set(data.internalCode.toUpperCase(), { id: d.id, ...data });
+        if (data.internalCode) {
+          existingBySku.set(data.internalCode.toUpperCase(), { id: d.id, ...data });
+        }
       });
     }
 
@@ -2599,9 +2988,13 @@ export async function importProductsChunked(params: {
       try {
         const cat = categoryByLower.get(row.categoryName.toLowerCase());
         const brand = brandByLower.get(row.brandName.toLowerCase());
-        const existing = existingBySku.get(row.internalCode.toUpperCase());
+        const existing = row.internalCode ? existingBySku.get(row.internalCode.toUpperCase()) : undefined;
         const isGlobal = !row.exclusiveBranchCode || row.exclusiveBranchCode === 'ALL';
-        const productId = existing ? existing.id : sanitizeDocId(`prod_${row.internalCode}`);
+        const productId = existing
+          ? existing.id
+          : row.internalCode
+            ? sanitizeDocId(`prod_${row.internalCode}`)
+            : doc(collection(db, 'products')).id;
 
         if (existing) {
           updatedCount++;
@@ -2662,7 +3055,7 @@ export async function importProductsChunked(params: {
       } catch (rowErr) {
         rowErrors.push({
           rowNumber: row.rowNumber,
-          sku: row.internalCode,
+          sku: row.internalCode || '(sin SKU)',
           message: rowErr instanceof Error ? rowErr.message : 'Error preparando fila',
         });
       }

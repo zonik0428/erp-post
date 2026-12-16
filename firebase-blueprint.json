@@ -239,7 +239,7 @@
       "description": "Producto maestro del catálogo central con precios base y costos.",
       "type": "object",
       "properties": {
-        "internalCode": { "type": "string", "minLength": 2, "maxLength": 48, "pattern": "^[A-Z0-9._-]+$" },
+        "internalCode": { "type": "string", "minLength": 0, "maxLength": 48, "pattern": "^(|[A-Z0-9._-]{2,48})$" },
         "barcode": { "type": "string", "maxLength": 64 },
         "name": { "type": "string", "minLength": 2, "maxLength": 160 },
         "nameLower": { "type": "string", "minLength": 2, "maxLength": 160 },

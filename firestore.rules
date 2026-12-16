@@ -291,6 +291,7 @@ service cloud.firestore {
         request.resource.data.keys().hasAll(['internalCode', 'barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.keys().hasOnly(['internalCode', 'barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'isPosFavorite', 'createdAt', 'updatedAt']) &&
         (!('isPosFavorite' in request.resource.data) || request.resource.data.isPosFavorite is bool) &&
+        request.resource.data.internalCode is string && request.resource.data.internalCode.size() <= 48 && request.resource.data.internalCode.matches('^(|[A-Z0-9._-]{2,48})$') &&
         request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 60000 &&
         request.resource.data.purchasePrice is number && request.resource.data.purchasePrice >= 0 &&
         request.resource.data.salePrice is number && request.resource.data.salePrice >= 0 &&
@@ -301,11 +302,13 @@ service cloud.firestore {
         (!('isPosFavorite' in request.resource.data) || request.resource.data.isPosFavorite is bool) &&
         request.resource.data.updatedAt == request.time &&
         (
-          ((isAdmin() || hasPerms('productos', ['editar'])) && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 60000 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'isPosFavorite', 'updatedAt'])) ||
+          ((isAdmin() || hasPerms('productos', ['editar'])) && request.resource.data.internalCode is string && request.resource.data.internalCode.size() <= 48 && request.resource.data.internalCode.matches('^(|[A-Z0-9._-]{2,48})$') && request.resource.data.imageUrl is string && request.resource.data.imageUrl.size() <= 60000 && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['internalCode', 'barcode', 'name', 'nameLower', 'description', 'categoryId', 'categoryName', 'subCategoryName', 'brandId', 'brandName', 'unitOfMeasure', 'imageUrl', 'purchasePrice', 'averageCost', 'salePrice', 'wholesalePrice', 'extraPrices', 'variantsSummary', 'minStockDefault', 'isGlobal', 'exclusiveBranchCode', 'isActive', 'isPosFavorite', 'updatedAt'])) ||
+          (hasPerms('productos', ['desactivar']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isActive', 'updatedAt'])) ||
           (hasPerms('pos_ventas', ['crear']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isPosFavorite', 'updatedAt'])) ||
           (hasPerms('compras', ['crear', 'anular']) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['purchasePrice', 'averageCost', 'updatedAt']))
         );
-      allow delete: if false;
+      allow delete: if productId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || hasPerms('productos', ['desactivar', 'anular']));
     }
 
     match /branch_product_configs/{configId} {
@@ -321,7 +324,8 @@ service cloud.firestore {
         (isAdmin() || (hasPerms('productos', ['editar']) && hasBranch(resource.data.branchCode))) &&
         request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productCode', 'productName', 'isEnabled', 'salePrice', 'wholesalePrice', 'minStock', 'updatedByUid', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if configId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || (hasPerms('productos', ['desactivar', 'anular']) && hasBranch(resource.data.branchCode)));
     }
 
     match /price_history/{historyId} {
@@ -353,7 +357,9 @@ service cloud.firestore {
         (!('reservedQuantity' in request.resource.data) || (request.resource.data.reservedQuantity is number && request.resource.data.reservedQuantity >= 0)) &&
         request.resource.data.updatedAt == request.time &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['productCode', 'productName', 'barcode', 'quantity', 'reservedQuantity', 'minStock', 'averageCost', 'updatedAt']);
-      allow delete: if false;
+      allow delete: if balanceId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || (hasPerms('productos', ['desactivar', 'anular']) && hasBranch(resource.data.branchCode))) &&
+        resource.data.quantity == 0 && resource.data.get('reservedQuantity', 0) == 0;
     }
 
     match /inventory_movements/{movementId} {

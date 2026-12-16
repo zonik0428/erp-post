@@ -652,6 +652,7 @@ export interface CartSaleLineInput {
   quantity: number;
   unitPrice: number;
   useWholesale?: boolean;
+  useOffer?: boolean;
   discountAmount: number;
 }
 
@@ -879,6 +880,7 @@ export async function createPosSale(params: {
           unitCostSnapshot: number;
           retailRate: number;
           wholesaleRate: number;
+          offerRate: number;
         }
       >();
 
@@ -890,19 +892,22 @@ export async function createPosSale(params: {
           throw new Error(`El producto ${productId} no existe en el catálogo central.`);
         }
         const prodData = prodSnap.data() as Omit<Product, 'id'>;
+        const prodLabel = prodData.internalCode || prodData.name;
         if (!prodData.isActive) {
-          throw new Error(`El producto ${prodData.internalCode} (${prodData.name}) está desactivado.`);
+          throw new Error(`El producto ${prodLabel} (${prodData.name}) está desactivado.`);
         }
         if (!prodData.isGlobal && prodData.exclusiveBranchCode !== params.branch.code) {
-          throw new Error(`El producto ${prodData.internalCode} no está habilitado para ${params.branch.code}.`);
+          throw new Error(`El producto ${prodLabel} no está habilitado para ${params.branch.code}.`);
         }
         const cfgData = cfgSnap.exists() ? (cfgSnap.data() as Omit<BranchProductConfig, 'id'>) : null;
         if (cfgData && !cfgData.isEnabled) {
-          throw new Error(`El producto ${prodData.internalCode} fue deshabilitado en ${params.branch.code}.`);
+          throw new Error(`El producto ${prodLabel} fue deshabilitado en ${params.branch.code}.`);
         }
         const retailRate = cfgData && cfgData.salePrice > 0 ? cfgData.salePrice : prodData.salePrice;
         const wholesaleRate =
           cfgData && cfgData.wholesalePrice > 0 ? cfgData.wholesalePrice : prodData.wholesalePrice;
+        const rawOffer = prodData.extraPrices ? Number(prodData.extraPrices.oferta) : 0;
+        const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? round2(rawOffer) : 0;
         const balData = balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
         const prevQty = balData ? balData.quantity : 0;
         const prevReserved = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
@@ -912,7 +917,7 @@ export async function createPosSale(params: {
 
         if (!balSnap.exists() && !allowNegativeStock) {
           throw new Error(
-            `Stock insuficiente en ${params.warehouse.code} para ${prodData.internalCode} (${prodData.name}): disponible 0.`
+            `Stock insuficiente en ${params.warehouse.code} para ${prodLabel} (${prodData.name}): disponible 0.`
           );
         }
 
@@ -926,6 +931,7 @@ export async function createPosSale(params: {
           unitCostSnapshot,
           retailRate,
           wholesaleRate,
+          offerRate,
         });
       }
 
@@ -942,7 +948,14 @@ export async function createPosSale(params: {
       for (const line of sortedInputs) {
         const st = productStateMap.get(line.product.id)!;
         const catalogPrice = round2(
-          Math.max(0, line.useWholesale && st.wholesaleRate > 0 ? st.wholesaleRate : st.retailRate)
+          Math.max(
+            0,
+            line.useOffer && st.offerRate > 0
+              ? st.offerRate
+              : line.useWholesale && st.wholesaleRate > 0
+                ? st.wholesaleRate
+                : st.retailRate
+          )
         );
         const authoritativePrice =
           allowManualUnitPrice && Number.isFinite(line.unitPrice) && line.unitPrice >= 0
@@ -1035,7 +1048,7 @@ export async function createPosSale(params: {
           const freeQty = round3(st.prevQty - reservedByOthers);
           if (freeQty < requiredQty) {
             throw new Error(
-              `Stock insuficiente en ${params.warehouse.code} para ${st.prodData.internalCode} (${st.prodData.name}): disponible libre ${Math.max(0, freeQty)}${reservedByOthers > 0 ? ` (reservado ${reservedByOthers})` : ''}, requerido ${requiredQty}.`
+              `Stock insuficiente en ${params.warehouse.code} para ${st.prodData.internalCode || st.prodData.name}: disponible libre ${Math.max(0, freeQty)}${reservedByOthers > 0 ? ` (reservado ${reservedByOthers})` : ''}, requerido ${requiredQty}.`
             );
           }
         }

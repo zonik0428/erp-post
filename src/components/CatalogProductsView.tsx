@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Ban,
   Barcode,
+  Check,
   CheckCircle2,
   Copy,
   Download,
@@ -33,7 +36,8 @@ import {
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
 import {
-  computeNextCorrelativeSkuFromList,
+  batchDeleteUnusedProducts,
+  batchSetProductsActive,
   countProductsForScope,
   downloadProductsImportTemplateExcel,
   exportProductsCatalogExcel,
@@ -116,6 +120,15 @@ export function CatalogProductsView({
   const { companySettings } = useUiSettings();
   const canCreate = Boolean(profile?.isSuperAdmin) || can('productos', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('productos', 'editar');
+  const canDeactivate =
+    Boolean(profile?.isSuperAdmin) ||
+    can('productos', 'desactivar') ||
+    can('productos', 'anular') ||
+    can('productos', 'editar');
+  const canDeleteProducts =
+    Boolean(profile?.isSuperAdmin) ||
+    can('productos', 'desactivar') ||
+    can('productos', 'anular');
   const canExport = Boolean(profile?.isSuperAdmin) || can('productos', 'exportar');
   const canViewCosts =
     Boolean(profile?.isSuperAdmin) ||
@@ -196,7 +209,6 @@ export function CatalogProductsView({
   const [pSale, setPSale] = useState('0');
   const [pWholesale, setPWholesale] = useState('0');
   const [pOfferPrice, setPOfferPrice] = useState('');
-  const [pDistributorPrice, setPDistributorPrice] = useState('');
   const [pVariantsText, setPVariantsText] = useState('');
   const [pMinStock, setPMinStock] = useState('5');
   const [pIsGlobal, setPIsGlobal] = useState(true);
@@ -236,8 +248,14 @@ export function CatalogProductsView({
   const [importErrors, setImportErrors] = useState<{ rowNumber: number; sku: string; message: string }[]>([]);
   const shouldPauseRef = useRef(false);
 
-  // Selección múltiple y generador de etiquetas de código de barras
+  // Selección múltiple, acciones masivas y generador de etiquetas de código de barras
   const [selectedLabelProductIds, setSelectedLabelProductIds] = useState<string[]>([]);
+  const [bulkProcessing, setBulkProcessing] = useState(false);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkReport, setBulkReport] = useState<{
+    deletedNames: string[];
+    blocked: { product: Product; reason: string }[];
+  } | null>(null);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [labelFormat, setLabelFormat] = useState<BarcodeLabelFormat>('thermal_50x25');
   const [labelShowPrice, setLabelShowPrice] = useState(true);
@@ -403,8 +421,11 @@ export function CatalogProductsView({
     setPPurchase(String(prod?.purchasePrice ?? 0));
     setPSale(String(prod?.salePrice ?? 0));
     setPWholesale(String(prod?.wholesalePrice ?? 0));
-    setPOfferPrice(prod?.extraPrices?.oferta !== undefined ? String(prod.extraPrices.oferta) : '');
-    setPDistributorPrice(prod?.extraPrices?.distribuidor !== undefined ? String(prod.extraPrices.distribuidor) : '');
+    setPOfferPrice(
+      prod?.extraPrices?.oferta !== undefined && Number(prod.extraPrices.oferta) > 0
+        ? String(prod.extraPrices.oferta)
+        : ''
+    );
     setPVariantsText((prod?.variantsSummary ?? []).join(', '));
     setPMinStock(String(prod?.minStockDefault ?? 5));
     setPIsGlobal(
@@ -418,7 +439,7 @@ export function CatalogProductsView({
 
   const openDuplicateProductModal = (source: Product) => {
     setEditingProduct(null);
-    setPSku(computeNextCorrelativeSkuFromList(mergedProducts));
+    setPSku('');
     setPBarcode('');
     setPName(`${source.name} (Copia)`);
     setPDesc(source.description ?? '');
@@ -432,9 +453,10 @@ export function CatalogProductsView({
     setPPurchase(String(source.purchasePrice ?? 0));
     setPSale(String(source.salePrice ?? 0));
     setPWholesale(String(source.wholesalePrice ?? 0));
-    setPOfferPrice(source.extraPrices?.oferta !== undefined ? String(source.extraPrices.oferta) : '');
-    setPDistributorPrice(
-      source.extraPrices?.distribuidor !== undefined ? String(source.extraPrices.distribuidor) : ''
+    setPOfferPrice(
+      source.extraPrices?.oferta !== undefined && Number(source.extraPrices.oferta) > 0
+        ? String(source.extraPrices.oferta)
+        : ''
     );
     setPVariantsText((source.variantsSummary ?? []).join(', '));
     setPMinStock(String(source.minStockDefault ?? 5));
@@ -451,8 +473,8 @@ export function CatalogProductsView({
     copies = 1
   ): BarcodeLabelItem => ({
     productId: p.id,
-    sku: p.internalCode,
-    barcodeValue: (p.barcode || p.internalCode).trim(),
+    sku: p.internalCode || 'SIN-SKU',
+    barcodeValue: (p.barcode || p.internalCode || p.id.slice(-8).toUpperCase()).trim(),
     name: p.name,
     price: tier === 'wholesale' && p.wholesalePrice > 0 ? p.wholesalePrice : p.salePrice,
     copies,
@@ -469,6 +491,89 @@ export function CatalogProductsView({
     setSelectedLabelProductIds((prev) =>
       prev.includes(productId) ? prev.filter((id) => id !== productId) : [...prev, productId]
     );
+  };
+
+  const selectedProducts = useMemo(() => {
+    if (selectedLabelProductIds.length === 0) return [];
+    const set = new Set(selectedLabelProductIds);
+    return mergedProducts.filter((p) => set.has(p.id));
+  }, [mergedProducts, selectedLabelProductIds]);
+
+  const handleBatchSetActive = async (targetProducts: Product[], nextActive: boolean) => {
+    if (!profile || targetProducts.length === 0 || bulkProcessing) return;
+    setBulkProcessing(true);
+    setFeedback(null);
+    try {
+      const updatedCount = await batchSetProductsActive({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        products: targetProducts,
+        isActive: nextActive,
+      });
+      const targetIds = new Set(targetProducts.map((p) => p.id));
+      setExtraPagedProducts((prev) =>
+        prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
+      );
+      setServerSearchHits((prev) =>
+        prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
+      );
+      setSelectedLabelProductIds((prev) => prev.filter((id) => !targetIds.has(id)));
+      setBulkReport(null);
+      setFeedback({
+        type: 'success',
+        text: nextActive
+          ? `${updatedCount} producto(s) habilitado(s) nuevamente en el catálogo y POS.`
+          : `${updatedCount} producto(s) inhabilitado(s). Ya no aparecerán en el Punto de Venta.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setBulkProcessing(false);
+    }
+  };
+
+  const handleConfirmBulkDelete = async () => {
+    if (!profile || selectedProducts.length === 0 || bulkProcessing) return;
+    setBulkProcessing(true);
+    setFeedback(null);
+    try {
+      const res = await batchDeleteUnusedProducts({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        isAdminUser,
+        branchScope: profile.branchScope,
+        products: selectedProducts,
+        productPacks,
+      });
+      const deletedSet = new Set(res.deletedIds);
+      if (deletedSet.size > 0) {
+        setExtraPagedProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setServerSearchHits((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setSelectedLabelProductIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      }
+      setBulkDeleteModalOpen(false);
+      if (res.blocked.length > 0) {
+        setBulkReport({ deletedNames: res.deletedNames, blocked: res.blocked });
+        setFeedback({
+          type: res.deletedIds.length > 0 ? 'success' : 'error',
+          text:
+            res.deletedIds.length > 0
+              ? `Se eliminaron ${res.deletedIds.length} producto(s) nuevo(s) sin historial. ${res.blocked.length} producto(s) tienen ventas, compras o stock y fueron protegidos (puedes inhabilitarlos).`
+              : `No se pudo eliminar ${res.blocked.length} producto(s) porque ya tienen movimientos, ventas, compras o stock. Usa "Inhabilitar" para ocultarlos del POS.`,
+        });
+      } else {
+        setBulkReport(null);
+        setFeedback({
+          type: 'success',
+          text: `${res.deletedIds.length} producto(s) nuevo(s) sin movimientos eliminados definitivamente.`,
+        });
+      }
+    } catch (err) {
+      setBulkDeleteModalOpen(false);
+      setFeedback({ type: 'error', text: extractReadableError(err) });
+    } finally {
+      setBulkProcessing(false);
+    }
   };
 
   const handleProductImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -496,11 +601,9 @@ export function CatalogProductsView({
       const cat = categories.find((c) => c.id === pCatId);
       const brand = brands.find((b) => b.id === pBrandId);
       const extraPrices: Record<string, number> = {};
-      if (pOfferPrice.trim() !== '' && Number(pOfferPrice) >= 0) {
-        extraPrices.oferta = Number(pOfferPrice);
-      }
-      if (pDistributorPrice.trim() !== '' && Number(pDistributorPrice) >= 0) {
-        extraPrices.distribuidor = Number(pDistributorPrice);
+      const parsedOffer = Number(pOfferPrice);
+      if (pOfferPrice.trim() !== '' && Number.isFinite(parsedOffer) && parsedOffer > 0) {
+        extraPrices.oferta = parsedOffer;
       }
       const variantsSummary = pVariantsText
         .split(',')
@@ -554,11 +657,12 @@ export function CatalogProductsView({
       }
 
       setProductModalOpen(false);
+      const savedLabel = savedProduct.internalCode || savedProduct.name;
       setFeedback({
         type: 'success',
         text: editingProduct
-          ? `Producto ${savedProduct.internalCode} actualizado correctamente.`
-          : `Producto ${savedProduct.internalCode} registrado${stockNote}.`,
+          ? `Producto ${savedLabel} actualizado correctamente.`
+          : `Producto ${savedLabel} registrado${stockNote}.`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
@@ -601,7 +705,7 @@ export function CatalogProductsView({
       setBranchPriceModalOpen(false);
       setFeedback({
         type: 'success',
-        text: `Tarifa actualizada para ${bpProduct.internalCode} en ${activeBranch.name}.`,
+        text: `Tarifa actualizada para ${bpProduct.internalCode || bpProduct.name} en ${activeBranch.name}.`,
       });
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
@@ -965,6 +1069,119 @@ export function CatalogProductsView({
             </div>
           </div>
 
+          {selectedProducts.length > 0 && (
+            <div className="bg-slate-900 text-white rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold tabular-nums">
+                  {selectedProducts.length} producto(s) seleccionado(s)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLabelProductIds(filteredProducts.map((p) => p.id))}
+                  className="text-slate-300 hover:text-white underline cursor-pointer"
+                >
+                  Seleccionar visibles ({filteredProducts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLabelProductIds([])}
+                  className="text-slate-300 hover:text-white underline cursor-pointer"
+                >
+                  Limpiar selección
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {canDeactivate && selectedProducts.some((p) => p.isActive) && (
+                  <button
+                    type="button"
+                    disabled={bulkProcessing}
+                    onClick={() =>
+                      void handleBatchSetActive(
+                        selectedProducts.filter((p) => p.isActive),
+                        false
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-amber-500 text-slate-950 rounded-md hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    Inhabilitar ({selectedProducts.filter((p) => p.isActive).length})
+                  </button>
+                )}
+                {canDeactivate && selectedProducts.some((p) => !p.isActive) && (
+                  <button
+                    type="button"
+                    disabled={bulkProcessing}
+                    onClick={() =>
+                      void handleBatchSetActive(
+                        selectedProducts.filter((p) => !p.isActive),
+                        true
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-emerald-500 text-slate-950 rounded-md hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Habilitar ({selectedProducts.filter((p) => !p.isActive).length})
+                  </button>
+                )}
+                {canDeleteProducts && (
+                  <button
+                    type="button"
+                    disabled={bulkProcessing}
+                    onClick={() => setBulkDeleteModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded-md hover:bg-red-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Eliminar nuevos ({selectedProducts.length})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {bulkReport && bulkReport.blocked.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  {bulkReport.blocked.length} producto(s) protegido(s) contra eliminación
+                </span>
+                <div className="flex items-center gap-2">
+                  {canDeactivate && bulkReport.blocked.some((b) => b.product.isActive) && (
+                    <button
+                      type="button"
+                      disabled={bulkProcessing}
+                      onClick={() =>
+                        void handleBatchSetActive(
+                          bulkReport.blocked.map((b) => b.product).filter((p) => p.isActive),
+                          false
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-amber-950 bg-amber-200 rounded hover:bg-amber-300 cursor-pointer"
+                    >
+                      <Ban className="w-3 h-3" />
+                      Inhabilitar protegidos ({bulkReport.blocked.filter((b) => b.product.isActive).length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setBulkReport(null)}
+                    className="text-[11px] font-medium text-amber-800 underline cursor-pointer"
+                  >
+                    Cerrar detalle
+                  </button>
+                </div>
+              </div>
+              <div className="max-h-32 overflow-y-auto space-y-1 text-[11px] text-amber-900">
+                {bulkReport.blocked.map((item) => (
+                  <p key={item.product.id}>
+                    <strong>{item.product.name}</strong>
+                    {item.product.internalCode ? ` (${item.product.internalCode})` : ''}: {item.reason}
+                  </p>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             {filteredProducts.length === 0 ? (
               <div className="p-10 text-center space-y-2">
@@ -986,13 +1203,13 @@ export function CatalogProductsView({
                       <th className="py-3 pl-4 pr-2 w-8">
                         <input
                           type="checkbox"
-                          aria-label="Seleccionar productos visibles para etiquetas"
+                          aria-label="Seleccionar todos los productos visibles"
                           checked={
                             filteredProducts.length > 0 &&
-                            filteredProducts.slice(0, 40).every((p) => selectedLabelProductIds.includes(p.id))
+                            filteredProducts.every((p) => selectedLabelProductIds.includes(p.id))
                           }
                           onChange={(e) => {
-                            const targetIds = filteredProducts.slice(0, 40).map((p) => p.id);
+                            const targetIds = filteredProducts.map((p) => p.id);
                             if (e.target.checked) {
                               setSelectedLabelProductIds((prev) =>
                                 Array.from(new Set([...prev, ...targetIds]))
@@ -1017,7 +1234,9 @@ export function CatalogProductsView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
-                    {filteredProducts.map((p) => (
+                    {filteredProducts.map((p) => {
+                      const offerVal = Number(p.extraPrices?.oferta ?? 0);
+                      return (
                       <tr key={p.id} className="hover:bg-slate-50/70">
                         <td className="py-3 pl-4 pr-2">
                           <input
@@ -1034,7 +1253,7 @@ export function CatalogProductsView({
                             <div className="min-w-0">
                               <p className="font-medium text-slate-900 truncate max-w-xs">{p.name}</p>
                               <p className="font-mono text-[11px] text-slate-500">
-                                {p.internalCode}
+                                {p.internalCode || 'Sin SKU'}
                                 {p.barcode ? ` · EAN ${p.barcode}` : ''}
                               </p>
                             </div>
@@ -1061,7 +1280,12 @@ export function CatalogProductsView({
                           </td>
                         )}
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
-                          {formatPEN(p.salePrice)}
+                          <p>{formatPEN(p.salePrice)}</p>
+                          {offerVal > 0 && (
+                            <p className="text-[10px] font-medium text-rose-600">
+                              Oferta {formatPEN(offerVal)}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
                           {formatPEN(p.wholesalePrice)}
@@ -1109,7 +1333,8 @@ export function CatalogProductsView({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1723,7 +1948,9 @@ export function CatalogProductsView({
           <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
-                {editingProduct ? `Editar producto · ${editingProduct.internalCode}` : 'Registrar nuevo producto'}
+                {editingProduct
+                  ? `Editar producto · ${editingProduct.internalCode || editingProduct.name}`
+                  : 'Registrar nuevo producto'}
               </h2>
               <button
                 type="button"
@@ -1737,27 +1964,15 @@ export function CatalogProductsView({
             <form onSubmit={submitProduct} className="p-6 space-y-4 overflow-y-auto text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="font-medium text-slate-700">
-                      Código Interno / SKU <span className="text-slate-400 font-normal">(opcional)</span>
-                    </label>
-                    {!editingProduct && (
-                      <button
-                        type="button"
-                        onClick={() => setPSku(computeNextCorrelativeSkuFromList(mergedProducts))}
-                        className="text-[11px] font-medium text-slate-700 underline hover:text-slate-900 cursor-pointer"
-                      >
-                        Autogenerar SKU
-                      </button>
-                    )}
-                  </div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Código Interno / SKU <span className="text-slate-400 font-normal">(opcional)</span>
+                  </label>
                   <input
                     type="text"
-                    disabled={Boolean(editingProduct)}
                     value={pSku}
                     onChange={(e) => setPSku(e.target.value.toUpperCase())}
-                    placeholder="Si lo dejas vacío se autogenera (ej. PROD-0001)"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono disabled:bg-slate-100"
+                    placeholder="Opcional — déjalo vacío si no usa código interno"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
                 <div>
@@ -1873,30 +2088,23 @@ export function CatalogProductsView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Tarifa Oferta (S/)</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Tarifa Oferta (S/) <span className="text-slate-400 font-normal">(opcional)</span>
+                  </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
                     value={pOfferPrice}
                     onChange={(e) => setPOfferPrice(e.target.value)}
-                    placeholder="Opcional"
+                    placeholder="Dejar vacío para quitar oferta"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                   />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Tarifa Distribuidor (S/)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={pDistributorPrice}
-                    onChange={(e) => setPDistributorPrice(e.target.value)}
-                    placeholder="Opcional"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Si tiene precio oferta mayor a S/ 0, en POS el cajero elegirá Normal u Oferta.
+                  </p>
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">Stock mínimo base</label>
@@ -2334,7 +2542,7 @@ export function CatalogProductsView({
                 <div>
                   <p className="font-semibold text-slate-900">1. Descarga la plantilla oficial Excel (.xlsx)</p>
                   <p className="text-slate-500 mt-0.5">
-                    Columnas soportadas: codigo_interno, codigo_barras, nombre, categoria, subcategoria, marca, unidad_medida, precio_compra, precio_venta, precio_mayor, stock_minimo, sede_exclusiva.
+                    Obligatorios: <strong>nombre</strong> y <strong>precio_venta</strong>. Los demás (codigo_interno, codigo_barras, categoria, subcategoria, marca, unidad_medida, precio_compra, precio_mayor, stock_minimo, sede_exclusiva, descripcion, imagen_url) son opcionales y se autollenan con valores base si quedan vacíos.
                   </p>
                 </div>
                 <button
@@ -2790,6 +2998,72 @@ export function CatalogProductsView({
                   Descargar PDF Etiquetas
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CONFIRMACIÓN ELIMINACIÓN MASIVA SEGURA */}
+      {bulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Eliminar productos sin historial
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={bulkProcessing}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-3 text-xs text-slate-700">
+              <p>
+                Se verificará cada uno de los <strong>{selectedProducts.length}</strong> producto(s) seleccionado(s).
+              </p>
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                <p>
+                  <strong>Se eliminarán definitivamente:</strong> solo productos nuevos sin ventas, compras, pedidos en espera, packs ni stock en almacenes.
+                </p>
+                <p>
+                  <strong>Se protegerán automáticamente:</strong> cualquier producto que ya haya generado ventas, movimientos o stock (podrás inhabilitarlos para que no salgan en el POS).
+                </p>
+              </div>
+              <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {selectedProducts.map((p) => (
+                  <div key={p.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                    <span className="truncate font-medium text-slate-900">{p.name}</span>
+                    <span className="font-mono text-[11px] text-slate-500 shrink-0">
+                      {p.internalCode || 'Sin SKU'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={bulkProcessing}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="px-4 py-2 font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={bulkProcessing}
+                onClick={() => void handleConfirmBulkDelete()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {bulkProcessing ? 'Verificando y eliminando...' : 'Confirmar eliminación'}
+              </button>
             </div>
           </div>
         </div>

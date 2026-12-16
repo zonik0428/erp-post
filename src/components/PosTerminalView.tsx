@@ -106,6 +106,7 @@ interface CartLine {
   quantity: number;
   unitPrice: number;
   useWholesale: boolean;
+  useOffer?: boolean;
   discountAmount: number;
   availableStock: number;
 }
@@ -130,6 +131,7 @@ interface PersistedPosCartLine {
   quantity: number;
   unitPrice: number;
   useWholesale: boolean;
+  useOffer?: boolean;
   discountAmount: number;
   availableStock: number;
 }
@@ -445,6 +447,15 @@ export function PosTerminalView({
   const [idempotencyKey, setIdempotencyKey] = useState('');
   const [paymentRows, setPaymentRows] = useState<CheckoutPaymentRow[]>([]);
   const [cashTenderedInput, setCashTenderedInput] = useState('');
+
+  // Modal Selección de Tarifa Normal vs Oferta
+  const [offerChoicePending, setOfferChoicePending] = useState<{
+    product: Product;
+    retailRate: number;
+    offerRate: number;
+    wholesaleRate: number;
+    stock: number;
+  } | null>(null);
 
   // Modal Comprobante Emitido
   const [receiptSale, setReceiptSale] = useState<SaleRecord | null>(null);
@@ -811,8 +822,17 @@ export function PosTerminalView({
 
   const branchPacks = useMemo(() => {
     if (!activeBranch) return [];
+    const prodMap = new Map(products.map((p) => [p.id, p]));
     return productPacks
-      .filter((pk) => pk.isActive && (pk.isGlobal || pk.exclusiveBranchCode === activeBranch.code))
+      .filter((pk) => {
+        if (!pk.isActive) return false;
+        if (!pk.isGlobal && pk.exclusiveBranchCode !== activeBranch.code) return false;
+        const hasInactiveComponent = pk.items.some((it) => {
+          const comp = prodMap.get(it.productId);
+          return comp ? !comp.isActive : false;
+        });
+        return !hasInactiveComponent;
+      })
       .map((pk) => {
         const availableStock =
           pk.items.length === 0
@@ -825,7 +845,7 @@ export function PosTerminalView({
               );
         return { pack: pk, availableStock };
       });
-  }, [productPacks, activeBranch, stockByProdId]);
+  }, [productPacks, products, activeBranch, stockByProdId]);
 
   const filteredPacks = useMemo(() => {
     if (selectedCategoryId !== 'all' && selectedCategoryId !== '__packs__') return [];
@@ -853,6 +873,7 @@ export function PosTerminalView({
     const seen = new Set(localHits.map((h) => h.product.id));
     const merged = [...localHits];
     for (const hit of serverHits) {
+      if (!hit.product.isActive) continue;
       if (seen.has(hit.product.id)) continue;
       if (selectedCategoryId !== 'all' && hit.product.categoryId !== selectedCategoryId) continue;
       seen.add(hit.product.id);
@@ -871,6 +892,65 @@ export function PosTerminalView({
     return branchPendingOrders.filter((o) => (o.orderKind || 'espera') === heldListTab);
   }, [branchPendingOrders, heldListTab]);
 
+  // Sincronización en tiempo real de productos editados o inhabilitados dentro del carrito
+  useEffect(() => {
+    if (products.length === 0) return;
+    const prodMap = new Map(products.map((p) => [p.id, p]));
+    const removedNames: string[] = [];
+    setCart((prev) => {
+      let changed = false;
+      const next: CartLine[] = [];
+      for (const line of prev) {
+        const fresh = prodMap.get(line.product.id);
+        if (!fresh) {
+          next.push(line);
+          continue;
+        }
+        if (!fresh.isActive) {
+          removedNames.push(fresh.name);
+          changed = true;
+          continue;
+        }
+        const cfg = branchConfigByProdId.get(fresh.id);
+        const retailRate = cfg && cfg.salePrice > 0 ? cfg.salePrice : fresh.salePrice;
+        const wholesaleRate = cfg && cfg.wholesalePrice > 0 ? cfg.wholesalePrice : fresh.wholesalePrice;
+        const rawOffer = fresh.extraPrices ? Number(fresh.extraPrices.oferta) : 0;
+        const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? rawOffer : 0;
+
+        let nextUseOffer = Boolean(line.useOffer);
+        let nextUseWholesale = Boolean(line.useWholesale);
+        let nextUnitPrice = line.unitPrice;
+
+        if (nextUseOffer && offerRate <= 0) {
+          nextUseOffer = false;
+          nextUseWholesale = isWholesaleCustomer && wholesaleRate > 0;
+          nextUnitPrice = nextUseWholesale ? wholesaleRate : retailRate;
+          changed = true;
+        } else if (nextUseOffer && offerRate > 0 && Math.abs(nextUnitPrice - offerRate) > 0.005) {
+          nextUnitPrice = offerRate;
+          changed = true;
+        } else if (fresh !== line.product) {
+          changed = true;
+        }
+
+        next.push({
+          ...line,
+          product: fresh,
+          useOffer: nextUseOffer,
+          useWholesale: nextUseWholesale,
+          unitPrice: nextUnitPrice,
+        });
+      }
+      return changed ? next : prev;
+    });
+    if (removedNames.length > 0) {
+      setFeedback({
+        type: 'error',
+        text: `Se retiró del carrito por inhabilitación: ${removedNames.join(', ')}.`,
+      });
+    }
+  }, [products, branchConfigByProdId, isWholesaleCustomer]);
+
   // Aplicación automática de tarifa mayorista / minorista cuando cambia el tipo de cliente
   useEffect(() => {
     if (selectedCustomerId !== 'varios' && !customers.some((c) => c.id === selectedCustomerId)) {
@@ -881,9 +961,20 @@ export function PosTerminalView({
         const cfg = branchConfigByProdId.get(line.product.id);
         const retailRate = cfg && cfg.salePrice > 0 ? cfg.salePrice : line.product.salePrice;
         const wholesaleRate = cfg && cfg.wholesalePrice > 0 ? cfg.wholesalePrice : line.product.wholesalePrice;
+        const rawOffer = line.product.extraPrices ? Number(line.product.extraPrices.oferta) : 0;
+        const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? rawOffer : 0;
         const shouldWholesale = isWholesaleCustomer && wholesaleRate > 0;
+        if (line.useOffer && offerRate > 0 && !shouldWholesale) {
+          return {
+            ...line,
+            useOffer: true,
+            useWholesale: false,
+            unitPrice: offerRate,
+          };
+        }
         return {
           ...line,
+          useOffer: false,
           useWholesale: shouldWholesale,
           unitPrice: shouldWholesale ? wholesaleRate : retailRate,
         };
@@ -932,21 +1023,51 @@ export function PosTerminalView({
     product: Product,
     effSalePrice: number,
     stock: number,
-    effWholesalePrice?: number
+    effWholesalePrice?: number,
+    selectedTier?: 'normal' | 'offer' | 'wholesale'
   ) => {
+    if (!product.isActive) {
+      setFeedback({
+        type: 'error',
+        text: `El producto ${product.internalCode || product.name} está inhabilitado y no puede agregarse al POS.`,
+      });
+      return;
+    }
+
     const allowNegative = Boolean(companySettings.allowNegativeStock);
     if (stock <= 0 && !allowNegative) {
       setFeedback({
         type: 'error',
-        text: `Sin stock disponible en ${activeWarehouse?.code ?? 'almacén'} para ${product.internalCode}. Activa "Vender con stock 0" en Configuración si deseas omitir esta restricción.`,
+        text: `Sin stock disponible en ${activeWarehouse?.code ?? 'almacén'} para ${product.internalCode || product.name}. Activa "Vender con stock 0" en Configuración si deseas omitir esta restricción.`,
       });
       return;
     }
 
     const cfg = branchConfigByProdId.get(product.id);
     const wholesaleRate = effWholesalePrice ?? (cfg ? cfg.wholesalePrice : product.wholesalePrice);
-    const shouldWholesale = isWholesaleCustomer && wholesaleRate > 0;
-    const startingPrice = shouldWholesale ? wholesaleRate : effSalePrice;
+    const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
+    const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? rawOffer : 0;
+
+    const alreadyInCart = cart.some((l) => l.product.id === product.id);
+    if (!alreadyInCart && !selectedTier && offerRate > 0 && offerRate !== effSalePrice) {
+      setOfferChoicePending({
+        product,
+        retailRate: effSalePrice,
+        offerRate,
+        wholesaleRate,
+        stock,
+      });
+      return;
+    }
+
+    const useOffer = selectedTier === 'offer' && offerRate > 0;
+    const shouldWholesale =
+      selectedTier === 'wholesale'
+        ? wholesaleRate > 0
+        : selectedTier === 'normal' || useOffer
+          ? false
+          : isWholesaleCustomer && wholesaleRate > 0;
+    const startingPrice = useOffer ? offerRate : shouldWholesale ? wholesaleRate : effSalePrice;
 
     setCart((prev) => {
       const idx = prev.findIndex((l) => l.product.id === product.id);
@@ -955,7 +1076,7 @@ export function PosTerminalView({
         if (current.quantity + 1 > stock && !allowNegative) {
           setFeedback({
             type: 'error',
-            text: `Stock máximo alcanzado (${stock} und.) para ${product.internalCode}.`,
+            text: `Stock máximo alcanzado (${stock} und.) para ${product.internalCode || product.name}.`,
           });
           return prev;
         }
@@ -970,6 +1091,7 @@ export function PosTerminalView({
           quantity: 1,
           unitPrice: startingPrice,
           useWholesale: shouldWholesale,
+          useOffer,
           discountAmount: 0,
           availableStock: stock,
         },
@@ -1384,19 +1506,28 @@ export function PosTerminalView({
     }
     const newLines: CartLine[] = [];
     const lowStockNames: string[] = [];
+    const inactiveSkipped: string[] = [];
     for (const item of order.items) {
       const prod = products.find((p) => p.id === item.productId);
       if (!prod) continue;
+      if (!prod.isActive) {
+        inactiveSkipped.push(prod.name);
+        continue;
+      }
       const baseStock = stockByProdId.get(prod.id) ?? 0;
       const stockWithOwnReserve = round3Pos(baseStock + (ownResMap.get(prod.id) || 0));
       if (stockWithOwnReserve < item.quantity) {
-        lowStockNames.push(`${prod.internalCode} (disp. ${stockWithOwnReserve})`);
+        lowStockNames.push(`${prod.internalCode || prod.name} (disp. ${stockWithOwnReserve})`);
       }
+      const rawOffer = prod.extraPrices ? Number(prod.extraPrices.oferta) : 0;
+      const matchesOffer =
+        Number.isFinite(rawOffer) && rawOffer > 0 && Math.abs(item.unitPrice - rawOffer) < 0.01;
       newLines.push({
         product: prod,
         quantity: item.quantity,
         unitPrice: item.unitPrice,
         useWholesale: false,
+        useOffer: matchesOffer,
         discountAmount: item.discountAmount,
         availableStock: stockWithOwnReserve,
       });
@@ -1420,11 +1551,14 @@ export function PosTerminalView({
     setSaleNotes(defaultNoteTokens.includes(order.notes) ? '' : order.notes);
     setHeldModalOpen(false);
     setPreviewHeldOrder(null);
+    const warnings: string[] = [];
+    if (lowStockNames.length > 0) warnings.push(`verifica stock: ${lowStockNames.join(', ')}`);
+    if (inactiveSkipped.length > 0) warnings.push(`omitidos por inhabilitación: ${inactiveSkipped.join(', ')}`);
     setFeedback({
-      type: lowStockNames.length > 0 ? 'error' : 'success',
+      type: warnings.length > 0 ? 'error' : 'success',
       text:
-        lowStockNames.length > 0
-          ? `${order.code} cargado, pero verifica stock antes de cobrar: ${lowStockNames.join(', ')}.`
+        warnings.length > 0
+          ? `${order.code} cargado (${warnings.join(' · ')}).`
           : order.orderKind === 'pedido_adelanto'
             ? `Pedido con adelanto ${order.code} cargado. Seña previa de ${formatPEN(order.depositAmount || 0)} descontada del saldo por cobrar.`
             : order.orderKind === 'proforma'
@@ -1634,6 +1768,7 @@ export function PosTerminalView({
         quantity: c.quantity,
         unitPrice: c.unitPrice,
         useWholesale: c.useWholesale,
+        useOffer: Boolean(c.useOffer),
         discountAmount: c.discountAmount,
       }));
 
@@ -2185,6 +2320,8 @@ export function PosTerminalView({
                       ? 'p-3 gap-2'
                       : 'p-3.5 gap-2.5';
                 const hasWholesale = effWholesale > 0 && effWholesale !== effSalePrice;
+                const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
+                const hasOffer = Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== effSalePrice;
                 return (
                   <div
                     key={product.id}
@@ -2203,6 +2340,11 @@ export function PosTerminalView({
                         : 'bg-white border-slate-200/90 hover:border-emerald-500 hover:shadow-md hover:shadow-slate-900/5 hover:-translate-y-0.5 active:translate-y-0'
                     }`}
                   >
+                    {hasOffer && (
+                      <span className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-bold tracking-tight shadow-xs">
+                        OFERTA {formatPEN(rawOffer)}
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => void handleToggleFavorite(e, product)}
@@ -2223,7 +2365,8 @@ export function PosTerminalView({
                         size={posCardSize}
                       />
                       <p className="font-mono text-[11px] text-slate-400 uppercase truncate">
-                        {product.unitOfMeasure || 'NIU'} · {product.internalCode}
+                        {product.unitOfMeasure || 'NIU'}
+                        {product.internalCode ? ` · ${product.internalCode}` : ''}
                       </p>
                       <p
                         className={`font-bold text-slate-900 uppercase line-clamp-2 leading-snug ${
@@ -2523,6 +2666,9 @@ export function PosTerminalView({
                 const cfg = branchConfigByProdId.get(line.product.id);
                 const wholesaleRate = cfg ? cfg.wholesalePrice : line.product.wholesalePrice;
                 const retailRate = cfg ? cfg.salePrice : line.product.salePrice;
+                const rawOffer = line.product.extraPrices ? Number(line.product.extraPrices.oferta) : 0;
+                const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? rawOffer : 0;
+                const hasOfferOption = offerRate > 0 && offerRate !== retailRate;
                 const gross = line.quantity * line.unitPrice;
                 const netLine = Math.max(0, gross - line.discountAmount);
 
@@ -2534,7 +2680,7 @@ export function PosTerminalView({
                         {companySettings.allowManualUnitPriceEditInPos ? (
                           <div className="flex items-center gap-1.5 mt-0.5">
                             <span className="font-mono text-[10px] text-slate-500">
-                              {line.product.internalCode} · P.U: S/
+                              {line.product.internalCode ? `${line.product.internalCode} · ` : ''}P.U: S/
                             </span>
                             <input
                               type="number"
@@ -2557,7 +2703,9 @@ export function PosTerminalView({
                           </div>
                         ) : (
                           <p className="font-mono text-[11px] text-slate-500">
-                            {line.product.internalCode} · {formatPEN(line.unitPrice)} c/u
+                            {line.product.internalCode ? `${line.product.internalCode} · ` : ''}
+                            {formatPEN(line.unitPrice)} c/u
+                            {line.useOffer && hasOfferOption ? ' · Oferta' : ''}
                           </p>
                         )}
                       </div>
@@ -2601,7 +2749,34 @@ export function PosTerminalView({
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {hasOfferOption && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCart((prev) =>
+                                prev.map((c) =>
+                                  c.product.id === line.product.id
+                                    ? {
+                                        ...c,
+                                        useOffer: !c.useOffer,
+                                        useWholesale: false,
+                                        unitPrice: !c.useOffer ? offerRate : retailRate,
+                                      }
+                                    : c
+                                )
+                              )
+                            }
+                            className={`px-2 py-1 text-[11px] font-medium rounded border cursor-pointer ${
+                              line.useOffer
+                                ? 'bg-rose-50 border-rose-300 text-rose-800'
+                                : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                            }`}
+                            title="Alternar entre precio normal y precio de oferta"
+                          >
+                            {line.useOffer ? `Oferta ${formatPEN(offerRate)}` : `Normal · Ir a Oferta`}
+                          </button>
+                        )}
                         {wholesaleRate > 0 && wholesaleRate !== retailRate && (
                           <button
                             type="button"
@@ -2611,6 +2786,7 @@ export function PosTerminalView({
                                   c.product.id === line.product.id
                                     ? {
                                         ...c,
+                                        useOffer: false,
                                         useWholesale: !c.useWholesale,
                                         unitPrice: !c.useWholesale ? wholesaleRate : retailRate,
                                       }
@@ -4280,6 +4456,127 @@ export function PosTerminalView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL SELECCIÓN DE PRECIO NORMAL VS OFERTA */}
+      {offerChoicePending && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 shadow-xl">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-rose-600" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Seleccionar precio de venta
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfferChoicePending(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              <div>
+                <p className="font-semibold text-sm text-slate-900">{offerChoicePending.product.name}</p>
+                <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                  {offerChoicePending.product.internalCode || 'Sin SKU'} · Stock disponible:{' '}
+                  {offerChoicePending.stock} {offerChoicePending.product.unitOfMeasure || 'UND'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = offerChoicePending;
+                    setOfferChoicePending(null);
+                    addProductToCart(
+                      pending.product,
+                      pending.retailRate,
+                      pending.stock,
+                      pending.wholesaleRate,
+                      'normal'
+                    );
+                  }}
+                  className="p-4 rounded-xl border-2 border-slate-200 hover:border-slate-900 bg-white text-left transition-colors cursor-pointer space-y-1"
+                >
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    Precio Normal
+                  </p>
+                  <p className="font-mono text-xl font-bold text-slate-900 tabular-nums">
+                    {formatPEN(offerChoicePending.retailRate)}
+                  </p>
+                  <p className="text-[11px] text-slate-500">Tarifa regular de venta</p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pending = offerChoicePending;
+                    setOfferChoicePending(null);
+                    addProductToCart(
+                      pending.product,
+                      pending.retailRate,
+                      pending.stock,
+                      pending.wholesaleRate,
+                      'offer'
+                    );
+                  }}
+                  className="p-4 rounded-xl border-2 border-rose-300 hover:border-rose-600 bg-rose-50/60 text-left transition-colors cursor-pointer space-y-1"
+                >
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-700">
+                    Precio de Oferta
+                  </p>
+                  <p className="font-mono text-xl font-bold text-rose-700 tabular-nums">
+                    {formatPEN(offerChoicePending.offerRate)}
+                  </p>
+                  <p className="text-[11px] text-rose-700">
+                    {offerChoicePending.offerRate < offerChoicePending.retailRate
+                      ? `Ahorro ${formatPEN(offerChoicePending.retailRate - offerChoicePending.offerRate)}`
+                      : 'Tarifa promocional'}
+                  </p>
+                </button>
+              </div>
+
+              {offerChoicePending.wholesaleRate > 0 &&
+                offerChoicePending.wholesaleRate !== offerChoicePending.retailRate &&
+                offerChoicePending.wholesaleRate !== offerChoicePending.offerRate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pending = offerChoicePending;
+                      setOfferChoicePending(null);
+                      addProductToCart(
+                        pending.product,
+                        pending.retailRate,
+                        pending.stock,
+                        pending.wholesaleRate,
+                        'wholesale'
+                      );
+                    }}
+                    className="w-full px-4 py-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 flex items-center justify-between cursor-pointer"
+                  >
+                    <span className="font-medium">Aplicar Precio Mayorista</span>
+                    <span className="font-mono font-bold">
+                      {formatPEN(offerChoicePending.wholesaleRate)}
+                    </span>
+                  </button>
+                )}
+
+              <div className="pt-2 border-t border-slate-200 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setOfferChoicePending(null)}
+                  className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
