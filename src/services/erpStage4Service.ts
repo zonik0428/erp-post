@@ -377,13 +377,17 @@ export async function openCashSession(params: {
   const registerRef = doc(db, 'cash_registers', params.register.id);
 
   try {
-    // Evitar únicamente duplicar turno abierto del MISMO usuario en la misma caja
-    const existingRegSessions = await getDocs(
-      query(collection(db, 'cash_sessions'), where('registerId', '==', params.register.id), limit(50))
+    // Evitar únicamente duplicar turno abierto del MISMO usuario en la misma caja (acotado por branchCode para cumplir reglas)
+    const branchSessionsSnap = await getDocs(
+      query(collection(db, 'cash_sessions'), where('branchCode', '==', params.branch.code), limit(300))
     );
-    const hasOwnOpen = existingRegSessions.docs.some((snap) => {
+    const hasOwnOpen = branchSessionsSnap.docs.some((snap) => {
       const data = snap.data() as Partial<CashSession>;
-      return data.status === 'open' && data.openedByUid === params.actorUid;
+      return (
+        data.registerId === params.register.id &&
+        data.status === 'open' &&
+        data.openedByUid === params.actorUid
+      );
     });
     if (hasOwnOpen) {
       throw new Error(
@@ -568,12 +572,12 @@ export async function closeCashSession(params: {
 
   try {
     const siblingSessionsSnap = await getDocs(
-      query(collection(db, 'cash_sessions'), where('registerId', '==', params.session.registerId), limit(50))
+      query(collection(db, 'cash_sessions'), where('branchCode', '==', params.session.branchCode), limit(300))
     );
     const remainingOpen = siblingSessionsSnap.docs
       .filter((d) => d.id !== params.session.id)
       .map((d) => d.data() as Partial<CashSession>)
-      .find((d) => d.status === 'open');
+      .find((d) => d.registerId === params.session.registerId && d.status === 'open');
 
     await runTransaction(db, async (tx) => {
       const sSnap = await tx.get(sessionRef);

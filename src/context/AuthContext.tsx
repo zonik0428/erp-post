@@ -24,7 +24,6 @@ import {
   evaluatePermission,
   getCachedUserProfile,
   getCachedUserRole,
-  getTabSessionId,
   provisionInitialAdmin,
   resendOwnerVerificationEmail,
   sendResetPasswordToEmail,
@@ -102,7 +101,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const cachedProfile = getCachedUserProfile(fbUser.uid);
     const cachedRole = getCachedUserRole(fbUser.uid);
-    const tabSessionId = getTabSessionId(fbUser.uid);
     const canOptimisticEnter =
       Boolean(cachedProfile) &&
       cachedProfile!.status === 'active' &&
@@ -113,9 +111,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setProfile(cachedProfile);
       if (cachedRole) {
         setRole(cachedRole);
-      }
-      if (tabSessionId) {
-        setSessionId(tabSessionId);
       }
       setFailedAttempts(0);
       setLockoutUntilMs(0);

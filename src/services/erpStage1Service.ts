@@ -598,15 +598,10 @@ export async function bootstrapOrLoadSession(
   }
 
   const sessionId = generateLogId('ses');
-  setTabSessionId(uid, sessionId);
+  let confirmedSessionId: string | null = null;
 
-  // Ejecutar registro de último ingreso, documento de sesión y bitácora sin bloquear la entrada al ERP
-  void Promise.all([
-    updateDoc(doc(db, 'users', uid), {
-      lastLoginAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    setDoc(doc(db, 'sessions', sessionId), {
+  try {
+    await setDoc(doc(db, 'sessions', sessionId), {
       uid,
       userFullName: profile.fullName,
       roleName: profile.roleName,
@@ -614,6 +609,18 @@ export async function bootstrapOrLoadSession(
       status: 'active',
       startedAt: serverTimestamp(),
       lastActivityAt: serverTimestamp(),
+    });
+    setTabSessionId(uid, sessionId);
+    confirmedSessionId = sessionId;
+  } catch {
+    clearTabSessionId(uid);
+  }
+
+  // Registrar último ingreso y bitácora sin bloquear la entrada al ERP
+  void Promise.all([
+    updateDoc(doc(db, 'users', uid), {
+      lastLoginAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     }),
     recordAuditLog({
       actorUid: uid,
@@ -621,7 +628,7 @@ export async function bootstrapOrLoadSession(
       module: 'auditoria',
       action: 'LOGIN',
       entityType: 'session',
-      entityId: sessionId,
+      entityId: confirmedSessionId || sessionId,
       branchCode: profile.branchScope[0] ?? 'ALL',
       registerCode: profile.registerScope[0] ?? 'ALL',
       previousValues: {},
@@ -631,7 +638,7 @@ export async function bootstrapOrLoadSession(
     }),
   ]).catch(() => undefined);
 
-  return { profile, role: loadedRole, sessionId };
+  return { profile, role: loadedRole, sessionId: confirmedSessionId };
 }
 
 export async function endSessionCleanly(sessionId: string, uid: string, actorName: string): Promise<void> {
