@@ -168,6 +168,84 @@ const VALID_WORKSPACE_TABS: WorkspaceTab[] = [
   'settings',
 ];
 
+const TAB_TO_PATH: Record<WorkspaceTab, string> = {
+  overview: '/resumen',
+  pos: '/pos',
+  sales_cash: '/ventas',
+  catalog: '/productos',
+  inventory: '/inventario',
+  compras: '/compras',
+  reports: '/reportes',
+  admin_hub: '/administracion',
+  settings: '/configuracion',
+};
+
+const ADMIN_SUBTAB_TO_PATH: Partial<Record<AdminHubSubTab, string>> = {
+  branches: '/sedes',
+  users: '/usuarios',
+  roles: '/roles',
+  sessions: '/sesiones',
+  audit: '/auditoria',
+};
+
+function getCanonicalPath(tab: WorkspaceTab, subTab?: AdminHubSubTab): string {
+  if (tab === 'admin_hub' && subTab && ADMIN_SUBTAB_TO_PATH[subTab]) {
+    return ADMIN_SUBTAB_TO_PATH[subTab]!;
+  }
+  return TAB_TO_PATH[tab];
+}
+
+function resolveRouteFromPathname(pathname: string): { tab: WorkspaceTab; adminSubTab?: AdminHubSubTab } | null {
+  const clean = pathname.trim().toLowerCase().replace(/\/+$/, '') || '/';
+  switch (clean) {
+    case '/resumen':
+    case '/overview':
+    case '/inicio':
+      return { tab: 'overview' };
+    case '/pos':
+    case '/punto-de-venta':
+      return { tab: 'pos' };
+    case '/ventas':
+    case '/caja':
+    case '/cajas':
+    case '/sunat':
+    case '/sales':
+      return { tab: 'sales_cash' };
+    case '/productos':
+    case '/items':
+    case '/catalogo':
+    case '/packs':
+      return { tab: 'catalog' };
+    case '/inventario':
+    case '/kardex':
+    case '/almacen':
+      return { tab: 'inventory' };
+    case '/compras':
+      return { tab: 'compras' };
+    case '/reportes':
+      return { tab: 'reports' };
+    case '/administracion':
+    case '/admin':
+      return { tab: 'admin_hub' };
+    case '/sedes':
+      return { tab: 'admin_hub', adminSubTab: 'branches' };
+    case '/usuarios':
+      return { tab: 'admin_hub', adminSubTab: 'users' };
+    case '/roles':
+      return { tab: 'admin_hub', adminSubTab: 'roles' };
+    case '/sesiones':
+      return { tab: 'admin_hub', adminSubTab: 'sessions' };
+    case '/auditoria':
+      return { tab: 'admin_hub', adminSubTab: 'audit' };
+    case '/configuracion':
+    case '/ajustes':
+    case '/interfaz':
+      return { tab: 'settings' };
+    default:
+      return null;
+  }
+}
+
 function ErpWorkspaceShell({
   data,
   onActiveTabChange,
@@ -181,7 +259,12 @@ function ErpWorkspaceShell({
   const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass, isDarkTheme } =
     useUiSettings();
 
+  const initialRoute = typeof window !== 'undefined' ? resolveRouteFromPathname(window.location.pathname) : null;
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(() => {
+    if (initialRoute) {
+      return initialRoute.tab;
+    }
     try {
       const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
       if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
@@ -192,12 +275,25 @@ function ErpWorkspaceShell({
     }
     return 'overview';
   });
-  const [adminSubTab, setAdminSubTab] = useState<AdminHubSubTab | undefined>(undefined);
+  const [adminSubTab, setAdminSubTab] = useState<AdminHubSubTab | undefined>(() => initialRoute?.adminSubTab);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     onActiveTabChange?.(activeTab);
   }, [activeTab, onActiveTabChange]);
+
+  // Escuchar navegación Atrás / Adelante del navegador
+  useEffect(() => {
+    const handlePopState = () => {
+      const route = resolveRouteFromPathname(window.location.pathname);
+      if (!route) return;
+      setAdminSubTab(route.adminSubTab);
+      setActiveTab(route.tab);
+      setMobileMenuOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
 
   // Barra lateral moderna con tarjetas y auto-expansión
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(() => {
@@ -218,10 +314,19 @@ function ErpWorkspaceShell({
     }
     if (hydratedTabUidRef.current === uid) return;
     try {
-      const saved = window.localStorage.getItem(`erp_active_tab_v1_${uid}`) as WorkspaceTab | null;
-      if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
-        setActiveTab(saved);
-        window.localStorage.setItem('erp_last_active_tab_v1', saved);
+      // Si el navegador ya ingresó por una URL específica (/pos, /productos, etc.), respetarla sobre localStorage
+      const urlRoute = resolveRouteFromPathname(window.location.pathname);
+      if (urlRoute) {
+        setAdminSubTab(urlRoute.adminSubTab);
+        setActiveTab(urlRoute.tab);
+        window.localStorage.setItem(`erp_active_tab_v1_${uid}`, urlRoute.tab);
+        window.localStorage.setItem('erp_last_active_tab_v1', urlRoute.tab);
+      } else {
+        const saved = window.localStorage.getItem(`erp_active_tab_v1_${uid}`) as WorkspaceTab | null;
+        if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
+          setActiveTab(saved);
+          window.localStorage.setItem('erp_last_active_tab_v1', saved);
+        }
       }
     } catch {
       // Ignorar errores de almacenamiento local
@@ -376,9 +481,39 @@ function ErpWorkspaceShell({
   useEffect(() => {
     if (!profile || (!role && !isAdmin)) return;
     if (!visibleTabSet.has(activeTab)) {
+      const fallbackPath = getCanonicalPath(fallbackTab);
+      setAdminSubTab(undefined);
       setActiveTab(fallbackTab);
+      if (window.location.pathname !== fallbackPath) {
+        window.history.replaceState({ tab: fallbackTab }, '', fallbackPath);
+      }
+      return;
     }
-  }, [profile, activeTab, role, isAdmin, visibleNav.length, fallbackTab]);
+    // Sincronizar URL si el usuario ingresó por "/" o una ruta genérica
+    const targetPath = getCanonicalPath(activeTab, adminSubTab);
+    const currentRoute = resolveRouteFromPathname(window.location.pathname);
+    if (!currentRoute || currentRoute.tab !== activeTab) {
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState({ tab: activeTab, adminSubTab }, '', targetPath);
+      }
+    }
+  }, [profile, activeTab, adminSubTab, role, isAdmin, visibleNav.length, fallbackTab]);
+
+  useEffect(() => {
+    const labels: Record<WorkspaceTab, string> = {
+      overview: 'Resumen Ejecutivo',
+      pos: 'Punto de Venta',
+      sales_cash: canShowSunatModule ? 'Ventas, Caja y SUNAT' : 'Mis Cajas y Ventas',
+      catalog: 'Productos y Precios',
+      inventory: 'Inventario y Kárdex',
+      compras: 'Compras',
+      reports: 'Reportes Gerenciales',
+      admin_hub: 'Administración',
+      settings: 'Configuración e Interfaz',
+    };
+    const brandName = companySettings.tradeName || 'ERP Importaciones Verónica Valladares';
+    document.title = `${labels[activeTab]} · ${brandName}`;
+  }, [activeTab, canShowSunatModule, companySettings.tradeName]);
 
   if (!profile) return null;
 
@@ -387,6 +522,10 @@ function ErpWorkspaceShell({
     setActiveTab(tab);
     setMobileMenuOpen(false);
     if (!sidebarPinned) setSidebarHovered(false);
+    const nextPath = getCanonicalPath(tab, preferredAdminSubTab);
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({ tab, adminSubTab: preferredAdminSubTab }, '', nextPath);
+    }
   };
 
   const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
@@ -453,8 +592,8 @@ function ErpWorkspaceShell({
         cashSessions={data.cashSessions}
         heldOrders={data.heldOrders}
         supervisorPins={data.supervisorPins}
-        onExitPos={() => setActiveTab(fallbackTab)}
-        onGoToCashHistory={() => setActiveTab('sales_cash')}
+        onExitPos={() => handleNavigate(fallbackTab)}
+        onGoToCashHistory={() => handleNavigate('sales_cash')}
       />
     );
   }
@@ -853,7 +992,7 @@ function ErpWorkspaceShell({
                 sales={data.sales}
                 sunatDocuments={data.sunatDocuments}
                 customers={data.customers}
-                onOpenPos={() => setActiveTab('pos')}
+                onOpenPos={() => handleNavigate('pos')}
               />
             )}
             {activeTab === 'catalog' && (
@@ -1099,6 +1238,12 @@ function ErpWorkspace() {
   }, [screenState]);
 
   const [visitedTabs, setVisitedTabs] = useState<Partial<Record<WorkspaceTab, boolean>>>(() => {
+    if (typeof window !== 'undefined') {
+      const route = resolveRouteFromPathname(window.location.pathname);
+      if (route) {
+        return { [route.tab]: true };
+      }
+    }
     try {
       const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
       if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
