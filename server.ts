@@ -358,7 +358,45 @@ async function startServer() {
     return trimmed.slice(0, maxLen);
   }
 
-  function runGreenterPhp(inputObj: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const MAX_CONCURRENT_GREENTER_JOBS = 2;
+  const MAX_QUEUED_GREENTER_JOBS = 30;
+  let activeGreenterJobs = 0;
+  const greenterWaitQueue: Array<() => void> = [];
+
+  function acquireGreenterSlot(): Promise<boolean> {
+    if (activeGreenterJobs < MAX_CONCURRENT_GREENTER_JOBS) {
+      activeGreenterJobs += 1;
+      return Promise.resolve(true);
+    }
+    if (greenterWaitQueue.length >= MAX_QUEUED_GREENTER_JOBS) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = greenterWaitQueue.indexOf(grant);
+        if (idx >= 0) greenterWaitQueue.splice(idx, 1);
+        resolve(false);
+      }, 15000);
+
+      const grant = () => {
+        clearTimeout(timer);
+        activeGreenterJobs += 1;
+        resolve(true);
+      };
+
+      greenterWaitQueue.push(grant);
+    });
+  }
+
+  function releaseGreenterSlot() {
+    activeGreenterJobs = Math.max(0, activeGreenterJobs - 1);
+    const next = greenterWaitQueue.shift();
+    if (next) {
+      next();
+    }
+  }
+
+  function spawnGreenterPhp(inputObj: Record<string, unknown>): Promise<Record<string, unknown>> {
     return new Promise((resolve) => {
       const scriptPath = path.resolve(__dirname, 'sunat', 'emit.php');
       if (!fs.existsSync(scriptPath)) {
@@ -439,6 +477,22 @@ async function startServer() {
       child.stdin.write(JSON.stringify(inputObj));
       child.stdin.end();
     });
+  }
+
+  async function runGreenterPhp(inputObj: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const acquired = await acquireGreenterSlot();
+    if (!acquired) {
+      return {
+        ok: false,
+        pseStatus: 'pending_send',
+        error: 'Cola de emisión SUNAT ocupada por alto tráfico simultáneo. El comprobante quedó guardado para reenvío en segundos.',
+      };
+    }
+    try {
+      return await spawnGreenterPhp(inputObj);
+    } finally {
+      releaseGreenterSlot();
+    }
   }
 
   app.get('/api/sunat/status', async (req: Request, res: Response) => {

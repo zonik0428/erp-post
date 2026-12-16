@@ -171,7 +171,7 @@ export function subscribeProducts(
   const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
 
   if (hasGlobalScope) {
-    const q = query(collection(db, path), limit(600));
+    const q = query(collection(db, path), limit(1500));
     return onSnapshot(
       q,
       (snap) => {
@@ -202,7 +202,7 @@ export function subscribeProducts(
   const unsubs: Unsubscribe[] = [];
   unsubs.push(
     onSnapshot(
-      query(collection(db, path), where('isGlobal', '==', true), limit(450)),
+      query(collection(db, path), where('isGlobal', '==', true), limit(1200)),
       (snap) => {
         globalMap.clear();
         snap.docs.forEach((d) => globalMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
@@ -222,7 +222,7 @@ export function subscribeProducts(
   if (scopes.length > 0) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, path), where('exclusiveBranchCode', 'in', scopes), limit(150)),
+        query(collection(db, path), where('exclusiveBranchCode', 'in', scopes), limit(400)),
         (snap) => {
           branchMap.clear();
           snap.docs.forEach((d) => branchMap.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
@@ -258,8 +258,8 @@ export function subscribeBranchProductConfigs(
   }
 
   const q = hasGlobalScope
-    ? query(collection(db, path), limit(600))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(600));
+    ? query(collection(db, path), limit(1500))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(1500));
 
   return onSnapshot(
     q,
@@ -324,8 +324,8 @@ export function subscribeInventoryBalances(
   }
 
   const q = hasGlobalScope
-    ? query(collection(db, path), limit(700))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(700));
+    ? query(collection(db, path), limit(2000))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(1200));
 
   return onSnapshot(
     q,

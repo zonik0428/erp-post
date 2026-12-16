@@ -1055,7 +1055,7 @@ function ErpWorkspace() {
     try {
       const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
       if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
-        return { overview: true, [saved]: true };
+        return { [saved]: true };
       }
     } catch {
       // Ignorar errores de almacenamiento local
@@ -1137,8 +1137,13 @@ function ErpWorkspace() {
   const canViewInventory = profileIsSuperAdmin || (roleReady && can('inventario', 'ver'));
   const canViewCompras = profileIsSuperAdmin || (roleReady && can('compras', 'ver'));
   const canViewReports = profileIsSuperAdmin || (roleReady && can('reportes', 'ver'));
+  const canViewAdminSessions =
+    profileIsSuperAdmin || (roleReady && (can('panel_admin', 'ver') || can('usuarios_roles', 'ver')));
+  const canViewAuditLogs = profileIsSuperAdmin || (roleReady && can('auditoria', 'ver'));
+  const canAuthorizeOrReport =
+    profileIsSuperAdmin || (roleReady && (can('reportes', 'ver') || can('pos_ventas', 'autorizar')));
 
-  // 1. Suscripciones base inmediatas (Resumen Ejecutivo, tema, configuración, catálogo base y ventas recientes)
+  // 1. Suscripciones base inmediatas (tema, configuración, sedes/cajas, catálogo, stock y sesiones de caja)
   useEffect(() => {
     if (!workspaceReady) return;
     setSyncError(null);
@@ -1148,8 +1153,6 @@ function ErpWorkspace() {
 
     const unsubs = [
       subscribeRoles(isAdminUser, setRoles, onErr),
-      subscribeSessions(isAdminUser, profileUid, setSessions, onErr),
-      subscribeAuditLogs(isAdminUser, profileUid, setAuditLogs, onErr),
       subscribeBranches(isAdminUser, setBranches, onErr),
       subscribeWarehouses(isAdminUser, setWarehouses, onErr),
       subscribeCashRegisters(isAdminUser, setRegisters, onErr),
@@ -1159,7 +1162,6 @@ function ErpWorkspace() {
       subscribeProducts(isAdminUser, branchScope, setProducts, onErr),
       subscribeInventoryBalances(isAdminUser, branchScope, setBalances, onErr),
       subscribeCashSessions(isAdminUser, branchScope, setCashSessions, onErr),
-      subscribeSales(isAdminUser, branchScope, setSales, onErr),
       subscribeCompanySettings(setCompanySettings, onErr),
       subscribeUiPreferences(setUiPreferences, onErr),
     ];
@@ -1174,6 +1176,65 @@ function ErpWorkspace() {
       unsubs.forEach((u) => u());
     };
   }, [workspaceReady, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
+
+  // 1B. Sesiones y auditoría (bajo demanda en Resumen Ejecutivo / Centro Admin; ahorra lecturas en POS puro)
+  useEffect(() => {
+    const needSessions =
+      workspaceReady &&
+      (Boolean(visitedTabs.overview) || (Boolean(visitedTabs.admin_hub) && canViewAdminSessions));
+    if (!needSessions) {
+      setSessions([]);
+      return;
+    }
+    return subscribeSessions(profileIsSuperAdmin, profileUid, setSessions, (err) =>
+      setSyncError(extractReadableError(err))
+    );
+  }, [workspaceReady, visitedTabs.overview, visitedTabs.admin_hub, canViewAdminSessions, profileIsSuperAdmin, profileUid]);
+
+  useEffect(() => {
+    const needAudit =
+      workspaceReady &&
+      (Boolean(visitedTabs.overview) || (Boolean(visitedTabs.admin_hub) && canViewAuditLogs));
+    if (!needAudit) {
+      setAuditLogs([]);
+      return;
+    }
+    return subscribeAuditLogs(profileIsSuperAdmin, profileUid, setAuditLogs, (err) =>
+      setSyncError(extractReadableError(err))
+    );
+  }, [workspaceReady, visitedTabs.overview, visitedTabs.admin_hub, canViewAuditLogs, profileIsSuperAdmin, profileUid]);
+
+  // 1C. Ventas en vivo (bajo demanda para Resumen, Ventas/Caja y Reportes; los cajeros en POS no descargan ventas globales)
+  useEffect(() => {
+    const needSales =
+      workspaceReady &&
+      (Boolean(visitedTabs.overview) ||
+        (Boolean(visitedTabs.sales_cash) && canViewPosAny) ||
+        (Boolean(visitedTabs.reports) && canViewReports));
+    if (!needSales) {
+      setSales([]);
+      return;
+    }
+    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
+    const salesLimit = canAuthorizeOrReport ? 600 : 120;
+    return subscribeSales(
+      profileIsSuperAdmin,
+      branchScope,
+      setSales,
+      (err) => setSyncError(extractReadableError(err)),
+      salesLimit
+    );
+  }, [
+    workspaceReady,
+    visitedTabs.overview,
+    visitedTabs.sales_cash,
+    visitedTabs.reports,
+    canViewPosAny,
+    canViewReports,
+    canAuthorizeOrReport,
+    profileIsSuperAdmin,
+    profileBranchScopeKey,
+  ]);
 
   const missingRolesSeedAttemptedRef = useRef(false);
   useEffect(() => {
@@ -1291,14 +1352,20 @@ function ErpWorkspace() {
       return;
     }
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribeSunatDocuments(profileIsSuperAdmin, branchScope, setSunatDocuments, (err) =>
-      setSyncError(extractReadableError(err))
+    const sunatLimit = canAuthorizeOrReport ? 600 : 150;
+    return subscribeSunatDocuments(
+      profileIsSuperAdmin,
+      branchScope,
+      setSunatDocuments,
+      (err) => setSyncError(extractReadableError(err)),
+      sunatLimit
     );
   }, [
     workspaceReady,
     visitedTabs.sales_cash,
     visitedTabs.reports,
     canViewSunatOrPos,
+    canAuthorizeOrReport,
     profileIsSuperAdmin,
     profileBranchScopeKey,
   ]);

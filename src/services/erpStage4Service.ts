@@ -133,8 +133,8 @@ export function subscribeCashSessions(
   }
 
   const q = hasGlobal
-    ? query(collection(db, path), orderBy('openedAt', 'desc'), limit(200))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(200));
+    ? query(collection(db, path), orderBy('openedAt', 'desc'), limit(300))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(300));
 
   return onSnapshot(
     q,
@@ -193,11 +193,13 @@ export function subscribeSales(
   isAdminUser: boolean,
   branchScope: string[],
   onData: (items: SaleRecord[]) => void,
-  onError: (err: Error) => void
+  onError: (err: Error) => void,
+  maxItems = 600
 ): Unsubscribe {
   const path = 'sales';
   const hasGlobal = isAdminUser || branchScope.includes('ALL');
   const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const safeLimit = Math.max(50, Math.min(1000, Math.trunc(maxItems) || 600));
 
   if (!hasGlobal && scopes.length === 0) {
     onData([]);
@@ -205,8 +207,8 @@ export function subscribeSales(
   }
 
   const q = hasGlobal
-    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(300))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(300));
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(safeLimit))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
 
   return onSnapshot(
     q,
