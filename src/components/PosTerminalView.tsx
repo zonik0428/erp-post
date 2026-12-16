@@ -523,7 +523,6 @@ export function PosTerminalView({
         if (Array.isArray(parsed.cart)) setCart(restoredCart);
         if (Array.isArray(parsed.cartPacks)) setCartPacks(restoredPacks);
 
-        const hasItemsInDraft = restoredCart.length > 0 || restoredPacks.length > 0;
         if (Array.isArray(parsed.paymentRows) && parsed.paymentRows.length > 0) {
           setPaymentRows(parsed.paymentRows);
         }
@@ -533,9 +532,8 @@ export function PosTerminalView({
         if (typeof parsed.cashTenderedInput === 'string') {
           setCashTenderedInput(parsed.cashTenderedInput);
         }
-        if (parsed.checkoutModalOpen && hasItemsInDraft) {
-          skipNextCashSyncRef.current = true;
-          setCheckoutModalOpen(true);
+        if (parsed.checkoutModalOpen) {
+          skipNextCashSyncRef.current = false;
         }
       }
     } catch {
