@@ -83,7 +83,7 @@ export function AdminHubView({
           id: 'sessions' as AdminHubSubTab,
           label: 'Sesiones Activas',
           icon: <Activity className="w-3.5 h-3.5" />,
-          visible: true,
+          visible: isAdmin || can('usuarios_roles', 'ver') || can('auditoria', 'ver'),
         },
         {
           id: 'audit' as AdminHubSubTab,
@@ -95,7 +95,7 @@ export function AdminHubView({
           id: 'rbac' as AdminHubSubTab,
           label: 'Verificador RBAC',
           icon: <ShieldCheck className="w-3.5 h-3.5" />,
-          visible: true,
+          visible: isAdmin || can('usuarios_roles', 'ver'),
         },
       ].filter((t) => t.visible),
     [isAdmin, can]
@@ -108,8 +108,10 @@ export function AdminHubView({
   useEffect(() => {
     if (preferredSubTab && tabs.some((t) => t.id === preferredSubTab)) {
       setSubTab(preferredSubTab);
+    } else if (tabs.length > 0 && !tabs.some((t) => t.id === subTab)) {
+      setSubTab(tabs[0].id);
     }
-  }, [preferredSubTab, tabs]);
+  }, [preferredSubTab, tabs, subTab]);
 
   return (
     <div className="space-y-6">

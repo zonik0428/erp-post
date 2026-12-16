@@ -301,10 +301,21 @@ export function PosTerminalView({
   }, [registers, activeBranch, profile, isAdmin]);
 
   const [selectedRegisterId, setSelectedRegisterId] = useState('');
-  const activeRegister = useMemo(
-    () => authorizedRegisters.find((r) => r.id === selectedRegisterId) ?? authorizedRegisters[0] ?? null,
-    [authorizedRegisters, selectedRegisterId]
-  );
+  const activeRegister = useMemo(() => {
+    const explicit = authorizedRegisters.find((r) => r.id === selectedRegisterId);
+    if (explicit) return explicit;
+    const uid = profile?.uid;
+    if (uid) {
+      const withMyOpenSession = authorizedRegisters.find((r) =>
+        cashSessions.some((s) => s.registerId === r.id && s.status === 'open' && s.openedByUid === uid)
+      );
+      if (withMyOpenSession) return withMyOpenSession;
+    }
+    const completelyFree = authorizedRegisters.find(
+      (r) => r.status !== 'disconnected' && !cashSessions.some((s) => s.registerId === r.id && s.status === 'open')
+    );
+    return completelyFree ?? authorizedRegisters[0] ?? null;
+  }, [authorizedRegisters, selectedRegisterId, cashSessions, profile?.uid]);
 
   const activeWarehouse = useMemo(() => {
     if (!activeBranch) return null;
@@ -312,10 +323,18 @@ export function PosTerminalView({
     return branchWhs.find((w) => w.isPrimary) ?? branchWhs[0] ?? null;
   }, [warehouses, activeBranch]);
 
+  // Cada cajero opera estrictamente su propio turno abierto en POS (nunca hereda caja ajena)
   const activeSession = useMemo(() => {
-    if (!activeRegister) return null;
-    return cashSessions.find((s) => s.registerId === activeRegister.id && s.status === 'open') ?? null;
-  }, [cashSessions, activeRegister]);
+    if (!activeRegister || !profile?.uid) return null;
+    return (
+      cashSessions.find(
+        (s) =>
+          s.registerId === activeRegister.id &&
+          s.status === 'open' &&
+          s.openedByUid === profile.uid
+      ) ?? null
+    );
+  }, [cashSessions, activeRegister, profile?.uid]);
 
   // Latido de caja cada 60s y marcado de desconexión ante pérdida de red
   useEffect(() => {
@@ -1808,11 +1827,22 @@ export function PosTerminalView({
             {authorizedRegisters.length === 0 ? (
               <option value="">Sin cajas autorizadas</option>
             ) : (
-              authorizedRegisters.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.code} ({r.status === 'open' ? 'Abierta' : r.status === 'disconnected' ? 'Desconectada' : 'Cerrada'})
-                </option>
-              ))
+              authorizedRegisters.map((r) => {
+                const myRegOpen = cashSessions.some(
+                  (s) => s.registerId === r.id && s.status === 'open' && s.openedByUid === profile?.uid
+                );
+                const statusLabel =
+                  r.status === 'disconnected'
+                    ? 'Desconectada'
+                    : myRegOpen
+                      ? 'Tu turno abierto'
+                      : 'Disponible';
+                return (
+                  <option key={r.id} value={r.id}>
+                    {r.code} ({statusLabel})
+                  </option>
+                );
+              })
             )}
           </select>
 

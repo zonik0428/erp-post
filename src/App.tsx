@@ -282,7 +282,14 @@ function ErpWorkspaceShell({
       label: 'Resumen Ejecutivo',
       subtitle: 'KPIs y estado general',
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
-      visible: true,
+      visible:
+        isAdmin ||
+        can('reportes', 'ver') ||
+        can('panel_admin', 'ver') ||
+        can('panel_admin', 'editar') ||
+        can('usuarios_roles', 'ver') ||
+        can('sedes_cajas', 'ver') ||
+        can('auditoria', 'ver'),
     },
     {
       id: 'pos',
@@ -331,7 +338,11 @@ function ErpWorkspaceShell({
       label: 'Sedes, Usuarios y Auditoría',
       subtitle: 'Permisos y cajas',
       icon: <Building2 className="w-4 h-4 shrink-0" />,
-      visible: true,
+      visible:
+        isAdmin ||
+        can('sedes_cajas', 'ver') ||
+        can('usuarios_roles', 'ver') ||
+        can('auditoria', 'ver'),
     },
     {
       id: 'settings',
@@ -344,13 +355,17 @@ function ErpWorkspaceShell({
 
   const visibleNav = navItems.filter((item) => item.visible);
   const visibleTabSet = new Set(visibleNav.map((item) => item.id));
+  const fallbackTab: WorkspaceTab =
+    visibleTabSet.has('overview')
+      ? 'overview'
+      : visibleNav.find((item) => item.id !== 'pos')?.id ?? visibleNav[0]?.id ?? 'pos';
 
   useEffect(() => {
     if (!profile || (!role && !isAdmin)) return;
     if (!visibleTabSet.has(activeTab)) {
-      setActiveTab('overview');
+      setActiveTab(fallbackTab);
     }
-  }, [profile, activeTab, role, isAdmin, visibleNav.length]);
+  }, [profile, activeTab, role, isAdmin, visibleNav.length, fallbackTab]);
 
   if (!profile) return null;
 
@@ -425,7 +440,7 @@ function ErpWorkspaceShell({
         cashSessions={data.cashSessions}
         heldOrders={data.heldOrders}
         supervisorPins={data.supervisorPins}
-        onExitPos={() => setActiveTab('overview')}
+        onExitPos={() => setActiveTab(fallbackTab)}
         onGoToCashHistory={() => setActiveTab('sales_cash')}
       />
     );
@@ -741,11 +756,14 @@ function ErpWorkspaceShell({
 
           <div className="flex items-center gap-3 shrink-0">
             {(() => {
+              const canSuperviseAnyShift =
+                isAdmin || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver');
               const myOpenShift = data.cashSessions.find(
                 (cs) => cs.status === 'open' && cs.openedByUid === profile.uid
               );
-              const openAnyShift =
-                myOpenShift || data.cashSessions.find((cs) => cs.status === 'open');
+              const openAnyShift = canSuperviseAnyShift
+                ? myOpenShift || data.cashSessions.find((cs) => cs.status === 'open')
+                : myOpenShift;
               const branchText = profile.branchScope.includes('ALL')
                 ? 'Todas las sedes'
                 : profile.branchScope.join(', ');
@@ -796,7 +814,7 @@ function ErpWorkspaceShell({
           )}
 
           <div key={activeTab} className="erp-panel-enter">
-            {activeTab === 'overview' && (
+            {activeTab === 'overview' && visibleTabSet.has('overview') && (
               <OverviewPanel
                 users={data.users}
                 roles={data.roles}
@@ -874,7 +892,7 @@ function ErpWorkspaceShell({
                 seriesList={data.seriesList}
               />
             )}
-            {activeTab === 'admin_hub' && (
+            {activeTab === 'admin_hub' && visibleTabSet.has('admin_hub') && (
               <AdminHubView
                 branches={data.branches}
                 warehouses={data.warehouses}

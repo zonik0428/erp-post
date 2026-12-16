@@ -417,10 +417,14 @@ export function CashControlSalesView({
   }, [registers, authorizedBranches, isAdmin, profile?.registerScope]);
 
   const closedRegistersForOpen = useMemo(() => {
+    const uid = profile?.uid;
     return authorizedRegisters.filter(
-      (r) => r.status === 'closed' && (!openBranchId || r.branchId === openBranchId)
+      (r) =>
+        r.status !== 'disconnected' &&
+        (!openBranchId || r.branchId === openBranchId) &&
+        !(uid && cashSessions.some((s) => s.registerId === r.id && s.status === 'open' && s.openedByUid === uid))
     );
-  }, [authorizedRegisters, openBranchId]);
+  }, [authorizedRegisters, openBranchId, cashSessions, profile?.uid]);
 
   // Visibilidad por rol: Admin/Supervisor ve todas las cajas; Cajero solo ve las suyas
   const scopedCashSessions = useMemo(() => {
@@ -434,6 +438,13 @@ export function CashControlSalesView({
     () => new Set(scopedCashSessions.map((s) => s.id)),
     [scopedCashSessions]
   );
+
+  const scopedSales = useMemo(() => {
+    if (canViewAllCash) return allSales;
+    const uid = profile?.uid;
+    if (!uid) return [];
+    return allSales.filter((s) => mySessionIds.has(s.sessionId) || s.cashierUid === uid);
+  }, [allSales, canViewAllCash, mySessionIds, profile?.uid]);
 
   const distinctSessionCashiers = useMemo(() => {
     const map = new Map<string, string>();
@@ -454,7 +465,7 @@ export function CashControlSalesView({
     let matchingSessionIds: Set<string> | null = null;
     if (needsSaleMatch) {
       matchingSessionIds = new Set<string>();
-      for (const sale of allSales) {
+      for (const sale of scopedSales) {
         if (sessionDocTypeFilter !== 'all' && sale.documentType !== sessionDocTypeFilter) continue;
         if (
           sessionCorrelativeSearch.trim() &&
@@ -484,7 +495,7 @@ export function CashControlSalesView({
     });
   }, [
     scopedCashSessions,
-    allSales,
+    scopedSales,
     sessionBranchFilter,
     canViewAllCash,
     sessionCashierFilter,
@@ -507,13 +518,6 @@ export function CashControlSalesView({
     }
     return { openCount, totalSales, netDiff };
   }, [filteredSessions]);
-
-  const scopedSales = useMemo(() => {
-    if (canViewAllCash) return allSales;
-    const uid = profile?.uid;
-    if (!uid) return [];
-    return allSales.filter((s) => mySessionIds.has(s.sessionId) || s.cashierUid === uid);
-  }, [allSales, canViewAllCash, mySessionIds, profile?.uid]);
 
   // Ventas filtradas
   const filteredSales = useMemo(() => {
@@ -552,9 +556,17 @@ export function CashControlSalesView({
     saleCorrelativeSearch,
   ]);
 
+  const scopedSunatDocuments = useMemo(() => {
+    if (canViewAllCash) return sunatDocuments;
+    const uid = profile?.uid;
+    if (!uid) return [];
+    const mySaleIdSet = new Set(scopedSales.map((s) => s.id));
+    return sunatDocuments.filter((d) => mySaleIdSet.has(d.saleId) || d.actorUid === uid);
+  }, [sunatDocuments, canViewAllCash, profile?.uid, scopedSales]);
+
   const filteredSunatDocuments = useMemo(() => {
     const q = sunatSearch.trim().toLowerCase();
-    return sunatDocuments.filter((d) => {
+    return scopedSunatDocuments.filter((d) => {
       if (sunatCategoryView === 'cpe' && d.documentType === 'nota_credito') return false;
       if (sunatCategoryView === 'notas_credito' && d.documentType !== 'nota_credito') return false;
       if (sunatCategoryView === 'anulados' && d.pseStatus !== 'voided_communicated') return false;
@@ -577,7 +589,7 @@ export function CashControlSalesView({
       );
     });
   }, [
-    sunatDocuments,
+    scopedSunatDocuments,
     sunatCategoryView,
     sunatSearch,
     sunatCorrelativeSearch,
@@ -641,11 +653,15 @@ export function CashControlSalesView({
 
   const openNewShiftModal = () => {
     const firstBranch = authorizedBranches[0];
-    const firstClosedReg = authorizedRegisters.find(
-      (r) => r.status === 'closed' && (!firstBranch || r.branchId === firstBranch.id)
+    const uid = profile?.uid;
+    const firstAvailableReg = authorizedRegisters.find(
+      (r) =>
+        r.status !== 'disconnected' &&
+        (!firstBranch || r.branchId === firstBranch.id) &&
+        !(uid && cashSessions.some((s) => s.registerId === r.id && s.status === 'open' && s.openedByUid === uid))
     );
     setOpenBranchId(firstBranch?.id ?? '');
-    setOpenRegisterId(firstClosedReg?.id ?? '');
+    setOpenRegisterId(firstAvailableReg?.id ?? '');
     setOpeningAmountStr('200.00');
     setFeedback(null);
     setOpenModal(true);
@@ -976,7 +992,7 @@ export function CashControlSalesView({
               id: 'ventas',
               label: `Historial de Ventas (${canViewAllCash ? (serverSalesCount ?? allSales.length) : scopedSales.length})`,
             },
-            { id: 'sunat', label: `Facturación SUNAT (${sunatDocuments.length})` },
+            { id: 'sunat', label: `Facturación SUNAT (${scopedSunatDocuments.length})` },
             { id: 'movimientos', label: `Movimientos de Efectivo (${scopedMovements.length})` },
             { id: 'clientes', label: `Clientes (${serverCustomersCount ?? allCustomers.length})` },
           ] as { id: SubTab; label: string }[]
@@ -1784,19 +1800,19 @@ export function CashControlSalesView({
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs text-slate-500">Aceptados / CDR OK</p>
               <p className="mt-1 text-2xl font-semibold text-emerald-700 font-mono tabular-nums">
-                {sunatDocuments.filter((d) => d.pseStatus === 'sent_accepted').length}
+                {scopedSunatDocuments.filter((d) => d.pseStatus === 'sent_accepted').length}
               </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs text-slate-500">Pendientes u observados</p>
               <p className="mt-1 text-2xl font-semibold text-amber-700 font-mono tabular-nums">
-                {sunatDocuments.filter((d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed').length}
+                {scopedSunatDocuments.filter((d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed').length}
               </p>
             </div>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs text-slate-500">Notas de Crédito emitidas</p>
               <p className="mt-1 text-2xl font-semibold text-rose-700 font-mono tabular-nums">
-                {sunatDocuments.filter((d) => d.documentType === 'nota_credito').length}
+                {scopedSunatDocuments.filter((d) => d.documentType === 'nota_credito').length}
               </p>
             </div>
           </div>
@@ -1824,12 +1840,12 @@ export function CashControlSalesView({
 
           {/* Envío masivo a SUNAT de documentos pendientes / observados */}
           {(() => {
-            const retryableDocs = sunatDocuments.filter(
+            const retryableDocs = scopedSunatDocuments.filter(
               (d) =>
                 (d.pseStatus === 'pending_send' || d.pseStatus === 'observed') &&
                 d.documentType !== 'nota_credito'
             );
-            const retryableWithNc = sunatDocuments.filter(
+            const retryableWithNc = scopedSunatDocuments.filter(
               (d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed'
             );
             const docsToResend = retryableWithNc.length > 0 ? retryableWithNc : retryableDocs;
@@ -1911,7 +1927,7 @@ export function CashControlSalesView({
           {/* Ventas Boleta/Factura pendientes de generar registro SUNAT */}
           {(() => {
             const linkedSaleIds = new Set(sunatDocuments.map((d) => d.saleId));
-            const unlinkedFiscalSales = allSales.filter(
+            const unlinkedFiscalSales = scopedSales.filter(
               (s) =>
                 s.status === 'completed' &&
                 (s.documentType === 'boleta' || s.documentType === 'factura') &&
@@ -2019,25 +2035,25 @@ export function CashControlSalesView({
               {
                 id: 'all' as const,
                 label: 'Todos los comprobantes',
-                count: sunatDocuments.length,
+                count: scopedSunatDocuments.length,
                 activeClass: 'bg-slate-900 text-white border-slate-900',
               },
               {
                 id: 'cpe' as const,
                 label: 'Boletas y Facturas',
-                count: sunatDocuments.filter((d) => d.documentType !== 'nota_credito').length,
+                count: scopedSunatDocuments.filter((d) => d.documentType !== 'nota_credito').length,
                 activeClass: 'bg-emerald-700 text-white border-emerald-700',
               },
               {
                 id: 'notas_credito' as const,
                 label: 'Notas de Crédito',
-                count: sunatDocuments.filter((d) => d.documentType === 'nota_credito').length,
+                count: scopedSunatDocuments.filter((d) => d.documentType === 'nota_credito').length,
                 activeClass: 'bg-rose-700 text-white border-rose-700',
               },
               {
                 id: 'anulados' as const,
                 label: 'Anulados con NC',
-                count: sunatDocuments.filter((d) => d.pseStatus === 'voided_communicated').length,
+                count: scopedSunatDocuments.filter((d) => d.pseStatus === 'voided_communicated').length,
                 activeClass: 'bg-red-700 text-white border-red-700',
               },
             ].map((cat) => (
@@ -2530,8 +2546,17 @@ export function CashControlSalesView({
                   onChange={(e) => {
                     const nextB = e.target.value;
                     setOpenBranchId(nextB);
+                    const uid = profile?.uid;
                     const nextReg = authorizedRegisters.find(
-                      (r) => r.status === 'closed' && r.branchId === nextB
+                      (r) =>
+                        r.status !== 'disconnected' &&
+                        r.branchId === nextB &&
+                        !(
+                          uid &&
+                          cashSessions.some(
+                            (s) => s.registerId === r.id && s.status === 'open' && s.openedByUid === uid
+                          )
+                        )
                     );
                     setOpenRegisterId(nextReg?.id ?? '');
                   }}
@@ -2546,7 +2571,7 @@ export function CashControlSalesView({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Caja disponible (cerrada)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Caja disponible para tu turno</label>
                 <select
                   value={openRegisterId}
                   onChange={(e) => setOpenRegisterId(e.target.value)}
@@ -2554,7 +2579,7 @@ export function CashControlSalesView({
                   required
                 >
                   {closedRegistersForOpen.length === 0 ? (
-                    <option value="">No hay cajas cerradas en esta sede</option>
+                    <option value="">Ya tienes turno abierto o no hay cajas disponibles en esta sede</option>
                   ) : (
                     closedRegistersForOpen.map((r) => (
                       <option key={r.id} value={r.id}>

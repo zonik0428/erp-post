@@ -377,6 +377,20 @@ export async function openCashSession(params: {
   const registerRef = doc(db, 'cash_registers', params.register.id);
 
   try {
+    // Evitar únicamente duplicar turno abierto del MISMO usuario en la misma caja
+    const existingRegSessions = await getDocs(
+      query(collection(db, 'cash_sessions'), where('registerId', '==', params.register.id), limit(50))
+    );
+    const hasOwnOpen = existingRegSessions.docs.some((snap) => {
+      const data = snap.data() as Partial<CashSession>;
+      return data.status === 'open' && data.openedByUid === params.actorUid;
+    });
+    if (hasOwnOpen) {
+      throw new Error(
+        `Ya tienes un turno abierto en la caja ${params.register.code}. Cierra tu turno actual antes de abrir otro.`
+      );
+    }
+
     await runTransaction(db, async (tx) => {
       const regSnap = await tx.get(registerRef);
       if (!regSnap.exists()) {
@@ -386,9 +400,9 @@ export async function openCashSession(params: {
       if (!regData.isActive) {
         throw new Error('Esta caja registradora está desactivada.');
       }
-      if (regData.status !== 'closed') {
+      if (regData.status === 'disconnected') {
         throw new Error(
-          `La caja ${regData.code} ya se encuentra en estado "${regData.status}". No se permiten dos turnos abiertos simultáneos.`
+          `La caja ${regData.code} figura como desconectada. Regulariza su estado en Sedes y Cajas antes de abrir turno.`
         );
       }
 
@@ -417,12 +431,15 @@ export async function openCashSession(params: {
         updatedAt: serverTimestamp(),
       });
 
-      tx.update(registerRef, {
+      const registerPatch: Record<string, unknown> = {
         status: 'open',
-        assignedUserUid: params.actorUid,
-        assignedUserName: truncate(params.actorName, 120),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (regData.status === 'closed' || !regData.assignedUserUid) {
+        registerPatch.assignedUserUid = params.actorUid;
+        registerPatch.assignedUserName = truncate(params.actorName, 120);
+      }
+      tx.update(registerRef, registerPatch);
     });
 
     await recordAuditLog({
@@ -434,15 +451,18 @@ export async function openCashSession(params: {
       entityId: sessionRef.id,
       branchCode: params.branch.code,
       registerCode: params.register.code,
-      previousValues: { registerStatus: 'closed' },
+      previousValues: { registerStatus: params.register.status },
       newValues: { openingAmount, status: 'open' },
       result: 'success',
-      summary: `Apertura de ${params.register.code} (${params.branch.code}) con fondo inicial S/ ${openingAmount.toFixed(2)}.`,
+      summary: `Apertura independiente de ${params.register.code} (${params.branch.code}) por ${params.actorName} con fondo S/ ${openingAmount.toFixed(2)}.`,
     });
 
     return sessionRef.id;
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('caja') || error.message.includes('turnos'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('caja') || error.message.includes('turnos') || error.message.includes('turno'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `cash_sessions/${sessionRef.id}`);
@@ -547,6 +567,14 @@ export async function closeCashSession(params: {
   let differenceAmount = 0;
 
   try {
+    const siblingSessionsSnap = await getDocs(
+      query(collection(db, 'cash_sessions'), where('registerId', '==', params.session.registerId), limit(50))
+    );
+    const remainingOpen = siblingSessionsSnap.docs
+      .filter((d) => d.id !== params.session.id)
+      .map((d) => d.data() as Partial<CashSession>)
+      .find((d) => d.status === 'open');
+
     await runTransaction(db, async (tx) => {
       const sSnap = await tx.get(sessionRef);
       if (!sSnap.exists()) throw new Error('Sesión de caja no encontrada.');
@@ -570,12 +598,21 @@ export async function closeCashSession(params: {
         updatedAt: serverTimestamp(),
       });
 
-      tx.update(registerRef, {
-        status: 'closed',
-        assignedUserUid: '',
-        assignedUserName: '',
-        updatedAt: serverTimestamp(),
-      });
+      if (remainingOpen) {
+        tx.update(registerRef, {
+          status: 'open',
+          assignedUserUid: remainingOpen.openedByUid || '',
+          assignedUserName: truncate(remainingOpen.openedByName || '', 120),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(registerRef, {
+          status: 'closed',
+          assignedUserUid: '',
+          assignedUserName: '',
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
 
     await recordAuditLog({
