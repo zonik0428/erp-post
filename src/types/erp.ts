@@ -691,10 +691,7 @@ export const INITIAL_ROLES_SEED: Omit<ErpRole, 'createdAt' | 'updatedAt'>[] = [
     isSystem: true,
     isActive: true,
     permissions: {
-      productos: ['ver'],
-      inventario: ['ver'],
       pos_ventas: ['ver', 'crear'],
-      facturacion_sunat: ['ver', 'crear'],
     },
   },
   {

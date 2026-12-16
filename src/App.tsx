@@ -268,6 +268,15 @@ function ErpWorkspaceShell({
 
   const isAdmin = Boolean(profile?.isSuperAdmin);
   const canManageOwnPin = isAdmin || can('pos_ventas', 'autorizar');
+  const canCreatePos = isAdmin || can('pos_ventas', 'crear');
+  const canShowSunatModule =
+    isAdmin ||
+    can('facturacion_sunat', 'anular') ||
+    can('facturacion_sunat', 'exportar') ||
+    can('facturacion_sunat', 'reportes') ||
+    can('facturacion_sunat', 'autorizar') ||
+    can('facturacion_sunat', 'editar') ||
+    (!canCreatePos && (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear')));
 
   // Arquitectura limpia de 9 módulos bien organizados con tarjetas
   const navItems: {
@@ -284,26 +293,30 @@ function ErpWorkspaceShell({
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
       visible:
         isAdmin ||
-        can('reportes', 'ver') ||
         can('panel_admin', 'ver') ||
-        can('panel_admin', 'editar') ||
-        can('usuarios_roles', 'ver') ||
-        can('sedes_cajas', 'ver') ||
-        can('auditoria', 'ver'),
+        can('panel_admin', 'reportes') ||
+        can('reportes', 'ver'),
     },
     {
       id: 'pos',
       label: 'Punto de Venta',
       subtitle: 'Cobro rápido y comprobantes',
       icon: <Monitor className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('pos_ventas', 'crear'),
+      visible: canCreatePos,
     },
     {
       id: 'sales_cash',
-      label: 'Ventas, Caja y SUNAT',
-      subtitle: 'Turnos, historial y PSE',
+      label: canShowSunatModule ? 'Ventas, Caja y SUNAT' : 'Mis Cajas y Ventas',
+      subtitle: canShowSunatModule ? 'Turnos, historial y PSE' : 'Apertura, cierre y mis ventas',
       icon: <ReceiptText className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('pos_ventas', 'ver') || can('facturacion_sunat', 'ver'),
+      visible:
+        isAdmin ||
+        can('pos_ventas', 'ver') ||
+        can('pos_ventas', 'crear') ||
+        can('pos_ventas', 'anular') ||
+        can('pos_ventas', 'exportar') ||
+        can('pos_ventas', 'reportes') ||
+        canShowSunatModule,
     },
     {
       id: 'catalog',
@@ -1161,21 +1174,46 @@ function ErpWorkspace() {
 
   const canViewPosCreate = profileIsSuperAdmin || (roleReady && can('pos_ventas', 'crear'));
   const canViewPosAny =
-    profileIsSuperAdmin || (roleReady && (can('pos_ventas', 'crear') || can('pos_ventas', 'ver')));
-  const canViewSunatOrPos =
     profileIsSuperAdmin ||
-    (roleReady && (can('facturacion_sunat', 'ver') || can('pos_ventas', 'ver')));
+    (roleReady &&
+      (can('pos_ventas', 'crear') ||
+        can('pos_ventas', 'ver') ||
+        can('pos_ventas', 'anular') ||
+        can('pos_ventas', 'exportar') ||
+        can('pos_ventas', 'reportes')));
+  const canViewSunatDocs =
+    profileIsSuperAdmin ||
+    (roleReady &&
+      (can('facturacion_sunat', 'anular') ||
+        can('facturacion_sunat', 'exportar') ||
+        can('facturacion_sunat', 'reportes') ||
+        can('facturacion_sunat', 'autorizar') ||
+        can('facturacion_sunat', 'editar') ||
+        (!can('pos_ventas', 'crear') &&
+          (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear'))) ||
+        can('pos_ventas', 'anular') ||
+        can('reportes', 'ver')));
+  const canViewCashMovements =
+    profileIsSuperAdmin ||
+    (roleReady &&
+      (can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver')));
   const canViewCatalog =
     profileIsSuperAdmin || (roleReady && (can('productos', 'ver') || can('pos_ventas', 'crear')));
   const canViewCatalogOnly = profileIsSuperAdmin || (roleReady && can('productos', 'ver'));
   const canViewInventory = profileIsSuperAdmin || (roleReady && can('inventario', 'ver'));
   const canViewCompras = profileIsSuperAdmin || (roleReady && can('compras', 'ver'));
   const canViewReports = profileIsSuperAdmin || (roleReady && can('reportes', 'ver'));
+  const canViewOverviewData =
+    profileIsSuperAdmin ||
+    (roleReady &&
+      (can('panel_admin', 'ver') || can('panel_admin', 'reportes') || can('reportes', 'ver')));
   const canViewAdminSessions =
     profileIsSuperAdmin || (roleReady && (can('panel_admin', 'ver') || can('usuarios_roles', 'ver')));
   const canViewAuditLogs = profileIsSuperAdmin || (roleReady && can('auditoria', 'ver'));
   const canAuthorizeOrReport =
-    profileIsSuperAdmin || (roleReady && (can('reportes', 'ver') || can('pos_ventas', 'autorizar')));
+    profileIsSuperAdmin ||
+    (roleReady &&
+      (can('reportes', 'ver') || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes')));
 
   // 1. Suscripciones base inmediatas (tema, configuración, sedes/cajas, catálogo, stock y sesiones de caja)
   useEffect(() => {
@@ -1211,11 +1249,12 @@ function ErpWorkspace() {
     };
   }, [workspaceReady, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
 
-  // 1B. Sesiones y auditoría (bajo demanda en Resumen Ejecutivo / Centro Admin; ahorra lecturas en POS puro)
+  // 1B. Sesiones y auditoría (bajo demanda y solo si el rol tiene permiso real)
   useEffect(() => {
     const needSessions =
       workspaceReady &&
-      (Boolean(visitedTabs.overview) || (Boolean(visitedTabs.admin_hub) && canViewAdminSessions));
+      canViewAdminSessions &&
+      ((Boolean(visitedTabs.overview) && canViewOverviewData) || Boolean(visitedTabs.admin_hub));
     if (!needSessions) {
       setSessions([]);
       return;
@@ -1223,12 +1262,21 @@ function ErpWorkspace() {
     return subscribeSessions(profileIsSuperAdmin, profileUid, setSessions, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.overview, visitedTabs.admin_hub, canViewAdminSessions, profileIsSuperAdmin, profileUid]);
+  }, [
+    workspaceReady,
+    visitedTabs.overview,
+    visitedTabs.admin_hub,
+    canViewOverviewData,
+    canViewAdminSessions,
+    profileIsSuperAdmin,
+    profileUid,
+  ]);
 
   useEffect(() => {
     const needAudit =
       workspaceReady &&
-      (Boolean(visitedTabs.overview) || (Boolean(visitedTabs.admin_hub) && canViewAuditLogs));
+      canViewAuditLogs &&
+      ((Boolean(visitedTabs.overview) && canViewOverviewData) || Boolean(visitedTabs.admin_hub));
     if (!needAudit) {
       setAuditLogs([]);
       return;
@@ -1236,7 +1284,15 @@ function ErpWorkspace() {
     return subscribeAuditLogs(profileIsSuperAdmin, profileUid, setAuditLogs, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.overview, visitedTabs.admin_hub, canViewAuditLogs, profileIsSuperAdmin, profileUid]);
+  }, [
+    workspaceReady,
+    visitedTabs.overview,
+    visitedTabs.admin_hub,
+    canViewOverviewData,
+    canViewAuditLogs,
+    profileIsSuperAdmin,
+    profileUid,
+  ]);
 
   // 1C. Ventas en vivo (bajo demanda para Resumen, Ventas/Caja y Reportes; los cajeros en POS no descargan ventas globales)
   useEffect(() => {
@@ -1323,16 +1379,30 @@ function ErpWorkspace() {
     profileBranchScopeKey,
   ]);
 
-  // 4. Clientes (POS y Ventas/Caja)
+  // 4. Clientes (POS y Gestión de Clientes en Ventas/Caja cuando corresponde)
   useEffect(() => {
-    if (!workspaceReady || !(visitedTabs.pos || visitedTabs.sales_cash) || !canViewPosAny) {
+    const needCustomers =
+      workspaceReady &&
+      ((Boolean(visitedTabs.pos) && canViewPosCreate) ||
+        (Boolean(visitedTabs.sales_cash) &&
+          (canAuthorizeOrReport || (roleReady && can('pos_ventas', 'editar')))));
+    if (!needCustomers) {
       setCustomers([]);
       return;
     }
     return subscribeCustomers(profileIsSuperAdmin, setCustomers, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.pos, visitedTabs.sales_cash, canViewPosAny, profileIsSuperAdmin]);
+  }, [
+    workspaceReady,
+    visitedTabs.pos,
+    visitedTabs.sales_cash,
+    canViewPosCreate,
+    canAuthorizeOrReport,
+    roleReady,
+    can,
+    profileIsSuperAdmin,
+  ]);
 
   // 5. Notas / pedidos en espera (solo POS)
   useEffect(() => {
@@ -1361,9 +1431,9 @@ function ErpWorkspace() {
     );
   }, [workspaceReady, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
 
-  // 7. Movimientos de caja (Ventas y Caja)
+  // 7. Movimientos de caja (solo supervisión/reportes)
   useEffect(() => {
-    if (!workspaceReady || !visitedTabs.sales_cash || !canViewSunatOrPos) {
+    if (!workspaceReady || !visitedTabs.sales_cash || !canViewCashMovements) {
       setCashMovements([]);
       return;
     }
@@ -1374,14 +1444,14 @@ function ErpWorkspace() {
   }, [
     workspaceReady,
     visitedTabs.sales_cash,
-    canViewSunatOrPos,
+    canViewCashMovements,
     profileIsSuperAdmin,
     profileBranchScopeKey,
   ]);
 
-  // 8. Documentos SUNAT (con control RBAC estricto para evitar permission-denied)
+  // 8. Documentos SUNAT (con control RBAC estricto para evitar exposición a cajeros básicos)
   useEffect(() => {
-    if (!workspaceReady || !(visitedTabs.sales_cash || visitedTabs.reports) || !canViewSunatOrPos) {
+    if (!workspaceReady || !(visitedTabs.sales_cash || visitedTabs.reports) || !canViewSunatDocs) {
       setSunatDocuments([]);
       return;
     }
@@ -1398,7 +1468,7 @@ function ErpWorkspace() {
     workspaceReady,
     visitedTabs.sales_cash,
     visitedTabs.reports,
-    canViewSunatOrPos,
+    canViewSunatDocs,
     canAuthorizeOrReport,
     profileIsSuperAdmin,
     profileBranchScopeKey,

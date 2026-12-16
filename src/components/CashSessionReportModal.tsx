@@ -7,26 +7,31 @@ import { downloadCashReportPdf } from '../lib/pdfDownloads.ts';
 interface CashSessionReportModalProps {
   report: CashSessionReportData;
   format: CashReportFormat;
+  allowFullReports?: boolean;
   onChangeFormat: (fmt: CashReportFormat) => void;
   onExportExcel: () => void;
   onClose: () => void;
 }
 
-const FORMAT_TABS: { id: CashReportFormat; label: string }[] = [
+const FORMAT_TABS: { id: CashReportFormat; label: string; fullOnly?: boolean }[] = [
   { id: 'ticket80', label: 'Ticket 80mm' },
   { id: 'ticket58', label: 'Ticket 58mm' },
-  { id: 'a4', label: 'PDF / A4 General' },
+  { id: 'a4', label: 'PDF / A4 General', fullOnly: true },
   { id: 'efectivo', label: 'Reporte Efectivo' },
-  { id: 'productos', label: 'Reporte Productos' },
+  { id: 'productos', label: 'Reporte Productos', fullOnly: true },
 ];
 
 export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
   report,
   format,
+  allowFullReports = true,
   onChangeFormat,
   onExportExcel,
   onClose,
 }) => {
+  const visibleFormatTabs = allowFullReports
+    ? FORMAT_TABS
+    : FORMAT_TABS.filter((t) => !t.fullOnly);
   const { session, branch, company } = report;
   const isTicket = format === 'ticket80' || format === 'ticket58';
   const is58 = format === 'ticket58';
@@ -83,7 +88,7 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
         {/* Barra de controles (no se imprime) */}
         <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
           <div className="flex flex-wrap items-center gap-1.5">
-            {FORMAT_TABS.map((t) => (
+            {visibleFormatTabs.map((t) => (
               <button
                 key={t.id}
                 type="button"
@@ -100,14 +105,16 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onExportExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Excel (.xlsx)
-            </button>
+            {allowFullReports && (
+              <button
+                type="button"
+                onClick={onExportExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Excel (.xlsx)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => downloadCashReportPdf(report, format)}

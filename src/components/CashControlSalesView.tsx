@@ -156,8 +156,53 @@ export function CashControlSalesView({
     can('pos_ventas', 'autorizar') ||
     can('pos_ventas', 'reportes') ||
     can('reportes', 'ver');
+  const canViewMargins =
+    isAdmin || can('reportes', 'ver') || can('pos_ventas', 'reportes') || can('compras', 'ver');
+  const canViewShiftReports =
+    isAdmin ||
+    can('pos_ventas', 'reportes') ||
+    can('pos_ventas', 'exportar') ||
+    can('reportes', 'ver') ||
+    can('reportes', 'exportar');
 
-  const [subTab, setSubTab] = useState<SubTab>('turnos');
+  const canViewShiftsTab =
+    isAdmin ||
+    can('pos_ventas', 'ver') ||
+    can('pos_ventas', 'crear') ||
+    can('pos_ventas', 'autorizar') ||
+    can('pos_ventas', 'reportes');
+  const canViewSalesTab =
+    isAdmin ||
+    can('pos_ventas', 'ver') ||
+    can('pos_ventas', 'crear') ||
+    can('pos_ventas', 'anular') ||
+    can('pos_ventas', 'exportar') ||
+    can('pos_ventas', 'reportes') ||
+    can('reportes', 'ver');
+  const canViewSunatTab =
+    isAdmin ||
+    can('facturacion_sunat', 'anular') ||
+    can('facturacion_sunat', 'exportar') ||
+    can('facturacion_sunat', 'reportes') ||
+    can('facturacion_sunat', 'autorizar') ||
+    can('facturacion_sunat', 'editar') ||
+    (!canCreatePos && (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear')));
+  const canViewMovementsTab =
+    isAdmin || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver');
+  const canViewCustomersTab =
+    isAdmin ||
+    can('pos_ventas', 'editar') ||
+    can('pos_ventas', 'autorizar') ||
+    can('pos_ventas', 'reportes') ||
+    can('reportes', 'ver');
+
+  const [subTab, setSubTab] = useState<SubTab>(() => {
+    if (canViewShiftsTab) return 'turnos';
+    if (canViewSalesTab) return 'ventas';
+    if (canViewSunatTab) return 'sunat';
+    if (canViewMovementsTab) return 'movimientos';
+    return 'clientes';
+  });
   const [inspectJsonDoc, setInspectJsonDoc] = useState<SunatDocumentRecord | null>(null);
   const [previewSunatDoc, setPreviewSunatDoc] = useState<SunatDocumentRecord | null>(null);
   const [ncSaleTarget, setNcSaleTarget] = useState<SaleRecord | null>(null);
@@ -274,7 +319,11 @@ export function CashControlSalesView({
   const [loadingMoreCust, setLoadingMoreCust] = useState(false);
 
   useEffect(() => {
-    if (!profile) return;
+    if (!profile || !canViewAllCash) {
+      setServerSalesCount(null);
+      setServerCustomersCount(null);
+      return;
+    }
     let active = true;
     void Promise.all([
       getCollectionCountScoped({
@@ -282,11 +331,13 @@ export function CashControlSalesView({
         isAdminUser: isAdmin,
         branchScope: profile.branchScope,
       }),
-      getCollectionCountScoped({
-        collectionName: 'customers',
-        isAdminUser: isAdmin,
-        branchScope: profile.branchScope,
-      }),
+      canViewCustomersTab
+        ? getCollectionCountScoped({
+            collectionName: 'customers',
+            isAdminUser: isAdmin,
+            branchScope: profile.branchScope,
+          })
+        : Promise.resolve(null),
     ])
       .then(([sCount, cCount]) => {
         if (active) {
@@ -298,7 +349,7 @@ export function CashControlSalesView({
     return () => {
       active = false;
     };
-  }, [profile?.uid, isAdmin, profile?.branchScope, sales.length, customers.length]);
+  }, [profile?.uid, isAdmin, profile?.branchScope, canViewAllCash, canViewCustomersTab, sales.length, customers.length]);
 
   const handleLoadMoreSales = async () => {
     if (!profile || loadingMoreSales) return;
@@ -416,6 +467,11 @@ export function CashControlSalesView({
     );
   }, [registers, authorizedBranches, isAdmin, profile?.registerScope]);
 
+  const authorizedRegisterCodeSet = useMemo(
+    () => new Set(authorizedRegisters.map((r) => r.code)),
+    [authorizedRegisters]
+  );
+
   const closedRegistersForOpen = useMemo(() => {
     const uid = profile?.uid;
     return authorizedRegisters.filter(
@@ -426,13 +482,28 @@ export function CashControlSalesView({
     );
   }, [authorizedRegisters, openBranchId, cashSessions, profile?.uid]);
 
-  // Visibilidad por rol: Admin/Supervisor ve todas las cajas; Cajero solo ve las suyas
+  const myOpenSessions = useMemo(() => {
+    const uid = profile?.uid;
+    if (!uid) return [];
+    return cashSessions.filter(
+      (s) =>
+        s.status === 'open' &&
+        s.openedByUid === uid &&
+        authorizedRegisterCodeSet.has(s.registerCode)
+    );
+  }, [cashSessions, profile?.uid, authorizedRegisterCodeSet]);
+
+  const primaryMyOpenSession = myOpenSessions[0] ?? null;
+
+  // Visibilidad por rol: Admin/Supervisor ve todas las cajas; Cajero solo ve las abiertas por él en sus cajas asignadas
   const scopedCashSessions = useMemo(() => {
     if (canViewAllCash) return cashSessions;
     const uid = profile?.uid;
     if (!uid) return [];
-    return cashSessions.filter((s) => s.openedByUid === uid || s.closedByUid === uid);
-  }, [cashSessions, canViewAllCash, profile?.uid]);
+    return cashSessions.filter(
+      (s) => s.openedByUid === uid && authorizedRegisterCodeSet.has(s.registerCode)
+    );
+  }, [cashSessions, canViewAllCash, profile?.uid, authorizedRegisterCodeSet]);
 
   const mySessionIds = useMemo(
     () => new Set(scopedCashSessions.map((s) => s.id)),
@@ -443,8 +514,10 @@ export function CashControlSalesView({
     if (canViewAllCash) return allSales;
     const uid = profile?.uid;
     if (!uid) return [];
-    return allSales.filter((s) => mySessionIds.has(s.sessionId) || s.cashierUid === uid);
-  }, [allSales, canViewAllCash, mySessionIds, profile?.uid]);
+    return allSales.filter(
+      (s) => s.cashierUid === uid && authorizedRegisterCodeSet.has(s.registerCode)
+    );
+  }, [allSales, canViewAllCash, profile?.uid, authorizedRegisterCodeSet]);
 
   const distinctSessionCashiers = useMemo(() => {
     const map = new Map<string, string>();
@@ -561,7 +634,7 @@ export function CashControlSalesView({
     const uid = profile?.uid;
     if (!uid) return [];
     const mySaleIdSet = new Set(scopedSales.map((s) => s.id));
-    return sunatDocuments.filter((d) => mySaleIdSet.has(d.saleId) || d.actorUid === uid);
+    return sunatDocuments.filter((d) => mySaleIdSet.has(d.saleId));
   }, [sunatDocuments, canViewAllCash, profile?.uid, scopedSales]);
 
   const filteredSunatDocuments = useMemo(() => {
@@ -621,7 +694,7 @@ export function CashControlSalesView({
     if (canViewAllCash) return cashMovements;
     const uid = profile?.uid;
     if (!uid) return [];
-    return cashMovements.filter((m) => mySessionIds.has(m.sessionId) || m.actorUid === uid);
+    return cashMovements.filter((m) => mySessionIds.has(m.sessionId) && m.actorUid === uid);
   }, [cashMovements, canViewAllCash, mySessionIds, profile?.uid]);
 
   // Movimientos de efectivo filtrados
@@ -652,6 +725,13 @@ export function CashControlSalesView({
   }, [allCustomers, customerSearch]);
 
   const openNewShiftModal = () => {
+    if (!canViewAllCash && primaryMyOpenSession) {
+      setFeedback({
+        type: 'err',
+        text: `Ya tienes un turno abierto en ${primaryMyOpenSession.registerCode}. Ciérralo antes de abrir uno nuevo.`,
+      });
+      return;
+    }
     const firstBranch = authorizedBranches[0];
     const uid = profile?.uid;
     const firstAvailableReg = authorizedRegisters.find(
@@ -670,6 +750,14 @@ export function CashControlSalesView({
   const handleOpenShift = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    if (!canViewAllCash && primaryMyOpenSession) {
+      setFeedback({
+        type: 'err',
+        text: `Ya tienes un turno abierto en ${primaryMyOpenSession.registerCode}. Ciérralo antes de abrir uno nuevo.`,
+      });
+      setOpenModal(false);
+      return;
+    }
     const branch = authorizedBranches.find((b) => b.id === openBranchId);
     const register = authorizedRegisters.find((r) => r.id === openRegisterId);
     if (!branch || !register) {
@@ -925,6 +1013,54 @@ export function CashControlSalesView({
     }
   };
 
+  const visibleSubTabs: { id: SubTab; label: string }[] = useMemo(
+    () =>
+      [
+        ...(canViewShiftsTab
+          ? [{ id: 'turnos' as SubTab, label: `Turnos y Arqueos (${scopedCashSessions.length})` }]
+          : []),
+        ...(canViewSalesTab
+          ? [
+              {
+                id: 'ventas' as SubTab,
+                label: `Historial de Ventas (${canViewAllCash ? (serverSalesCount ?? allSales.length) : scopedSales.length})`,
+              },
+            ]
+          : []),
+        ...(canViewSunatTab
+          ? [{ id: 'sunat' as SubTab, label: `Facturación SUNAT (${scopedSunatDocuments.length})` }]
+          : []),
+        ...(canViewMovementsTab
+          ? [{ id: 'movimientos' as SubTab, label: `Movimientos de Efectivo (${scopedMovements.length})` }]
+          : []),
+        ...(canViewCustomersTab
+          ? [{ id: 'clientes' as SubTab, label: `Clientes (${serverCustomersCount ?? allCustomers.length})` }]
+          : []),
+      ],
+    [
+      canViewShiftsTab,
+      canViewSalesTab,
+      canViewSunatTab,
+      canViewMovementsTab,
+      canViewCustomersTab,
+      canViewAllCash,
+      scopedCashSessions.length,
+      serverSalesCount,
+      allSales.length,
+      scopedSales.length,
+      scopedSunatDocuments.length,
+      scopedMovements.length,
+      serverCustomersCount,
+      allCustomers.length,
+    ]
+  );
+
+  useEffect(() => {
+    if (visibleSubTabs.length > 0 && !visibleSubTabs.some((t) => t.id === subTab)) {
+      setSubTab(visibleSubTabs[0].id);
+    }
+  }, [visibleSubTabs, subTab]);
+
   const liveCloseDiff = closeModalSession
     ? (Number(declaredCashStr) || 0) - closeModalSession.expectedCash
     : 0;
@@ -935,21 +1071,56 @@ export function CashControlSalesView({
       {/* Encabezado */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">Operaciones de Caja, Arqueos y Ventas</p>
+          <p className="text-xs font-medium text-slate-500">
+            {canViewSunatTab || canViewCustomersTab
+              ? 'Operaciones de Caja, Arqueos y Ventas'
+              : 'Control de Tu Caja y Tus Ventas'}
+          </p>
           <h1 className="mt-1 text-2xl font-semibold text-slate-900">
-            Control de Cajas, Ventas POS y Clientes
+            {canViewSunatTab && canViewCustomersTab
+              ? 'Control de Cajas, Ventas POS y Clientes'
+              : canViewSunatTab
+                ? 'Control de Cajas, Ventas y Facturación SUNAT'
+                : 'Mis Turnos de Caja y Ventas POS'}
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
-          {canCreatePos && (
-            <button
-              type="button"
-              onClick={openNewShiftModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Unlock className="w-4 h-4" />
-              Abrir turno
-            </button>
+          {(canCreatePos || canEditPos) && primaryMyOpenSession ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setCloseModalSession(primaryMyOpenSession);
+                  setDeclaredCashStr(primaryMyOpenSession.expectedCash.toFixed(2));
+                  setClosingNotes('');
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded-lg hover:bg-amber-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Lock className="w-4 h-4" />
+                Cerrar turno · {primaryMyOpenSession.registerCode}
+              </button>
+              {canViewAllCash && canCreatePos && closedRegistersForOpen.length > 0 && (
+                <button
+                  type="button"
+                  onClick={openNewShiftModal}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-4 h-4" />
+                  Abrir otra caja
+                </button>
+              )}
+            </>
+          ) : (
+            canCreatePos && (
+              <button
+                type="button"
+                onClick={openNewShiftModal}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Unlock className="w-4 h-4" />
+                Abrir turno
+              </button>
+            )
           )}
           {canCreatePos && (
             <button
@@ -985,18 +1156,7 @@ export function CashControlSalesView({
 
       {/* Sub-navegación */}
       <div className="flex flex-wrap gap-1 border-b border-slate-200">
-        {(
-          [
-            { id: 'turnos', label: `Turnos y Arqueos (${scopedCashSessions.length})` },
-            {
-              id: 'ventas',
-              label: `Historial de Ventas (${canViewAllCash ? (serverSalesCount ?? allSales.length) : scopedSales.length})`,
-            },
-            { id: 'sunat', label: `Facturación SUNAT (${scopedSunatDocuments.length})` },
-            { id: 'movimientos', label: `Movimientos de Efectivo (${scopedMovements.length})` },
-            { id: 'clientes', label: `Clientes (${serverCustomersCount ?? allCustomers.length})` },
-          ] as { id: SubTab; label: string }[]
-        ).map((tab) => {
+        {visibleSubTabs.map((tab) => {
           const active = subTab === tab.id;
           return (
             <button
@@ -1016,7 +1176,7 @@ export function CashControlSalesView({
       </div>
 
       {/* TAB 1: TURNOS Y ARQUEOS DE CAJA */}
-      {subTab === 'turnos' && (
+      {subTab === 'turnos' && canViewShiftsTab && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -1326,18 +1486,20 @@ export function CashControlSalesView({
                               </button>
                               {canOperateThisShift && (
                                 <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setMovModalSession(s);
-                                      setMovType('withdrawal');
-                                      setMovAmountStr('');
-                                      setMovReason('');
-                                    }}
-                                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-                                  >
-                                    Mov. efectivo
-                                  </button>
+                                  {(canViewMovementsTab || canEditPos) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setMovModalSession(s);
+                                        setMovType('withdrawal');
+                                        setMovAmountStr('');
+                                        setMovReason('');
+                                      }}
+                                      className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      Mov. efectivo
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1365,9 +1527,9 @@ export function CashControlSalesView({
       )}
 
       {/* TAB 2: HISTORIAL DE VENTAS Y ANULACIONES */}
-      {subTab === 'ventas' && (
+      {subTab === 'ventas' && canViewSalesTab && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className={`grid grid-cols-1 ${canViewMargins ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4`}>
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs font-medium text-slate-500">Ventas completadas (filtro)</p>
               <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
@@ -1377,13 +1539,15 @@ export function CashControlSalesView({
                 {salesMetrics.completedCount} operaciones · {salesMetrics.voidedCount} anuladas
               </p>
             </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <p className="text-xs font-medium text-slate-500">Margen bruto estimado</p>
-              <p className="mt-1.5 text-2xl font-semibold text-emerald-700 tabular-nums font-mono">
-                {formatPEN(salesMetrics.grossMargin)}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">Calculado vs costo snapshot al vender</p>
-            </div>
+            {canViewMargins && (
+              <div className="bg-white border border-slate-200 rounded-lg p-4">
+                <p className="text-xs font-medium text-slate-500">Margen bruto estimado</p>
+                <p className="mt-1.5 text-2xl font-semibold text-emerald-700 tabular-nums font-mono">
+                  {formatPEN(salesMetrics.grossMargin)}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">Calculado vs costo snapshot al vender</p>
+              </div>
+            )}
             <div className="bg-white border border-slate-200 rounded-lg p-4">
               <p className="text-xs font-medium text-slate-500">Ticket promedio</p>
               <p className="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums font-mono">
@@ -1404,7 +1568,11 @@ export function CashControlSalesView({
                     type="text"
                     value={saleSearch}
                     onChange={(e) => setSaleSearch(e.target.value)}
-                    placeholder="Buscar cliente, RUC/DNI, cajero o ref..."
+                    placeholder={
+                      canViewAllCash
+                        ? 'Buscar cliente, RUC/DNI, cajero o ref...'
+                        : 'Buscar cliente, RUC/DNI o comprobante...'
+                    }
                     className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
                   />
                 </div>
@@ -1531,7 +1699,7 @@ export function CashControlSalesView({
                     <th className="px-2.5 py-2.5">Cliente</th>
                     <th className="px-2.5 py-2.5">Medios de Pago</th>
                     <th className="px-2.5 py-2.5 text-right">Total</th>
-                    <th className="px-2.5 py-2.5 text-right">Margen</th>
+                    {canViewMargins && <th className="px-2.5 py-2.5 text-right">Margen</th>}
                     <th className="px-2.5 py-2.5">Estado</th>
                     <th className="px-2.5 py-2.5 text-right">Acciones</th>
                   </tr>
@@ -1539,7 +1707,7 @@ export function CashControlSalesView({
                 <tbody className="divide-y divide-slate-100">
                   {filteredSales.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-10 text-center text-sm text-slate-500">
+                      <td colSpan={canViewMargins ? 9 : 8} className="px-4 py-10 text-center text-sm text-slate-500">
                         No se encontraron ventas registradas para los filtros actuales.
                       </td>
                     </tr>
@@ -1584,9 +1752,11 @@ export function CashControlSalesView({
                           <td className="px-2.5 py-2.5 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                             {formatPEN(s.total)}
                           </td>
-                          <td className="px-2.5 py-2.5 text-right font-mono text-xs text-emerald-700 tabular-nums whitespace-nowrap">
-                            {s.status === 'completed' ? formatPEN(margin) : '—'}
-                          </td>
+                          {canViewMargins && (
+                            <td className="px-2.5 py-2.5 text-right font-mono text-xs text-emerald-700 tabular-nums whitespace-nowrap">
+                              {s.status === 'completed' ? formatPEN(margin) : '—'}
+                            </td>
+                          )}
                           <td className="px-2.5 py-2.5 whitespace-nowrap">
                             <span
                               className={`text-xs font-medium ${
@@ -1657,7 +1827,7 @@ export function CashControlSalesView({
                 </tbody>
               </table>
             </div>
-            {hasMoreSales && (serverSalesCount === null || allSales.length < serverSalesCount) && (
+            {canViewAllCash && hasMoreSales && (serverSalesCount === null || allSales.length < serverSalesCount) && (
               <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-slate-500 tabular-nums">
                   Mostrando {allSales.length.toLocaleString('es-PE')}
@@ -1678,7 +1848,7 @@ export function CashControlSalesView({
       )}
 
       {/* TAB 3: MOVIMIENTOS DE EFECTIVO */}
-      {subTab === 'movimientos' && (
+      {subTab === 'movimientos' && canViewMovementsTab && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex-1 min-w-[220px] max-w-sm">
@@ -1774,7 +1944,7 @@ export function CashControlSalesView({
       )}
 
       {/* TAB: FACTURACIÓN ELECTRÓNICA SUNAT (PSE) */}
-      {subTab === 'sunat' && (
+      {subTab === 'sunat' && canViewSunatTab && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -2427,7 +2597,7 @@ export function CashControlSalesView({
       )}
 
       {/* TAB 4: DIRECTORIO DE CLIENTES */}
-      {subTab === 'clientes' && (
+      {subTab === 'clientes' && canViewCustomersTab && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
@@ -2896,18 +3066,20 @@ export function CashControlSalesView({
                 <Printer className="w-3.5 h-3.5" />
                 Reporte Ticket 80mm
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const s = inspectSession;
-                  setInspectSession(null);
-                  handleOpenSessionReport(s, 'a4');
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Reporte Completo PDF / Excel
-              </button>
+              {canViewShiftReports && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const s = inspectSession;
+                    setInspectSession(null);
+                    handleOpenSessionReport(s, 'a4');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Reporte Completo PDF / Excel
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -3007,37 +3179,41 @@ export function CashControlSalesView({
             </button>
             <button
               type="button"
-              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'a4')}
-              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 text-slate-500" />
-              Reporte General (PDF A4)
-            </button>
-            <button
-              type="button"
               onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'efectivo')}
               className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
             >
               <ReceiptText className="w-3.5 h-3.5 text-slate-500" />
               Reporte solo Efectivo (PDF)
             </button>
-            <button
-              type="button"
-              onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'productos')}
-              className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
-            >
-              <FileText className="w-3.5 h-3.5 text-slate-500" />
-              Reporte de Productos (PDF)
-            </button>
-            <div className="my-1 border-t border-slate-100" />
-            <button
-              type="button"
-              onClick={() => void handleExportSessionExcel(reportMenuAnchor.session)}
-              className="w-full px-3 py-2 text-left font-medium text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Exportar Excel (.xlsx)
-            </button>
+            {canViewShiftReports && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'a4')}
+                  className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-500" />
+                  Reporte General (PDF A4)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenSessionReport(reportMenuAnchor.session, 'productos')}
+                  className="w-full px-3 py-2 text-left text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-500" />
+                  Reporte de Productos (PDF)
+                </button>
+                <div className="my-1 border-t border-slate-100" />
+                <button
+                  type="button"
+                  onClick={() => void handleExportSessionExcel(reportMenuAnchor.session)}
+                  className="w-full px-3 py-2 text-left font-medium text-emerald-700 hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Exportar Excel (.xlsx)
+                </button>
+              </>
+            )}
           </div>
         </>
       )}
@@ -3047,6 +3223,7 @@ export function CashControlSalesView({
         <CashSessionReportModal
           report={activeReportData}
           format={reportModal.format}
+          allowFullReports={canViewShiftReports}
           onChangeFormat={(fmt) => setReportModal((prev) => (prev ? { ...prev, format: fmt } : prev))}
           onExportExcel={() => void handleExportSessionExcel(reportModal.session)}
           onClose={() => setReportModal(null)}

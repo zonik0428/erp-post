@@ -229,14 +229,14 @@ export function OverviewPanel({
               Abrir Punto de Venta
             </button>
           )}
-          {(profile?.isSuperAdmin || can('pos_ventas', 'ver')) && (
+          {(profile?.isSuperAdmin || can('pos_ventas', 'ver') || can('facturacion_sunat', 'ver')) && (
             <button
               type="button"
               onClick={() => onNavigate('sales_cash')}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <ReceiptText className="w-4 h-4" />
-              Ventas y SUNAT
+              Ventas y Caja
             </button>
           )}
           {(profile?.isSuperAdmin || can('compras', 'ver')) && (
@@ -259,7 +259,7 @@ export function OverviewPanel({
               Reportes
             </button>
           )}
-          {can('usuarios_roles', 'crear') && (
+          {(profile?.isSuperAdmin || can('usuarios_roles', 'crear')) && (
             <button
               type="button"
               onClick={() => onNavigate('admin_hub', 'users')}
@@ -295,27 +295,31 @@ export function OverviewPanel({
           </p>
         </div>
 
-        <div className={`bg-white border border-slate-200 ${radiusClass} p-5`}>
-          <p className="text-xs font-medium text-slate-500">Trabajadores y sesiones</p>
-          <p className="mt-2 text-3xl font-semibold text-slate-900 tabular-nums font-mono">
-            {profile?.isSuperAdmin ? activeUsersCount : 1} · {activeSessionsCount}
-          </p>
-          <p className="mt-2 text-xs text-slate-500 tabular-nums">
-            {profile?.isSuperAdmin
-              ? `${blockedOrInactiveCount} inactivos o bloqueados · ${roles.length} roles`
-              : `${warehouses.filter((w) => w.isActive).length} almacenes · ${roles.length} roles`}
-          </p>
-        </div>
+        {(profile?.isSuperAdmin || can('usuarios_roles', 'ver')) && (
+          <div className={`bg-white border border-slate-200 ${radiusClass} p-5`}>
+            <p className="text-xs font-medium text-slate-500">Trabajadores y sesiones</p>
+            <p className="mt-2 text-3xl font-semibold text-slate-900 tabular-nums font-mono">
+              {profile?.isSuperAdmin ? activeUsersCount : 1} · {activeSessionsCount}
+            </p>
+            <p className="mt-2 text-xs text-slate-500 tabular-nums">
+              {profile?.isSuperAdmin
+                ? `${blockedOrInactiveCount} inactivos o bloqueados · ${roles.length} roles`
+                : `${warehouses.filter((w) => w.isActive).length} almacenes · ${roles.length} roles`}
+            </p>
+          </div>
+        )}
 
-        <div className={`bg-white border border-slate-200 ${radiusClass} p-5`}>
-          <p className="text-xs font-medium text-slate-500">Eventos auditados</p>
-          <p className="mt-2 text-3xl font-semibold text-slate-900 tabular-nums font-mono">
-            {auditLogs.length}
-          </p>
-          <p className="mt-2 text-xs text-slate-500 tabular-nums">
-            {deniedAuditCount} intentos denegados registrados
-          </p>
-        </div>
+        {(profile?.isSuperAdmin || can('auditoria', 'ver')) && (
+          <div className={`bg-white border border-slate-200 ${radiusClass} p-5`}>
+            <p className="text-xs font-medium text-slate-500">Eventos auditados</p>
+            <p className="mt-2 text-3xl font-semibold text-slate-900 tabular-nums font-mono">
+              {auditLogs.length}
+            </p>
+            <p className="mt-2 text-xs text-slate-500 tabular-nums">
+              {deniedAuditCount} intentos denegados registrados
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Analítica visual ultraligera (SVG nativo sin dependencias pesadas) */}
@@ -577,80 +581,84 @@ export function OverviewPanel({
         </div>
 
         {/* Bitácora reciente y ruta por etapas */}
-        <div className="lg:col-span-5 space-y-6">
-          <div className={`bg-white border border-slate-200 ${radiusClass} p-6`}>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900">Últimos eventos auditados</h2>
-              <button
-                type="button"
-                onClick={() => onNavigate('admin_hub', 'audit')}
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
-              >
-                Ver bitácora
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+        {(profile?.isSuperAdmin || can('auditoria', 'ver')) && (
+          <div className="lg:col-span-5 space-y-6">
+            <div className={`bg-white border border-slate-200 ${radiusClass} p-6`}>
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <h2 className="text-base font-semibold text-slate-900">Últimos eventos auditados</h2>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('admin_hub', 'audit')}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
+                >
+                  Ver bitácora
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <p className="py-6 text-xs text-slate-500">Aún no hay eventos registrados.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100 mt-2">
+                  {auditLogs.slice(0, 5).map((log) => (
+                    <li key={log.id} className="py-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-900 truncate">{log.summary}</span>
+                        <span
+                          className={`shrink-0 font-medium ${
+                            log.result === 'success'
+                              ? 'text-emerald-700'
+                              : log.result === 'denied'
+                                ? 'text-amber-700'
+                                : 'text-red-700'
+                          }`}
+                        >
+                          {log.result === 'success' ? 'Exitoso' : log.result === 'denied' ? 'Denegado' : 'Error'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-slate-500 font-mono tabular-nums">
+                        {log.actorName} · {log.action} · {formatLimaDateTime(log.createdAt)}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
-            {auditLogs.length === 0 ? (
-              <p className="py-6 text-xs text-slate-500">Aún no hay eventos registrados.</p>
-            ) : (
-              <ul className="divide-y divide-slate-100 mt-2">
-                {auditLogs.slice(0, 5).map((log) => (
-                  <li key={log.id} className="py-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-slate-900 truncate">{log.summary}</span>
+            {profile?.isSuperAdmin && (
+              <div className={`bg-white border border-slate-200 ${radiusClass} p-6`}>
+                <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                  <h2 className="text-base font-semibold text-slate-900">Plan de construcción por etapas</h2>
+                  <Lock className="w-4 h-4 text-slate-400" />
+                </div>
+                <ul className="mt-3 space-y-2 text-xs">
+                  {ROADMAP_STAGES.map((stage) => (
+                    <li key={stage.num} className="flex items-center justify-between gap-3 py-1">
+                      <span className={stage.status === 'Activa' ? 'font-medium text-slate-900' : 'text-slate-600'}>
+                        <span className="font-mono text-slate-400 mr-2">{stage.num}.</span>
+                        {stage.title}
+                      </span>
                       <span
-                        className={`shrink-0 font-medium ${
-                          log.result === 'success'
+                        className={`shrink-0 inline-flex items-center gap-1 font-medium ${
+                          stage.status === 'Completada' || stage.status === 'Activa'
                             ? 'text-emerald-700'
-                            : log.result === 'denied'
+                            : stage.status === 'Siguiente'
                               ? 'text-amber-700'
-                              : 'text-red-700'
+                              : 'text-slate-400'
                         }`}
                       >
-                        {log.result === 'success' ? 'Exitoso' : log.result === 'denied' ? 'Denegado' : 'Error'}
+                        {(stage.status === 'Completada' || stage.status === 'Activa') && (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        {stage.status}
                       </span>
-                    </div>
-                    <p className="mt-1 text-slate-500 font-mono tabular-nums">
-                      {log.actorName} · {log.action} · {formatLimaDateTime(log.createdAt)}
-                    </p>
-                  </li>
-                ))}
-              </ul>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
-
-          <div className={`bg-white border border-slate-200 ${radiusClass} p-6`}>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h2 className="text-base font-semibold text-slate-900">Plan de construcción por etapas</h2>
-              <Lock className="w-4 h-4 text-slate-400" />
-            </div>
-            <ul className="mt-3 space-y-2 text-xs">
-              {ROADMAP_STAGES.map((stage) => (
-                <li key={stage.num} className="flex items-center justify-between gap-3 py-1">
-                  <span className={stage.status === 'Activa' ? 'font-medium text-slate-900' : 'text-slate-600'}>
-                    <span className="font-mono text-slate-400 mr-2">{stage.num}.</span>
-                    {stage.title}
-                  </span>
-                  <span
-                    className={`shrink-0 inline-flex items-center gap-1 font-medium ${
-                      stage.status === 'Completada' || stage.status === 'Activa'
-                        ? 'text-emerald-700'
-                        : stage.status === 'Siguiente'
-                          ? 'text-amber-700'
-                          : 'text-slate-400'
-                    }`}
-                  >
-                    {(stage.status === 'Completada' || stage.status === 'Activa') && (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    )}
-                    {stage.status}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

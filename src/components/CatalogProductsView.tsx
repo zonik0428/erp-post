@@ -117,6 +117,12 @@ export function CatalogProductsView({
   const canCreate = Boolean(profile?.isSuperAdmin) || can('productos', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('productos', 'editar');
   const canExport = Boolean(profile?.isSuperAdmin) || can('productos', 'exportar');
+  const canViewCosts =
+    Boolean(profile?.isSuperAdmin) ||
+    can('productos', 'crear') ||
+    can('productos', 'editar') ||
+    can('compras', 'ver') ||
+    can('reportes', 'ver');
   const canSetInitialStock =
     Boolean(profile?.isSuperAdmin) ||
     can('inventario', 'crear') ||
@@ -1003,7 +1009,7 @@ export function CatalogProductsView({
                       <th className="py-3 px-4">Producto / SKU</th>
                       <th className="py-3 px-4">Categoría y Marca</th>
                       <th className="py-3 px-4">Unidad / Variantes</th>
-                      <th className="py-3 px-4 text-right">Costo</th>
+                      {canViewCosts && <th className="py-3 px-4 text-right">Costo</th>}
                       <th className="py-3 px-4 text-right">Precio Venta</th>
                       <th className="py-3 px-4 text-right">Precio Mayor</th>
                       <th className="py-3 px-4">Alcance / Estado</th>
@@ -1049,9 +1055,11 @@ export function CatalogProductsView({
                             </p>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
-                          {formatPEN(p.purchasePrice)}
-                        </td>
+                        {canViewCosts && (
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                            {formatPEN(p.purchasePrice)}
+                          </td>
+                        )}
                         <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
                           {formatPEN(p.salePrice)}
                         </td>
