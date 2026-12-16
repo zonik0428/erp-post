@@ -1872,7 +1872,7 @@ export async function searchPosProductsServer(params: {
       const effWholesale = cfg && cfg.wholesalePrice > 0 ? cfg.wholesalePrice : product.wholesalePrice;
       const balData = balSnap && balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
       const reservedStock = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
-      const stock = balData ? Math.max(0, round3(balData.quantity - reservedStock)) : 0;
+      const stock = balData ? round3(balData.quantity - reservedStock) : 0;
 
       return {
         product,

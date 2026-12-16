@@ -679,7 +679,7 @@ export function PosTerminalView({
         const reserved = Math.max(0, Number(b.reservedQuantity ?? 0));
         const ownReserved = reservedByActiveOrderMap.get(b.productId) || 0;
         const otherReserved = Math.max(0, round3Pos(reserved - ownReserved));
-        map.set(b.productId, Math.max(0, round3Pos(physical - otherReserved)));
+        map.set(b.productId, round3Pos(physical - otherReserved));
       });
     return map;
   }, [balances, activeWarehouse, reservedByActiveOrderMap]);
@@ -877,7 +877,13 @@ export function PosTerminalView({
       if (seen.has(hit.product.id)) continue;
       if (selectedCategoryId !== 'all' && hit.product.categoryId !== selectedCategoryId) continue;
       seen.add(hit.product.id);
-      merged.push({ ...hit, reserved: hit.reservedStock ?? 0 });
+      const liveStock = stockByProdId.has(hit.product.id)
+        ? stockByProdId.get(hit.product.id)!
+        : hit.stock;
+      const liveReserved = reservedStockByProdId.has(hit.product.id)
+        ? reservedStockByProdId.get(hit.product.id)!
+        : (hit.reservedStock ?? 0);
+      merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
     return merged.slice(0, 60);
   }, [branchProducts, serverHits, searchQuery, selectedCategoryId]);
@@ -2181,13 +2187,14 @@ export function PosTerminalView({
                 {branchFavoriteProducts.map(({ product, effSalePrice, effWholesale, stock }) => {
                   const displayPrice =
                     isWholesaleCustomer && effWholesale > 0 ? effWholesale : effSalePrice;
+                  const favOutOfStock = stock <= 0 && !companySettings.allowNegativeStock;
                   return (
                     <button
                       key={`fav_${product.id}`}
                       type="button"
                       onClick={() => addProductToCart(product, effSalePrice, stock, effWholesale)}
                       className={`shrink-0 w-36 text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
-                        stock <= 0
+                        favOutOfStock
                           ? 'bg-slate-50 border-slate-200 opacity-60'
                           : 'bg-amber-50/40 border-amber-200 hover:border-amber-400 hover:bg-amber-50'
                       }`}
@@ -2195,7 +2202,7 @@ export function PosTerminalView({
                       <p className="text-[11px] font-semibold text-slate-900 truncate">{product.name}</p>
                       <div className="flex items-center justify-between gap-1 mt-1 font-mono text-[11px]">
                         <span className="font-bold text-indigo-700">{formatPEN(displayPrice)}</span>
-                        <span className={stock <= 0 ? 'text-red-600' : 'text-slate-500'}>
+                        <span className={stock <= 0 ? 'text-red-600 font-semibold' : 'text-slate-500'}>
                           Stk {stock}
                         </span>
                       </div>
@@ -2292,8 +2299,12 @@ export function PosTerminalView({
                       </p>
                       <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
                         <span
-                          className={`py-1 px-1.5 rounded border border-slate-200 bg-slate-50/80 inline-flex items-center justify-center gap-1 truncate ${
-                            outOfStock ? 'text-red-600 font-semibold' : 'text-slate-600'
+                          className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
+                            availableStock < 0 || outOfStock
+                              ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
+                              : availableStock <= 0
+                                ? 'text-amber-700 font-semibold border-amber-200 bg-amber-50/60'
+                                : 'border-slate-200 bg-slate-50/80 text-slate-600'
                           }`}
                         >
                           <Package className="w-3 h-3 shrink-0" />
@@ -2393,12 +2404,12 @@ export function PosTerminalView({
                       </p>
                       <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
                         <span
-                          className={`py-1 px-1.5 rounded border border-slate-200 bg-slate-50/70 inline-flex items-center justify-center gap-1 truncate ${
-                            outOfStock
+                          className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
+                            stock < 0 || outOfStock
                               ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
                               : stock <= product.minStockDefault
                                 ? 'text-amber-700 font-semibold border-amber-200 bg-amber-50/60'
-                                : 'text-slate-600'
+                                : 'border-slate-200 bg-slate-50/70 text-slate-600'
                           }`}
                           title={
                             reserved > 0
