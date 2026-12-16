@@ -192,8 +192,8 @@ export function subscribeCategories(
 ): Unsubscribe {
   const path = 'categories';
   const q = isAdminUser
-    ? query(collection(db, path), limit(250))
-    : query(collection(db, path), where('isActive', '==', true), limit(250));
+    ? query(collection(db, path), limit(1000))
+    : query(collection(db, path), where('isActive', '==', true), limit(1000));
 
   return onSnapshot(
     q,
@@ -219,8 +219,8 @@ export function subscribeBrands(
 ): Unsubscribe {
   const path = 'brands';
   const q = isAdminUser
-    ? query(collection(db, path), limit(250))
-    : query(collection(db, path), where('isActive', '==', true), limit(250));
+    ? query(collection(db, path), limit(1000))
+    : query(collection(db, path), where('isActive', '==', true), limit(1000));
 
   return onSnapshot(
     q,
@@ -3722,6 +3722,8 @@ export interface ChunkedImportProgress {
 export async function importProductsChunked(params: {
   actorUid: string;
   actorName: string;
+  isAdminUser?: boolean;
+  branchScope?: string[];
   rows: ParsedImportProductRow[];
   existingCategories: Category[];
   existingBrands: Brand[];
@@ -3745,13 +3747,19 @@ export async function importProductsChunked(params: {
     throw new Error('No hay filas válidas para importar.');
   }
 
+  const branchScope = params.branchScope ?? ['ALL'];
+  const hasGlobalScope = Boolean(params.isAdminUser) || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+
   // Cada fila puede generar hasta 3 escrituras (producto + saldo almacén + movimiento Kardex)
   // Límite Firestore = 500 ops por writeBatch -> lote seguro de máx 100 filas (<= 300 ops)
   const batchSize = Math.min(100, Math.max(20, params.batchSize ?? 100));
   const startIndex = Math.max(0, params.startIndex ?? 0);
 
   const categoryByLower = new Map(params.existingCategories.map((c) => [c.name.toLowerCase(), c]));
+  const categoryById = new Map(params.existingCategories.map((c) => [c.id, c]));
   const brandByLower = new Map(params.existingBrands.map((b) => [b.name.toLowerCase(), b]));
+  const brandById = new Map(params.existingBrands.map((b) => [b.id, b]));
   const activeWarehouses = (params.warehouses ?? []).filter((w) => w.isActive);
   const defaultWarehouse =
     activeWarehouses.find((w) => w.id === params.defaultWarehouseId) ??
@@ -3772,61 +3780,31 @@ export async function importProductsChunked(params: {
   });
   await yieldToMainThread();
 
-  // 1. Crear categorías y marcas faltantes en lotes de máximo 300 ops
-  let taxBatch = writeBatch(db);
-  let taxOps = 0;
+  // 1. Detectar categorías y marcas faltantes (verificando existencia real en Firestore por ID para nunca sobrescribir createdAt)
+  const candidateCats = new Map<string, string>();
+  const candidateBrands = new Map<string, string>();
 
   for (let rIdx = 0; rIdx < validRows.length; rIdx++) {
     const row = validRows[rIdx];
     const catKey = row.categoryName.toLowerCase();
     if (!categoryByLower.has(catKey)) {
       const catId = sanitizeDocId(`cat_${row.categoryName}`);
-      const newCat: Category = {
-        id: catId,
-        name: row.categoryName,
-        parentId: '',
-        parentName: '',
-        isActive: true,
-      };
-      categoryByLower.set(catKey, newCat);
-      taxBatch.set(doc(db, 'categories', catId), {
-        name: row.categoryName,
-        parentId: '',
-        parentName: '',
-        isActive: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      taxOps++;
-      if (taxOps >= 300) {
-        await taxBatch.commit();
-        taxBatch = writeBatch(db);
-        taxOps = 0;
-        await yieldToMainThread();
+      const existingById = categoryById.get(catId);
+      if (existingById) {
+        categoryByLower.set(catKey, existingById);
+      } else if (!candidateCats.has(catId)) {
+        candidateCats.set(catId, row.categoryName);
       }
     }
 
     const brandKey = row.brandName.toLowerCase();
     if (!brandByLower.has(brandKey)) {
       const brandId = sanitizeDocId(`brand_${row.brandName}`);
-      const newBrand: Brand = {
-        id: brandId,
-        name: row.brandName,
-        isActive: true,
-      };
-      brandByLower.set(brandKey, newBrand);
-      taxBatch.set(doc(db, 'brands', brandId), {
-        name: row.brandName,
-        isActive: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      taxOps++;
-      if (taxOps >= 300) {
-        await taxBatch.commit();
-        taxBatch = writeBatch(db);
-        taxOps = 0;
-        await yieldToMainThread();
+      const existingById = brandById.get(brandId);
+      if (existingById) {
+        brandByLower.set(brandKey, existingById);
+      } else if (!candidateBrands.has(brandId)) {
+        candidateBrands.set(brandId, row.brandName);
       }
     }
 
@@ -3834,9 +3812,105 @@ export async function importProductsChunked(params: {
       await yieldToMainThread();
     }
   }
-  if (taxOps > 0) {
-    await taxBatch.commit();
-    await yieldToMainThread();
+
+  try {
+    const catEntries = Array.from(candidateCats.entries());
+    const catToCreate: [string, string][] = [];
+    for (let i = 0; i < catEntries.length; i += 30) {
+      const slice = catEntries.slice(i, i + 30);
+      const snaps = await Promise.all(slice.map(([catId]) => getDoc(doc(db, 'categories', catId))));
+      snaps.forEach((snap, idx) => {
+        const [catId, catName] = slice[idx];
+        if (snap.exists()) {
+          const data = snap.data() as Omit<Category, 'id'>;
+          const catObj: Category = { id: snap.id, ...data };
+          categoryById.set(catId, catObj);
+          categoryByLower.set(catName.toLowerCase(), catObj);
+          if (data.name) categoryByLower.set(data.name.toLowerCase(), catObj);
+        } else {
+          catToCreate.push([catId, catName]);
+        }
+      });
+    }
+
+    const brandEntries = Array.from(candidateBrands.entries());
+    const brandToCreate: [string, string][] = [];
+    for (let i = 0; i < brandEntries.length; i += 30) {
+      const slice = brandEntries.slice(i, i + 30);
+      const snaps = await Promise.all(slice.map(([brandId]) => getDoc(doc(db, 'brands', brandId))));
+      snaps.forEach((snap, idx) => {
+        const [brandId, brandName] = slice[idx];
+        if (snap.exists()) {
+          const data = snap.data() as Omit<Brand, 'id'>;
+          const brandObj: Brand = { id: snap.id, ...data };
+          brandById.set(brandId, brandObj);
+          brandByLower.set(brandName.toLowerCase(), brandObj);
+          if (data.name) brandByLower.set(data.name.toLowerCase(), brandObj);
+        } else {
+          brandToCreate.push([brandId, brandName]);
+        }
+      });
+    }
+
+    let taxBatch = writeBatch(db);
+    let taxOps = 0;
+
+    for (const [catId, catName] of catToCreate) {
+      const newCat: Category = {
+        id: catId,
+        name: catName,
+        parentId: '',
+        parentName: '',
+        isActive: true,
+      };
+      categoryById.set(catId, newCat);
+      categoryByLower.set(catName.toLowerCase(), newCat);
+      taxBatch.set(doc(db, 'categories', catId), {
+        name: catName,
+        parentId: '',
+        parentName: '',
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      taxOps++;
+      if (taxOps >= 300) {
+        await taxBatch.commit();
+        taxBatch = writeBatch(db);
+        taxOps = 0;
+        await yieldToMainThread();
+      }
+    }
+
+    for (const [brandId, brandName] of brandToCreate) {
+      const newBrand: Brand = {
+        id: brandId,
+        name: brandName,
+        isActive: true,
+      };
+      brandById.set(brandId, newBrand);
+      brandByLower.set(brandName.toLowerCase(), newBrand);
+      taxBatch.set(doc(db, 'brands', brandId), {
+        name: brandName,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      taxOps++;
+      if (taxOps >= 300) {
+        await taxBatch.commit();
+        taxBatch = writeBatch(db);
+        taxOps = 0;
+        await yieldToMainThread();
+      }
+    }
+
+    if (taxOps > 0) {
+      await taxBatch.commit();
+      await yieldToMainThread();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'categories_brands');
   }
 
   let createdCount = 0;
@@ -3863,46 +3937,111 @@ export async function importProductsChunked(params: {
       for (let sIdx = 0; sIdx < values.length; sIdx += 30) {
         subChunks.push(values.slice(sIdx, sIdx + 30));
       }
-      const snaps = await Promise.all(
-        subChunks.map((sub) => getDocs(query(collection(db, 'products'), where(field, 'in', sub))))
-      );
-      snaps.forEach((snap) => {
-        snap.docs.forEach((d) => {
+
+      const addDocs = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
+        docs.forEach((d) => {
           const data = d.data() as Omit<Product, 'id'>;
           const prod: Product = { id: d.id, ...data };
           if (data.internalCode) existingBySku.set(data.internalCode.toUpperCase(), prod);
           if (data.barcode) existingByBarcode.set(data.barcode, prod);
           if (data.nameLower) existingByNameLower.set(data.nameLower, prod);
         });
-      });
+      };
+
+      if (hasGlobalScope) {
+        const snaps = await Promise.all(
+          subChunks.map((sub) => getDocs(query(collection(db, 'products'), where(field, 'in', sub))))
+        );
+        snaps.forEach((snap) => addDocs(snap.docs));
+      } else {
+        const queries: Promise<void>[] = subChunks.map((sub) =>
+          getDocs(
+            query(
+              collection(db, 'products'),
+              where('isGlobal', '==', true),
+              where(field, 'in', sub)
+            )
+          ).then((s) => addDocs(s.docs))
+        );
+        for (const bCode of scopes) {
+          for (const sub of subChunks) {
+            queries.push(
+              getDocs(
+                query(
+                  collection(db, 'products'),
+                  where('exclusiveBranchCode', '==', bCode),
+                  where(field, 'in', sub)
+                )
+              ).then((s) => addDocs(s.docs))
+            );
+          }
+        }
+        await Promise.all(queries);
+      }
     };
 
     // Verificación escalonada en Firestore: 1) SKU, 2) Código de barras, 3) Nombre exacto (para productos sin SKU)
-    const skus = Array.from(new Set(chunk.map((r) => r.internalCode.toUpperCase()).filter(Boolean)));
-    await fetchInChunks('internalCode', skus);
+    try {
+      const skus = Array.from(new Set(chunk.map((r) => r.internalCode.toUpperCase()).filter(Boolean)));
+      await fetchInChunks('internalCode', skus);
 
-    const barcodesToCheck = Array.from(
-      new Set(
-        chunk
-          .filter((r) => r.barcode && (!r.internalCode || !existingBySku.has(r.internalCode.toUpperCase())))
-          .map((r) => r.barcode)
-      )
-    );
-    await fetchInChunks('barcode', barcodesToCheck);
+      const barcodesToCheck = Array.from(
+        new Set(
+          chunk
+            .filter((r) => r.barcode && (!r.internalCode || !existingBySku.has(r.internalCode.toUpperCase())))
+            .map((r) => r.barcode)
+        )
+      );
+      await fetchInChunks('barcode', barcodesToCheck);
 
-    const namesToCheck = Array.from(
+      const namesToCheck = Array.from(
+        new Set(
+          chunk
+            .filter((r) => {
+              const skuHit = r.internalCode && existingBySku.has(r.internalCode.toUpperCase());
+              const barHit = r.barcode && existingByBarcode.has(r.barcode);
+              return !skuHit && !barHit;
+            })
+            .map((r) => r.name.toLowerCase())
+            .filter(Boolean)
+        )
+      );
+      await fetchInChunks('nameLower', namesToCheck);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'products');
+    }
+
+    // Verificar colisiones por ID determinístico `prod_<sku>` (ej. SKU.1 vs SKU_1 o producto de otra sede)
+    const candidateSkuIdsToCheck = Array.from(
       new Set(
         chunk
           .filter((r) => {
-            const skuHit = r.internalCode && existingBySku.has(r.internalCode.toUpperCase());
-            const barHit = r.barcode && existingByBarcode.has(r.barcode);
-            return !skuHit && !barHit;
+            const matched =
+              (r.internalCode ? existingBySku.get(r.internalCode.toUpperCase()) : undefined) ??
+              (r.barcode ? existingByBarcode.get(r.barcode) : undefined) ??
+              existingByNameLower.get(r.name.toLowerCase());
+            return !matched && Boolean(r.internalCode);
           })
-          .map((r) => r.name.toLowerCase())
-          .filter(Boolean)
+          .map((r) => sanitizeDocId(`prod_${r.internalCode}`))
       )
     );
-    await fetchInChunks('nameLower', namesToCheck);
+
+    const occupiedProductIds = new Map<string, Product>();
+    if (candidateSkuIdsToCheck.length > 0) {
+      try {
+        for (let i = 0; i < candidateSkuIdsToCheck.length; i += 30) {
+          const slice = candidateSkuIdsToCheck.slice(i, i + 30);
+          const snaps = await Promise.all(slice.map((pid) => getDoc(doc(db, 'products', pid))));
+          snaps.forEach((snap) => {
+            if (snap.exists()) {
+              occupiedProductIds.set(snap.id, { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) });
+            }
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, 'products');
+      }
+    }
 
     const resolveWarehouseForRow = (row: ParsedImportProductRow): Warehouse | undefined => {
       if (row.warehouseInput) {
@@ -3929,19 +4068,39 @@ export async function importProductsChunked(params: {
 
     const preparedRows: PreparedRow[] = [];
     const balanceIdsToFetch = new Set<string>();
+    const claimedNewProductIds = new Set<string>();
 
     for (const row of chunk) {
-      const existing =
+      let existing =
         (row.internalCode ? existingBySku.get(row.internalCode.toUpperCase()) : undefined) ??
         (row.barcode ? existingByBarcode.get(row.barcode) : undefined) ??
         existingByNameLower.get(row.name.toLowerCase());
 
-      const effectiveSku = row.internalCode || existing?.internalCode || '';
-      const productId = existing
-        ? existing.id
-        : effectiveSku
-          ? sanitizeDocId(`prod_${effectiveSku}`)
-          : doc(collection(db, 'products')).id;
+      let effectiveSku = row.internalCode || existing?.internalCode || '';
+      let productId: string;
+
+      if (existing) {
+        productId = existing.id;
+      } else if (effectiveSku) {
+        const deterministicId = sanitizeDocId(`prod_${effectiveSku}`);
+        const occupying = occupiedProductIds.get(deterministicId);
+        if (occupying) {
+          if (occupying.internalCode.toUpperCase() === effectiveSku.toUpperCase()) {
+            existing = occupying;
+            productId = occupying.id;
+          } else {
+            // Colisión de puntuación (ej. SKU.1 vs SKU_1): asignar nuevo ID único para no sobrescribir createdAt del existente
+            productId = doc(collection(db, 'products')).id;
+          }
+        } else if (claimedNewProductIds.has(deterministicId)) {
+          productId = doc(collection(db, 'products')).id;
+        } else {
+          claimedNewProductIds.add(deterministicId);
+          productId = deterministicId;
+        }
+      } else {
+        productId = doc(collection(db, 'products')).id;
+      }
 
       let targetWarehouse: Warehouse | undefined;
       let balanceId: string | undefined;
@@ -3997,30 +4156,43 @@ export async function importProductsChunked(params: {
 
     const balanceCache = new Map<string, Omit<InventoryBalance, 'id'> | null>();
     if (balanceIdsToFetch.size > 0) {
-      const balIdsArr = Array.from(balanceIdsToFetch);
-      const balSnaps = await Promise.all(
-        balIdsArr.map((bId) => getDoc(doc(db, 'inventory_balances', bId)))
-      );
-      balSnaps.forEach((bSnap, i) => {
-        balanceCache.set(
-          balIdsArr[i],
-          bSnap.exists() ? (bSnap.data() as Omit<InventoryBalance, 'id'>) : null
+      try {
+        const balIdsArr = Array.from(balanceIdsToFetch);
+        const balSnaps = await Promise.all(
+          balIdsArr.map((bId) => getDoc(doc(db, 'inventory_balances', bId)))
         );
-      });
+        balSnaps.forEach((bSnap, i) => {
+          balanceCache.set(
+            balIdsArr[i],
+            bSnap.exists() ? (bSnap.data() as Omit<InventoryBalance, 'id'>) : null
+          );
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, 'inventory_balances');
+      }
     }
 
     let batch = writeBatch(db);
     let ops = 0;
     const batchWrittenIds = new Set<string>();
 
+    const commitCurrentBatch = async () => {
+      if (ops === 0) return;
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'products_import_batch');
+      }
+      batch = writeBatch(db);
+      ops = 0;
+      batchWrittenIds.clear();
+      await yieldToMainThread();
+    };
+
     const flushBatchIfNeeded = async (incomingIds: string[], neededOps: number) => {
       const hasCollision = incomingIds.some((id) => batchWrittenIds.has(id));
       if (ops > 0 && (hasCollision || ops + neededOps > 420)) {
-        await batch.commit();
-        batch = writeBatch(db);
-        ops = 0;
-        batchWrittenIds.clear();
-        await yieldToMainThread();
+        await commitCurrentBatch();
       }
     };
 
@@ -4037,8 +4209,12 @@ export async function importProductsChunked(params: {
         const neededIds = [productId, ...(balanceId ? [balanceId] : [])];
         await flushBatchIfNeeded(neededIds, 3);
 
-        const cat = categoryByLower.get(row.categoryName.toLowerCase());
-        const brand = brandByLower.get(row.brandName.toLowerCase());
+        const cat =
+          categoryByLower.get(row.categoryName.toLowerCase()) ??
+          categoryById.get(sanitizeDocId(`cat_${row.categoryName}`));
+        const brand =
+          brandByLower.get(row.brandName.toLowerCase()) ??
+          brandById.get(sanitizeDocId(`brand_${row.brandName}`));
         const isGlobal = !row.exclusiveBranchCode || row.exclusiveBranchCode === 'ALL';
 
         const baseAverageCost =
@@ -4243,6 +4419,12 @@ export async function importProductsChunked(params: {
           }
         }
       } catch (rowErr) {
+        if (
+          rowErr instanceof Error &&
+          (rowErr.message.includes('operationType') || rowErr.message.includes('Missing or insufficient permissions'))
+        ) {
+          throw rowErr;
+        }
         rowErrors.push({
           rowNumber: row.rowNumber,
           sku: row.internalCode || '(sin SKU)',
@@ -4251,9 +4433,7 @@ export async function importProductsChunked(params: {
       }
     }
 
-    if (ops > 0) {
-      await batch.commit();
-    }
+    await commitCurrentBatch();
 
     processedCount = Math.min(validRows.length, idx + chunk.length);
     params.onProgress?.({

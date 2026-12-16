@@ -1207,6 +1207,8 @@ export function CatalogProductsView({
       const res = await importProductsChunked({
         actorUid: profile.uid,
         actorName: profile.fullName,
+        isAdminUser,
+        branchScope: profile.branchScope,
         rows: parsedRows,
         existingCategories: categories,
         existingBrands: brands,
