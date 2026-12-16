@@ -29,11 +29,17 @@ export async function compressImageFileToDataUrl(
     }
 
     const attempts: { dimScale: number; mime: string; quality: number }[] = [
-      { dimScale: 1, mime: 'image/webp', quality: 0.78 },
-      { dimScale: 1, mime: 'image/jpeg', quality: 0.78 },
-      { dimScale: 0.85, mime: 'image/jpeg', quality: 0.68 },
-      { dimScale: 0.7, mime: 'image/jpeg', quality: 0.58 },
+      { dimScale: 1, mime: 'image/webp', quality: 0.82 },
+      { dimScale: 1, mime: 'image/webp', quality: 0.68 },
+      { dimScale: 1, mime: 'image/jpeg', quality: 0.76 },
+      { dimScale: 0.85, mime: 'image/webp', quality: 0.64 },
+      { dimScale: 0.85, mime: 'image/jpeg', quality: 0.66 },
+      { dimScale: 0.7, mime: 'image/webp', quality: 0.56 },
+      { dimScale: 0.7, mime: 'image/jpeg', quality: 0.56 },
+      { dimScale: 0.55, mime: 'image/webp', quality: 0.5 },
       { dimScale: 0.55, mime: 'image/jpeg', quality: 0.48 },
+      { dimScale: 0.42, mime: 'image/jpeg', quality: 0.45 },
+      { dimScale: 0.32, mime: 'image/jpeg', quality: 0.4 },
     ];
 
     for (const attempt of attempts) {

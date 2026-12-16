@@ -570,7 +570,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setLoginImageError(null);
     setUploadingLoginDesign(design);
     try {
-      const dataUrl = await compressImageFileToDataUrl(file, 960, 52000);
+      const dataUrl = await compressImageFileToDataUrl(file, 900, 80000);
       setUiForm((prev) => ({ ...prev, [field]: dataUrl }));
     } catch (err) {
       setLoginImageError(extractReadableError(err));
