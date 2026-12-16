@@ -4069,6 +4069,9 @@ export async function importProductsChunked(params: {
     const preparedRows: PreparedRow[] = [];
     const balanceIdsToFetch = new Set<string>();
     const claimedNewProductIds = new Set<string>();
+    const plannedNewBySku = new Map<string, Product>();
+    const plannedNewByBarcode = new Map<string, Product>();
+    const plannedNewByNameLower = new Map<string, Product>();
 
     for (const row of chunk) {
       let existing =
@@ -4076,11 +4079,19 @@ export async function importProductsChunked(params: {
         (row.barcode ? existingByBarcode.get(row.barcode) : undefined) ??
         existingByNameLower.get(row.name.toLowerCase());
 
-      let effectiveSku = row.internalCode || existing?.internalCode || '';
+      const plannedMatch = !existing
+        ? (row.internalCode ? plannedNewBySku.get(row.internalCode.toUpperCase()) : undefined) ??
+          (row.barcode ? plannedNewByBarcode.get(row.barcode) : undefined) ??
+          plannedNewByNameLower.get(row.name.toLowerCase())
+        : undefined;
+
+      let effectiveSku = row.internalCode || existing?.internalCode || plannedMatch?.internalCode || '';
       let productId: string;
 
       if (existing) {
         productId = existing.id;
+      } else if (plannedMatch) {
+        productId = plannedMatch.id;
       } else if (effectiveSku) {
         const deterministicId = sanitizeDocId(`prod_${effectiveSku}`);
         const occupying = occupiedProductIds.get(deterministicId);
@@ -4113,7 +4124,7 @@ export async function importProductsChunked(params: {
         }
       }
 
-      if (!existing) {
+      if (!existing && !plannedMatch) {
         const plannedProd: Product = {
           id: productId,
           internalCode: effectiveSku,
@@ -4139,9 +4150,9 @@ export async function importProductsChunked(params: {
           exclusiveBranchCode: row.exclusiveBranchCode,
           isActive: true,
         };
-        if (effectiveSku) existingBySku.set(effectiveSku.toUpperCase(), plannedProd);
-        if (row.barcode) existingByBarcode.set(row.barcode, plannedProd);
-        existingByNameLower.set(row.name.toLowerCase(), plannedProd);
+        if (effectiveSku) plannedNewBySku.set(effectiveSku.toUpperCase(), plannedProd);
+        if (row.barcode) plannedNewByBarcode.set(row.barcode, plannedProd);
+        plannedNewByNameLower.set(row.name.toLowerCase(), plannedProd);
       }
 
       preparedRows.push({
@@ -4175,6 +4186,7 @@ export async function importProductsChunked(params: {
     let batch = writeBatch(db);
     let ops = 0;
     const batchWrittenIds = new Set<string>();
+    const writtenProductsById = new Map<string, Product>();
 
     const commitCurrentBatch = async () => {
       if (ops === 0) return;
@@ -4198,12 +4210,8 @@ export async function importProductsChunked(params: {
 
     for (const prep of preparedRows) {
       const { row, productId, effectiveSku, targetWarehouse, balanceId } = prep;
-      // Si otra fila previa dentro del mismo chunk creó/actualizó este mismo producto, usar la versión fresca
-      const liveExisting =
-        prep.existing ??
-        (effectiveSku ? existingBySku.get(effectiveSku.toUpperCase()) : undefined) ??
-        (row.barcode ? existingByBarcode.get(row.barcode) : undefined) ??
-        existingByNameLower.get(row.name.toLowerCase());
+      // Solo tratar como actualización si ya existía en Firestore o fue creado por una fila previa en este chunk
+      const liveExisting = prep.existing ?? writtenProductsById.get(productId);
 
       try {
         const neededIds = [productId, ...(balanceId ? [balanceId] : [])];
@@ -4276,6 +4284,7 @@ export async function importProductsChunked(params: {
             exclusiveBranchCode: isGlobal ? '' : row.exclusiveBranchCode,
             isActive: true,
           };
+          writtenProductsById.set(productId, createdProd);
           if (effectiveSku) existingBySku.set(effectiveSku.toUpperCase(), createdProd);
           if (row.barcode) existingByBarcode.set(row.barcode, createdProd);
           existingByNameLower.set(row.name.toLowerCase(), createdProd);
