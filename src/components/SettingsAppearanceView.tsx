@@ -38,13 +38,16 @@ import {
 import { extractReadableError } from '../lib/firestoreErrors.ts';
 import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
 import {
+  DEFAULT_LOGIN_SUPPORT_TEXT,
   DEFAULT_LOGIN_WELCOME_TEXT,
   LOGIN_DESIGN_OPTIONS,
   LOGIN_WELCOME_ANIMATION_OPTIONS,
+  formatLoginWelcomeMessage,
   normalizeLoginDesign,
   normalizeLoginWelcomeAnimation,
   resolveLoginImage,
   sanitizeLoginImageUrl,
+  sanitizeLoginSupportText,
 } from '../lib/loginAppearance.ts';
 import {
   fetchSunatServerStatus,
@@ -283,7 +286,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
     loginWelcomeEnabled: uiPreferences.loginWelcomeEnabled !== false,
     loginWelcomeText: uiPreferences.loginWelcomeText ?? DEFAULT_LOGIN_WELCOME_TEXT,
+    loginWelcomeDynamicGreeting: uiPreferences.loginWelcomeDynamicGreeting !== false,
     loginWelcomeAnimation: normalizeLoginWelcomeAnimation(uiPreferences.loginWelcomeAnimation),
+    loginSupportText:
+      typeof uiPreferences.loginSupportText === 'string'
+        ? sanitizeLoginSupportText(uiPreferences.loginSupportText)
+        : DEFAULT_LOGIN_SUPPORT_TEXT,
   });
   const [customHexDraft, setCustomHexDraft] = useState<string>(
     normalizeHexColor(uiPreferences.customAccentHex, '#2563eb')
@@ -379,7 +387,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
       loginWelcomeEnabled: uiPreferences.loginWelcomeEnabled !== false,
       loginWelcomeText: uiPreferences.loginWelcomeText ?? DEFAULT_LOGIN_WELCOME_TEXT,
+      loginWelcomeDynamicGreeting: uiPreferences.loginWelcomeDynamicGreeting !== false,
       loginWelcomeAnimation: normalizeLoginWelcomeAnimation(uiPreferences.loginWelcomeAnimation),
+      loginSupportText:
+        typeof uiPreferences.loginSupportText === 'string'
+          ? sanitizeLoginSupportText(uiPreferences.loginSupportText)
+          : DEFAULT_LOGIN_SUPPORT_TEXT,
     });
     setCustomHexDraft(nextAccentHex);
     setDarkHoverHexDraft(nextHoverHex);
@@ -1877,6 +1890,24 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     </div>
                   </div>
 
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!canEdit}
+                      checked={uiForm.loginWelcomeDynamicGreeting !== false}
+                      onChange={(e) => {
+                        setUiForm((p) => ({
+                          ...p,
+                          loginWelcomeDynamicGreeting: e.target.checked,
+                        }));
+                        setWelcomePreviewReplayKey((k) => k + 1);
+                      }}
+                    />
+                    <span>
+                      Adaptar saludo automáticamente según la hora (Buenos días / tardes / noches)
+                    </span>
+                  </label>
+
                   <div>
                     <p className="text-[11px] font-medium text-slate-700 mb-2">
                       Estilo de animación del texto
@@ -1930,7 +1961,10 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                         Vista previa en vivo ({activeLoginDesignMeta.label})
                       </span>
                       <AnimatedWelcomeText
-                        text={uiForm.loginWelcomeText || DEFAULT_LOGIN_WELCOME_TEXT}
+                        text={formatLoginWelcomeMessage(
+                          uiForm.loginWelcomeText || DEFAULT_LOGIN_WELCOME_TEXT,
+                          uiForm.loginWelcomeDynamicGreeting !== false
+                        )}
                         animation={normalizeLoginWelcomeAnimation(uiForm.loginWelcomeAnimation)}
                         variant={
                           normalizeLoginDesign(uiForm.loginDesign) === 'dark_aurora'
@@ -1957,6 +1991,41 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   </div>
                 </div>
               )}
+
+              <div className="pt-3 border-t border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-9">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    Nota discreta de soporte al pie del Login (opcional, máx. 120 caracteres)
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!canEdit}
+                    maxLength={120}
+                    value={uiForm.loginSupportText ?? ''}
+                    onChange={(e) =>
+                      setUiForm((p) => ({ ...p, loginSupportText: e.target.value }))
+                    }
+                    placeholder={DEFAULT_LOGIN_SUPPORT_TEXT}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <button
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setUiForm((p) => ({
+                        ...p,
+                        loginSupportText: DEFAULT_LOGIN_SUPPORT_TEXT,
+                      }))
+                    }
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Predeterminado
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 

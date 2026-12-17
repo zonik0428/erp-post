@@ -1,24 +1,36 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Building2,
   CheckCircle2,
   Eye,
   EyeOff,
   KeyRound,
+  LifeBuoy,
   Loader2,
   LogOut,
   Mail,
   RefreshCw,
+  UserCheck,
+  Wifi,
+  WifiOff,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   LOGIN_APPEARANCE_CACHE_KEY,
   LOGIN_APPEARANCE_UPDATED_EVENT,
+  forgetRememberedLoginUser,
+  formatLoginWelcomeMessage,
   readLoginAppearanceCache,
+  readLoginTerminalMeta,
+  readRememberedLoginUsers,
   resolveLoginImage,
   type LoginAppearanceSettings,
+  type LoginTerminalMeta,
+  type RememberedLoginUser,
 } from '../lib/loginAppearance.ts';
 import { AnimatedWelcomeText } from './AnimatedWelcomeText.tsx';
 
@@ -45,13 +57,26 @@ export function LoginView() {
   const [imageLoadErrorSrc, setImageLoadErrorSrc] = useState<string | null>(null);
 
   const [panelMode, setPanelMode] = useState<AuthPanelMode>('login');
-  const [identifier, setIdentifier] = useState('');
+  const [rememberedUsers, setRememberedUsers] = useState<RememberedLoginUser[]>(() =>
+    readRememberedLoginUsers()
+  );
+  const [terminalMeta, setTerminalMeta] = useState<LoginTerminalMeta | null>(() =>
+    readLoginTerminalMeta()
+  );
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [identifier, setIdentifier] = useState(() => readRememberedLoginUsers()[0]?.identifier || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [capsLockActive, setCapsLockActive] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [shakeOnError, setShakeOnError] = useState(false);
+
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
 
   // Estado de cambio obligatorio de contraseña
   const [newPassword, setNewPassword] = useState('');
@@ -59,17 +84,27 @@ export function LoginView() {
   const [pwFormError, setPwFormError] = useState<string | null>(null);
 
   useEffect(() => {
-    const refreshAppearance = () => setLoginAppearance(readLoginAppearanceCache());
+    const refreshAppearance = () => {
+      setLoginAppearance(readLoginAppearanceCache());
+      setTerminalMeta(readLoginTerminalMeta());
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === LOGIN_APPEARANCE_CACHE_KEY || e.key === null) {
         refreshAppearance();
       }
     };
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+
     window.addEventListener(LOGIN_APPEARANCE_UPDATED_EVENT, refreshAppearance);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
     return () => {
       window.removeEventListener(LOGIN_APPEARANCE_UPDATED_EVENT, refreshAppearance);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, []);
 
@@ -79,6 +114,12 @@ export function LoginView() {
     const timer = window.setTimeout(() => setShakeOnError(false), 380);
     return () => window.clearTimeout(timer);
   }, [authError, pwFormError]);
+
+  const handlePasswordKeyEvent = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockActive(e.getModifierState('CapsLock'));
+    }
+  };
 
   const design = loginAppearance.loginDesign;
   const isDarkDesign = design === 'dark_aurora';
@@ -95,6 +136,7 @@ export function LoginView() {
     setSubmitting(true);
     try {
       await loginWithUsernamePassword(identifier, password);
+      setRememberedUsers(readRememberedLoginUsers());
     } catch {
       // Manejado en AuthContext
     } finally {
@@ -379,18 +421,91 @@ export function LoginView() {
     ? 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-950 bg-emerald-400 rounded-xl hover:bg-emerald-300 active:scale-[0.985] disabled:opacity-75 transition-all shadow-lg shadow-emerald-500/20 cursor-pointer whitespace-nowrap'
     : 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 active:scale-[0.985] disabled:opacity-75 transition-all shadow-md shadow-slate-900/15 cursor-pointer whitespace-nowrap';
 
+  const resolvedWelcomeMessage = formatLoginWelcomeMessage(
+    loginAppearance.loginWelcomeText,
+    loginAppearance.loginWelcomeDynamicGreeting
+  );
+
   const renderWelcomeMessage = (variant: 'light_card' | 'split_panel' | 'dark_card') => {
     if (!loginAppearance.loginWelcomeEnabled || panelMode !== 'login') return null;
     return (
       <AnimatedWelcomeText
-        text={loginAppearance.loginWelcomeText}
+        text={resolvedWelcomeMessage}
         animation={loginAppearance.loginWelcomeAnimation}
         variant={variant}
-        replayKey={`${design}-${loginAppearance.loginWelcomeAnimation}-${loginAppearance.loginWelcomeText}`}
+        replayKey={`${design}-${loginAppearance.loginWelcomeAnimation}-${resolvedWelcomeMessage}`}
         className={variant === 'split_panel' ? 'mb-2.5' : 'mt-1.5'}
       />
     );
   };
+
+  const renderStatusAndSupportFooter = () => (
+    <div
+      className={`mt-5 pt-4 border-t space-y-2 ${
+        isDarkDesign ? 'border-white/10' : 'border-slate-200/80'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span
+          className={`inline-flex items-center gap-1.5 font-medium truncate max-w-[230px] ${
+            isDarkDesign ? 'text-slate-300' : 'text-slate-600'
+          }`}
+          title={
+            terminalMeta
+              ? `${terminalMeta.branchCode}${terminalMeta.branchName ? ` · ${terminalMeta.branchName}` : ''}`
+              : 'Terminal comercial'
+          }
+        >
+          <Building2
+            className={`w-3.5 h-3.5 shrink-0 ${
+              isDarkDesign ? 'text-emerald-300' : 'text-slate-500'
+            }`}
+          />
+          <span className="truncate">
+            {terminalMeta
+              ? `Sede: ${terminalMeta.branchCode}${terminalMeta.branchName ? ` · ${terminalMeta.branchName}` : ''}`
+              : 'Terminal listo para turno'}
+          </span>
+        </span>
+
+        <span
+          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium border ${
+            isOnline
+              ? isDarkDesign
+                ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+              : isDarkDesign
+                ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                : 'bg-amber-50 border-amber-200 text-amber-700'
+          }`}
+        >
+          {isOnline ? (
+            <>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <Wifi className="w-3 h-3" />
+              <span>En línea</span>
+            </>
+          ) : (
+            <>
+              <WifiOff className="w-3 h-3" />
+              <span>Sin conexión</span>
+            </>
+          )}
+        </span>
+      </div>
+
+      {loginAppearance.loginSupportText && (
+        <p
+          className={`flex items-center justify-center gap-1.5 text-[11px] text-center ${
+            isDarkDesign ? 'text-slate-400' : 'text-slate-500'
+          }`}
+        >
+          <LifeBuoy className="w-3 h-3 shrink-0 opacity-75" />
+          <span className="truncate">{loginAppearance.loginSupportText}</span>
+        </p>
+      )}
+    </div>
+  );
 
   const renderFormBody = () => (
     <>
@@ -438,22 +553,114 @@ export function LoginView() {
 
       {panelMode === 'login' && (
         <div className="space-y-4">
+          {rememberedUsers.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span
+                  className={`text-[11px] font-medium inline-flex items-center gap-1 ${
+                    isDarkDesign ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  <UserCheck className="w-3 h-3" />
+                  Acceso rápido en este equipo
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {rememberedUsers.map((recent) => {
+                  const isSelected =
+                    identifier.trim().toLowerCase() === recent.identifier.toLowerCase();
+                  return (
+                    <div
+                      key={recent.identifier}
+                      className={`inline-flex items-center rounded-lg border text-[11px] transition-colors ${
+                        isSelected
+                          ? isDarkDesign
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                            : 'bg-slate-900 border-slate-900 text-white'
+                          : isDarkDesign
+                            ? 'bg-slate-950/60 border-slate-700/80 text-slate-300 hover:border-slate-500'
+                            : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearAuthError();
+                          setIdentifier(recent.identifier);
+                          setPassword('');
+                          window.setTimeout(() => passwordInputRef.current?.focus(), 20);
+                        }}
+                        className="px-2.5 py-1 font-medium cursor-pointer truncate max-w-[165px]"
+                        title={
+                          recent.fullName
+                            ? `${recent.fullName}${recent.roleName ? ` (${recent.roleName})` : ''}`
+                            : recent.identifier
+                        }
+                      >
+                        {recent.fullName
+                          ? `${recent.fullName.split(' ')[0]} · ${recent.identifier}`
+                          : recent.identifier}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Olvidar ${recent.identifier} de este equipo`}
+                        onClick={() => {
+                          const remaining = forgetRememberedLoginUser(recent.identifier);
+                          setRememberedUsers(remaining);
+                          if (isSelected) {
+                            setIdentifier(remaining[0]?.identifier || '');
+                            setPassword('');
+                          }
+                        }}
+                        className="pr-1.5 pl-0.5 py-1 opacity-65 hover:opacity-100 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div>
               <label htmlFor="login-username" className={labelClass}>
                 Usuario o correo
               </label>
-              <input
-                id="login-username"
-                type="text"
-                required
-                autoFocus
-                autoComplete="username"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="Ej. jose01 o correo@empresa.com"
-                className={`${inputClass} font-mono`}
-              />
+              <div className="relative">
+                <input
+                  ref={usernameInputRef}
+                  id="login-username"
+                  type="text"
+                  required
+                  autoFocus={!identifier}
+                  autoComplete="username"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="Ej. jose01 o correo@empresa.com"
+                  className={`${inputClass} font-mono ${identifier ? 'pr-9' : ''}`}
+                />
+                {identifier && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIdentifier('');
+                      setPassword('');
+                      usernameInputRef.current?.focus();
+                    }}
+                    title="Cambiar de usuario"
+                    aria-label="Cambiar de usuario"
+                    className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer ${
+                      isDarkDesign
+                        ? 'text-slate-400 hover:text-slate-200'
+                        : 'text-slate-400 hover:text-slate-700'
+                    }`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div>
@@ -482,12 +689,17 @@ export function LoginView() {
               </div>
               <div className="relative">
                 <input
+                  ref={passwordInputRef}
                   id="login-password"
                   type={showPassword ? 'text' : 'password'}
                   required
+                  autoFocus={Boolean(identifier)}
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  onKeyDown={handlePasswordKeyEvent}
+                  onKeyUp={handlePasswordKeyEvent}
+                  onBlur={() => setCapsLockActive(false)}
                   placeholder="••••••••"
                   className={`${inputClass} pr-10`}
                 />
@@ -502,6 +714,16 @@ export function LoginView() {
                   {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
+              {capsLockActive && (
+                <p
+                  className={`mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                    isDarkDesign ? 'text-amber-300' : 'text-amber-700'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Bloq Mayús activado</span>
+                </p>
+              )}
             </div>
 
             <button
@@ -567,6 +789,7 @@ export function LoginView() {
           </button>
         </form>
       )}
+      {renderStatusAndSupportFooter()}
     </>
   );
 
@@ -598,7 +821,7 @@ export function LoginView() {
           />
 
           <div className="relative z-10 h-full flex flex-col justify-between p-6 sm:p-10 lg:p-12 text-white">
-            <div className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-full bg-slate-950/45 backdrop-blur-md border border-white/15 text-xs font-medium text-emerald-300">
+            <div className="erp-logo-sheen-wrap inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-full bg-slate-950/45 backdrop-blur-md border border-white/15 text-xs font-medium text-emerald-300">
               <Building2 className="w-3.5 h-3.5" />
               <span>Plataforma Comercial Multi-Sede</span>
             </div>
@@ -653,7 +876,7 @@ export function LoginView() {
         >
           <div className="flex flex-col items-center text-center mb-5">
             {!imageFailed ? (
-              <div className="w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-emerald-400/35 shadow-lg shadow-emerald-950/40 mb-3.5 bg-slate-950">
+              <div className="erp-logo-sheen-wrap w-16 h-16 rounded-2xl overflow-hidden ring-2 ring-emerald-400/35 shadow-lg shadow-emerald-950/40 mb-3.5 bg-slate-950">
                 <img
                   src={activeImage.src}
                   alt="Importaciones Verónica Valladares"
@@ -663,7 +886,7 @@ export function LoginView() {
                 />
               </div>
             ) : (
-              <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 ring-2 ring-emerald-400/35 flex items-center justify-center mb-3.5">
+              <div className="erp-logo-sheen-wrap w-16 h-16 rounded-2xl bg-emerald-500/15 ring-2 ring-emerald-400/35 flex items-center justify-center mb-3.5">
                 <Building2 className="w-7 h-7 text-emerald-300" />
               </div>
             )}
@@ -710,7 +933,7 @@ export function LoginView() {
       >
         <div className="flex flex-col items-center text-center mb-5">
           {!imageFailed ? (
-            <div className="w-16 h-16 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/15 mb-3.5 bg-slate-900">
+            <div className="erp-logo-sheen-wrap w-16 h-16 rounded-2xl overflow-hidden shadow-md ring-1 ring-black/10 dark:ring-white/15 mb-3.5 bg-slate-900">
               <img
                 src={activeImage.src}
                 alt="Importaciones Verónica Valladares"
@@ -720,7 +943,7 @@ export function LoginView() {
               />
             </div>
           ) : (
-            <div className="w-16 h-16 rounded-2xl bg-slate-900 text-white flex items-center justify-center mb-3.5 shadow-md">
+            <div className="erp-logo-sheen-wrap w-16 h-16 rounded-2xl bg-slate-900 text-white flex items-center justify-center mb-3.5 shadow-md">
               <Building2 className="w-7 h-7" />
             </div>
           )}

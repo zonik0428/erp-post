@@ -20,6 +20,7 @@ import {
   normalizeLoginDesign,
   normalizeLoginWelcomeAnimation,
   sanitizeLoginImageUrl,
+  sanitizeLoginSupportText,
   sanitizeLoginWelcomeText,
   writeLoginAppearanceCache,
 } from '../lib/loginAppearance.ts';
@@ -416,7 +417,9 @@ export function subscribeUiPreferences(
       typeof latestRemote.loginDesign === 'string' ||
       typeof latestRemote.loginWelcomeEnabled === 'boolean' ||
       typeof latestRemote.loginWelcomeText === 'string' ||
-      typeof latestRemote.loginWelcomeAnimation === 'string';
+      typeof latestRemote.loginWelcomeDynamicGreeting === 'boolean' ||
+      typeof latestRemote.loginWelcomeAnimation === 'string' ||
+      typeof latestRemote.loginSupportText === 'string';
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
       writeLoginAppearanceCache(latestRemote);
@@ -2669,7 +2672,12 @@ export async function saveUiPreferences(params: {
   const loginImageDarkUrl = sanitizeLoginImageUrl(params.prefs.loginImageDarkUrl);
   const loginWelcomeEnabled = params.prefs.loginWelcomeEnabled !== false;
   const loginWelcomeText = sanitizeLoginWelcomeText(params.prefs.loginWelcomeText);
+  const loginWelcomeDynamicGreeting = params.prefs.loginWelcomeDynamicGreeting !== false;
   const loginWelcomeAnimation = normalizeLoginWelcomeAnimation(params.prefs.loginWelcomeAnimation);
+  const loginSupportText =
+    typeof params.prefs.loginSupportText === 'string'
+      ? sanitizeLoginSupportText(params.prefs.loginSupportText)
+      : DEFAULT_UI_PREFERENCES.loginSupportText || '';
 
   writeLoginAppearanceCache({
     loginDesign,
@@ -2678,7 +2686,9 @@ export async function saveUiPreferences(params: {
     loginImageDarkUrl,
     loginWelcomeEnabled,
     loginWelcomeText,
+    loginWelcomeDynamicGreeting,
     loginWelcomeAnimation,
+    loginSupportText,
   });
 
   const effectiveUid = auth.currentUser?.uid || params.actorUid;
@@ -2706,7 +2716,9 @@ export async function saveUiPreferences(params: {
     loginImageDarkUrl,
     loginWelcomeEnabled,
     loginWelcomeText,
+    loginWelcomeDynamicGreeting,
     loginWelcomeAnimation,
+    loginSupportText,
     updatedByUid: effectiveUid,
     updatedAt: serverTimestamp(),
   };
@@ -2770,7 +2782,9 @@ export async function saveUiPreferences(params: {
           loginImageDarkUrl,
           loginWelcomeEnabled,
           loginWelcomeText,
+          loginWelcomeDynamicGreeting,
           loginWelcomeAnimation,
+          loginSupportText,
         });
       } catch (secondErr) {
         if (!isFirestorePermissionDenied(secondErr)) {
@@ -2795,7 +2809,9 @@ export async function saveUiPreferences(params: {
           loginImageDarkUrl,
           loginWelcomeEnabled,
           loginWelcomeText,
+          loginWelcomeDynamicGreeting,
           loginWelcomeAnimation,
+          loginSupportText,
         });
       }
     }

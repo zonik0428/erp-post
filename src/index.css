@@ -694,6 +694,40 @@ html.dark .erp-welcome-glow-light {
   background-image: linear-gradient(105deg, #a7f3d0 0%, #a7f3d0 38%, #ffffff 50%, #a7f3d0 62%, #a7f3d0 100%);
 }
 
+@keyframes erpLogoSheen {
+  0%, 62% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  70% {
+    opacity: 0.75;
+  }
+  88%, 100% {
+    transform: translateX(220%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.erp-logo-sheen-wrap {
+  position: relative;
+  overflow: hidden;
+}
+
+.erp-logo-sheen-wrap::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: erpLogoSheen 5.2s ease-in-out infinite;
+}
+
 /* ============================================================
    EFECTO INTERACTIVO DE ZOOM Y ELEVACIÓN EN BARRA LATERAL Y CARDS
    ============================================================ */
@@ -753,6 +787,10 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
   .erp-welcome-word-in,
   .erp-welcome-glow-slide {
     animation: none !important;
+  }
+  .erp-logo-sheen-wrap::after {
+    animation: none !important;
+    display: none;
   }
   .erp-nav-item,
   .erp-hover-card {

@@ -34,6 +34,7 @@ import { SettingsAppearanceView } from './components/SettingsAppearanceView.tsx'
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { UiSettingsProvider, useUiSettings } from './context/UiSettingsContext.tsx';
 import { extractReadableError } from './lib/firestoreErrors.ts';
+import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
 import {
   ensureInitialRolesSeeded,
   saveSupervisorPin,
@@ -1481,6 +1482,27 @@ function ErpWorkspace() {
       void ensureInitialRolesSeeded(profile.uid, profile.fullName).catch(() => undefined);
     }
   }, [workspaceReady, profileIsSuperAdmin, profile?.uid, roles]);
+
+  useEffect(() => {
+    if (!workspaceReady || branches.length === 0) return;
+    const scope = profile?.branchScope ?? [];
+    const scopedBranch =
+      !scope.includes('ALL') && scope.length > 0
+        ? branches.find((b) => b.isActive && scope.includes(b.code))
+        : undefined;
+    const targetBranch =
+      scopedBranch ||
+      branches.find((b) => b.isActive && b.isMain) ||
+      branches.find((b) => b.isActive) ||
+      branches[0];
+    if (targetBranch) {
+      writeLoginTerminalMeta({
+        branchCode: targetBranch.code,
+        branchName: targetBranch.name,
+        companyName: targetBranch.tradeName || companySettings.tradeName,
+      });
+    }
+  }, [workspaceReady, branches, profile?.branchScope, companySettings.tradeName]);
 
   // 2. Suscripciones bajo demanda para POS y Catálogo (packs, precios por sede)
   useEffect(() => {

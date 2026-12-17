@@ -1033,7 +1033,9 @@ export interface UiPreferences {
   loginImageDarkUrl?: string;
   loginWelcomeEnabled?: boolean;
   loginWelcomeText?: string;
+  loginWelcomeDynamicGreeting?: boolean;
   loginWelcomeAnimation?: UiLoginWelcomeAnimation;
+  loginSupportText?: string;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
 }
@@ -1061,7 +1063,9 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   loginImageDarkUrl: '',
   loginWelcomeEnabled: true,
   loginWelcomeText: 'Hola, es un gusto verte de nuevo',
+  loginWelcomeDynamicGreeting: true,
   loginWelcomeAnimation: 'typing',
+  loginSupportText: 'Soporte técnico: Administración General',
 };
 
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'> = {

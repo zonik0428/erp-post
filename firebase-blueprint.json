@@ -766,7 +766,9 @@
         "loginImageDarkUrl": { "type": "string", "maxLength": 90000 },
         "loginWelcomeEnabled": { "type": "boolean" },
         "loginWelcomeText": { "type": "string", "maxLength": 120 },
+        "loginWelcomeDynamicGreeting": { "type": "boolean" },
         "loginWelcomeAnimation": { "type": "string", "enum": ["typing", "fade_up", "word_reveal", "glow_slide"] },
+        "loginSupportText": { "type": "string", "maxLength": 120 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

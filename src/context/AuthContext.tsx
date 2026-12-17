@@ -8,6 +8,7 @@ import {
 import { doc, onSnapshot } from 'firebase/firestore';
 import { resolveLoginIdentifier } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
+import { rememberLoginUser } from '../lib/loginAppearance.ts';
 import {
   extractReadableError,
   handleFirestoreError,
@@ -141,6 +142,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (result.role) {
           setRole(result.role);
+        }
+        if (result.profile) {
+          const preferredId =
+            result.profile.username && !fbUser.email?.includes('@gmail.com')
+              ? result.profile.username
+              : fbUser.email || result.profile.username;
+          if (preferredId) {
+            rememberLoginUser({
+              identifier: preferredId,
+              fullName: result.profile.fullName,
+              roleName: result.profile.roleName,
+            });
+          }
         }
         setProfile(result.profile);
         setSessionId(result.sessionId);
@@ -281,6 +295,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         manualLoginInFlightRef.current = true;
         const cred = await signInWithEmailAndPassword(auth, resolved.email, password);
+        rememberLoginUser({
+          identifier: identifier.trim(),
+        });
         setFirebaseUser(cred.user);
         setFailedAttempts(0);
         setLockoutUntilMs(0);
