@@ -15,11 +15,14 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type DocumentData,
   type QueryConstraint,
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { readSheet } from 'read-excel-file/browser';
+import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
@@ -2256,5 +2259,613 @@ export async function fetchReportPeriodData(params: {
       sunatRes.truncated,
   };
 }
+
+// ============================================================
+// IMPORTACIÓN Y EXPORTACIÓN EXCEL DE CLIENTES (FORMATO 14 COLUMNAS)
+// ============================================================
+
+export interface ParsedImportCustomerRow {
+  rowNumber: number;
+  documentType: CustomerDocType;
+  rawDocumentType: string;
+  documentNumber: string;
+  fullName: string;
+  commercialName: string;
+  internalCode: string;
+  customerType: CustomerType;
+  email: string;
+  phone: string;
+  ubigeo: string;
+  department: string;
+  province: string;
+  district: string;
+  zone: string;
+  seller: string;
+  observation: string;
+  address: string;
+  error?: string;
+}
+
+export interface CustomerImportProgress {
+  processedCount: number;
+  totalValidCount: number;
+  currentChunk: number;
+  totalChunks: number;
+  createdCount: number;
+  updatedCount: number;
+}
+
+function normalizeSpreadsheetHeader(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function parseCustomerCsvLines(text: string): string[][] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.map((line) => {
+    const separator = line.includes(';') && !line.includes(',') ? ';' : ',';
+    return line.split(separator).map((cell) => cell.replace(/^"|"$/g, '').trim());
+  });
+}
+
+function mapSpreadsheetCustomerDocType(
+  rawDocType: string,
+  cleanDocNumber: string
+): CustomerDocType | null {
+  const norm = rawDocType
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (!norm) {
+    if (/^\d{11}$/.test(cleanDocNumber)) return 'ruc';
+    if (/^\d{8}$/.test(cleanDocNumber)) return 'dni';
+    return cleanDocNumber ? 'varios' : null;
+  }
+
+  // Verificar primero variantes "sin ruc" / "doc.trib..." porque contienen "ruc"
+  if (
+    norm.includes('sin.ruc') ||
+    norm.includes('sin ruc') ||
+    norm.includes('sin_ruc') ||
+    norm.includes('doc.trib') ||
+    norm.includes('no.dom') ||
+    norm.includes('varios') ||
+    norm === '0' ||
+    norm === '-'
+  ) {
+    return 'varios';
+  }
+  if (norm === '1' || norm.includes('dni') || norm.includes('libreta')) {
+    return 'dni';
+  }
+  if (norm === '6' || norm.includes('ruc')) {
+    return 'ruc';
+  }
+  if (
+    norm === '4' ||
+    norm === '7' ||
+    norm === 'ce' ||
+    norm.includes('c.e') ||
+    norm.includes('carnet') ||
+    norm.includes('extranjer') ||
+    norm.includes('pasaporte') ||
+    norm.includes('ptp')
+  ) {
+    return 'ce';
+  }
+
+  return null;
+}
+
+function formatCustomerDocTypeForExcel(docType: CustomerDocType): string {
+  switch (docType) {
+    case 'dni':
+      return 'DNI';
+    case 'ruc':
+      return 'RUC';
+    case 'ce':
+      return 'CE';
+    case 'varios':
+    default:
+      return 'Doc.trib.no.dom.sin.ruc';
+  }
+}
+
+function buildCustomerAddressFromColumns(params: {
+  directAddress: string;
+  district: string;
+  province: string;
+  department: string;
+  ubigeo: string;
+}): string {
+  const geoParts = [params.district, params.province, params.department]
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const geoStr = geoParts.join(', ');
+  const base = [params.directAddress.trim(), geoStr].filter(Boolean).join(' — ');
+  const withUbigeo = params.ubigeo
+    ? base
+      ? `${base} (Ubigeo: ${params.ubigeo})`
+      : `Ubigeo: ${params.ubigeo}`
+    : base;
+  return truncate(withUbigeo, 240);
+}
+
+function extractCustomerGeoForExcel(address: string): {
+  ubigeo: string;
+  department: string;
+  province: string;
+  district: string;
+  extraAddress: string;
+} {
+  const raw = (address || '').trim();
+  if (!raw) {
+    return { ubigeo: '', department: '', province: '', district: '', extraAddress: '' };
+  }
+
+  let ubigeo = '';
+  let remainder = raw;
+  const ubigeoMatch = remainder.match(/\(?\s*Ubigeo:\s*(\d{5,6})\s*\)?/i);
+  if (ubigeoMatch) {
+    ubigeo = ubigeoMatch[1].padStart(6, '0');
+    remainder = remainder.replace(ubigeoMatch[0], '').trim();
+  }
+
+  let extraAddress = '';
+  if (remainder.includes(' — ')) {
+    const parts = remainder.split(' — ');
+    extraAddress = parts[0]?.trim() || '';
+    remainder = parts.slice(1).join(' — ').trim();
+  }
+
+  const segments = remainder
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (segments.length === 3 && !/\d/.test(segments[0])) {
+    return {
+      ubigeo,
+      district: segments[0],
+      province: segments[1],
+      department: segments[2],
+      extraAddress,
+    };
+  }
+
+  return {
+    ubigeo,
+    department: '',
+    province: '',
+    district: '',
+    extraAddress: remainder || extraAddress,
+  };
+}
+
+export async function parseCustomersSpreadsheetFile(
+  file: File
+): Promise<ParsedImportCustomerRow[]> {
+  let rawRows: unknown[][];
+
+  if (file.name.toLowerCase().endsWith('.csv')) {
+    const text = await file.text();
+    rawRows = parseCustomerCsvLines(text);
+  } else {
+    rawRows = await readSheet(file);
+  }
+
+  if (rawRows.length < 2) {
+    throw new Error(
+      'El archivo debe contener la fila de encabezados y al menos una fila de cliente.'
+    );
+  }
+
+  const headers = rawRows[0].map(normalizeSpreadsheetHeader);
+  const colIndex = (candidates: string[]): number =>
+    headers.findIndex((h) => candidates.includes(h));
+
+  const idxDocType = colIndex([
+    'tipo_de_documento',
+    'tipo_documento',
+    'tipo_doc',
+    'documento_tipo',
+  ]);
+  const idxDocNumber = colIndex([
+    'numero_de_documento',
+    'numero_documento',
+    'num_documento',
+    'documento',
+    'nro_documento',
+    'dni_ruc',
+  ]);
+  const idxName = colIndex([
+    'nombre',
+    'razon_social',
+    'nombre_o_razon_social',
+    'nombre_completo',
+    'cliente',
+  ]);
+  const idxCommercial = colIndex(['nombre_comercial', 'comercial']);
+  const idxInternalCode = colIndex(['codigo_interno', 'codigo']);
+  const idxEmail = colIndex(['correo', 'email', 'correo_electronico']);
+  const idxPhone = colIndex(['telefono', 'celular', 'telefono_celular']);
+  const idxUbigeo = colIndex(['ubigeo']);
+  const idxDepartment = colIndex(['departamento', 'region']);
+  const idxProvince = colIndex(['provincia']);
+  const idxDistrict = colIndex(['distrito']);
+  const idxZone = colIndex(['zona']);
+  const idxSeller = colIndex(['vendedor']);
+  const idxObservation = colIndex(['observacion', 'observaciones', 'notas']);
+  const idxDirectAddress = colIndex(['direccion', 'domicilio']);
+  const idxCustomerType = colIndex(['tipo_de_cliente', 'tipo_cliente', 'segmento', 'tarifa']);
+
+  if (idxDocNumber === -1 || (idxName === -1 && idxCommercial === -1)) {
+    throw new Error(
+      'Faltan columnas obligatorias en el Excel. Debe incluir al menos "Número de documento" y "Nombre".'
+    );
+  }
+
+  const results: ParsedImportCustomerRow[] = [];
+
+  for (let i = 1; i < rawRows.length; i++) {
+    const row = rawRows[i];
+    if (!row || row.every((c) => c === null || c === undefined || String(c).trim() === '')) {
+      continue;
+    }
+
+    const getCell = (idx: number): string =>
+      idx >= 0 && row[idx] !== null && row[idx] !== undefined ? String(row[idx]).trim() : '';
+
+    const rawDocType = getCell(idxDocType);
+    let cleanDoc = truncate(getCell(idxDocNumber).replace(/\s+/g, ''), 20);
+    const resolvedDocType = mapSpreadsheetCustomerDocType(rawDocType, cleanDoc);
+
+    // Si Excel guardó DNI o Ubigeo como número y eliminó el cero inicial, reconstruirlo
+    if (resolvedDocType === 'dni' && /^\d{6,7}$/.test(cleanDoc)) {
+      cleanDoc = cleanDoc.padStart(8, '0');
+    }
+
+    const rawName = truncate(getCell(idxName), 160);
+    const commercialName = truncate(getCell(idxCommercial), 160);
+    const fullName = rawName || commercialName;
+
+    let ubigeo = truncate(getCell(idxUbigeo).replace(/\s+/g, ''), 10);
+    if (/^\d{5}$/.test(ubigeo)) {
+      ubigeo = ubigeo.padStart(6, '0');
+    }
+
+    const department = truncate(getCell(idxDepartment), 60);
+    const province = truncate(getCell(idxProvince), 60);
+    const district = truncate(getCell(idxDistrict), 60);
+    const directAddress = truncate(getCell(idxDirectAddress), 160);
+    const address = buildCustomerAddressFromColumns({
+      directAddress,
+      district,
+      province,
+      department,
+      ubigeo,
+    });
+
+    const rawSegment = getCell(idxCustomerType).toLowerCase();
+    const customerType: CustomerType =
+      rawSegment === 'mayorista'
+        ? 'mayorista'
+        : rawSegment === 'corporativo'
+          ? 'corporativo'
+          : 'minorista';
+
+    let rowError: string | undefined;
+    if (!resolvedDocType) {
+      rowError = `Tipo de documento no reconocido (${rawDocType || 'vacío'})`;
+    } else if (!cleanDoc) {
+      rowError = 'Número de documento vacío';
+    } else if (resolvedDocType === 'dni' && !/^\d{8}$/.test(cleanDoc)) {
+      rowError = `DNI inválido (${cleanDoc}, debe tener 8 dígitos)`;
+    } else if (resolvedDocType === 'ruc' && !/^\d{11}$/.test(cleanDoc)) {
+      rowError = `RUC inválido (${cleanDoc}, debe tener 11 dígitos)`;
+    } else if (fullName.length < 2) {
+      rowError = 'Nombre o razón social vacío (mín. 2 caracteres)';
+    }
+
+    results.push({
+      rowNumber: i + 1,
+      documentType: resolvedDocType ?? 'varios',
+      rawDocumentType: rawDocType,
+      documentNumber: cleanDoc,
+      fullName,
+      commercialName,
+      internalCode: truncate(getCell(idxInternalCode), 40),
+      customerType,
+      email: truncate(getCell(idxEmail), 160),
+      phone: truncate(getCell(idxPhone), 30),
+      ubigeo,
+      department,
+      province,
+      district,
+      zone: truncate(getCell(idxZone), 60),
+      seller: truncate(getCell(idxSeller), 100),
+      observation: truncate(getCell(idxObservation), 160),
+      address,
+      error: rowError,
+    });
+  }
+
+  return results;
+}
+
+export async function importCustomersBatch(params: {
+  actorUid: string;
+  actorName: string;
+  rows: ParsedImportCustomerRow[];
+  existingCustomers: Customer[];
+  onProgress?: (progress: CustomerImportProgress) => void;
+}): Promise<{
+  createdCount: number;
+  updatedCount: number;
+  dedupedCount: number;
+  savedCustomers: Customer[];
+}> {
+  const validRows = params.rows.filter((r) => !r.error);
+  if (validRows.length === 0) {
+    throw new Error('No hay filas válidas de clientes para importar.');
+  }
+
+  // Deduplicar filas repetidas dentro del mismo Excel por tipo+número de documento
+  const dedupMap = new Map<string, ParsedImportCustomerRow>();
+  for (const row of validRows) {
+    const id = sanitizeDocId(`cust_${row.documentType}_${row.documentNumber}`);
+    dedupMap.set(id, row);
+  }
+  const uniqueRows = Array.from(dedupMap.entries());
+  const dedupedCount = validRows.length - uniqueRows.length;
+
+  const existingById = new Map(params.existingCustomers.map((c) => [c.id, c]));
+  const existingByDocKey = new Map(
+    params.existingCustomers.map((c) => [`${c.documentType}:${c.documentNumber}`, c])
+  );
+
+  const CHUNK_SIZE = 200;
+  const totalChunks = Math.max(1, Math.ceil(uniqueRows.length / CHUNK_SIZE));
+  let createdCount = 0;
+  let updatedCount = 0;
+  let processedCount = 0;
+  const savedCustomers: Customer[] = [];
+
+  for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
+    const slice = uniqueRows.slice(cIdx * CHUNK_SIZE, (cIdx + 1) * CHUNK_SIZE);
+
+    // Verificar contra Firestore los IDs que no estén ya cargados en memoria para decidir set vs update
+    const resolvedTargets = await Promise.all(
+      slice.map(async ([defaultId, row]) => {
+        const legacyOrLoaded =
+          existingById.get(defaultId) ??
+          existingByDocKey.get(`${row.documentType}:${row.documentNumber}`);
+        if (legacyOrLoaded) {
+          return { customerId: legacyOrLoaded.id, exists: true, existing: legacyOrLoaded, row };
+        }
+        const snap = await getDoc(doc(db, 'customers', defaultId));
+        return {
+          customerId: defaultId,
+          exists: snap.exists(),
+          existing: snap.exists() ? ({ id: snap.id, ...(snap.data() as Omit<Customer, 'id'>) }) : null,
+          row,
+        };
+      })
+    );
+
+    const batch = writeBatch(db);
+    for (const target of resolvedTargets) {
+      const ref = doc(db, 'customers', target.customerId);
+      const { row } = target;
+      // Conservar segmento mayorista/corporativo si el cliente ya lo tenía asignado
+      const finalCustomerType =
+        target.existing?.customerType && target.existing.customerType !== 'minorista'
+          ? target.existing.customerType
+          : row.customerType;
+
+      if (target.exists) {
+        updatedCount++;
+        batch.update(ref, {
+          documentType: row.documentType,
+          documentNumber: row.documentNumber,
+          fullName: row.fullName,
+          customerType: finalCustomerType,
+          address: row.address || target.existing?.address || '',
+          phone: row.phone || target.existing?.phone || '',
+          email: row.email || target.existing?.email || '',
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        createdCount++;
+        batch.set(ref, {
+          documentType: row.documentType,
+          documentNumber: row.documentNumber,
+          fullName: row.fullName,
+          customerType: finalCustomerType,
+          address: row.address,
+          phone: row.phone,
+          email: row.email,
+          isActive: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      savedCustomers.push({
+        id: target.customerId,
+        documentType: row.documentType,
+        documentNumber: row.documentNumber,
+        fullName: row.fullName,
+        customerType: finalCustomerType,
+        address: row.address || target.existing?.address || '',
+        phone: row.phone || target.existing?.phone || '',
+        email: row.email || target.existing?.email || '',
+        isActive: true,
+      });
+    }
+
+    await batch.commit();
+    processedCount += slice.length;
+    params.onProgress?.({
+      processedCount,
+      totalValidCount: uniqueRows.length,
+      currentChunk: cIdx + 1,
+      totalChunks,
+      createdCount,
+      updatedCount,
+    });
+  }
+
+  await recordAuditLog({
+    actorUid: params.actorUid,
+    actorName: params.actorName,
+    module: 'pos_ventas',
+    action: 'IMPORT_CUSTOMERS',
+    entityType: 'customer_batch',
+    entityId: `cust_import_${Date.now()}`,
+    branchCode: 'ALL',
+    previousValues: {},
+    newValues: { createdCount, updatedCount, totalImported: uniqueRows.length, dedupedCount },
+    result: 'success',
+    summary: `Importación masiva de clientes desde Excel: ${createdCount} nuevos, ${updatedCount} actualizados.`,
+  });
+
+  return { createdCount, updatedCount, dedupedCount, savedCustomers };
+}
+
+export async function fetchAllCustomersForExport(isAdminUser: boolean): Promise<Customer[]> {
+  const out: Customer[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  const maxDocs = 10000;
+
+  while (out.length < maxDocs) {
+    const page = await fetchCustomersPage({
+      isAdminUser,
+      pageSize: 500,
+      cursor,
+    });
+    out.push(...page.items);
+    if (!page.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+
+  return out;
+}
+
+const CUSTOMER_EXCEL_HEADERS: SheetData[number] = [
+  { value: 'Tipo de documento', fontWeight: 'bold' },
+  { value: 'Número de documento', fontWeight: 'bold' },
+  { value: 'Nombre', fontWeight: 'bold' },
+  { value: 'Nombre comercial', fontWeight: 'bold' },
+  { value: 'Código interno', fontWeight: 'bold' },
+  { value: 'Correo', fontWeight: 'bold' },
+  { value: 'Teléfono', fontWeight: 'bold' },
+  { value: 'Ubigeo', fontWeight: 'bold' },
+  { value: 'Departamento', fontWeight: 'bold' },
+  { value: 'Provincia', fontWeight: 'bold' },
+  { value: 'Distrito', fontWeight: 'bold' },
+  { value: 'Zona', fontWeight: 'bold' },
+  { value: 'Vendedor', fontWeight: 'bold' },
+  { value: 'Observacion', fontWeight: 'bold' },
+];
+
+export async function downloadCustomersImportTemplateExcel(): Promise<void> {
+  const rows: SheetData = [
+    CUSTOMER_EXCEL_HEADERS,
+    [
+      'Doc.trib.no.dom.sin.ruc',
+      '99999999',
+      'Clientes - Varios',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ],
+    [
+      'DNI',
+      '76279491',
+      'RIVERA VALLADARES, HARUMY XIOMARA',
+      '',
+      '',
+      '',
+      '999888777',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+    ],
+    [
+      'RUC',
+      '20613593692',
+      'IMPORTACIONES VERONICA VALLADARES S.A.C.',
+      '',
+      '',
+      'ventas@empresa.pe',
+      '',
+      '150806',
+      'LIMA',
+      'Huaura',
+      'Huaura',
+      '',
+      '',
+      '',
+    ],
+  ];
+
+  await writeXlsxFile(rows, { sheet: 'Clientes' }).toFile(
+    'plantilla_clientes_veronica_valladares.xlsx'
+  );
+}
+
+export async function exportCustomersExcel(customers: Customer[]): Promise<void> {
+  const rows: SheetData = [
+    CUSTOMER_EXCEL_HEADERS,
+    ...customers.map((c) => {
+      const geo = extractCustomerGeoForExcel(c.address || '');
+      return [
+        formatCustomerDocTypeForExcel(c.documentType),
+        c.documentNumber || '',
+        c.fullName || '',
+        '',
+        '',
+        c.email || '',
+        c.phone || '',
+        geo.ubigeo,
+        geo.department,
+        geo.province,
+        geo.district,
+        '',
+        '',
+        geo.extraAddress,
+      ];
+    }),
+  ];
+
+  await writeXlsxFile(rows, { sheet: 'Clientes' }).toFile(
+    `clientes_${new Date().toISOString().slice(0, 10)}.xlsx`
+  );
+}
+
 
 

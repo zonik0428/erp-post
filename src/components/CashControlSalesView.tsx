@@ -9,6 +9,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Lock,
   Monitor,
   Pencil,
@@ -20,6 +21,7 @@ import {
   Send,
   ShieldCheck,
   Unlock,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -44,13 +46,20 @@ import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
 import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import {
   closeCashSession,
+  downloadCustomersImportTemplateExcel,
+  exportCustomersExcel,
+  fetchAllCustomersForExport,
   fetchCustomersPage,
   fetchSalesPage,
   getCollectionCountScoped,
+  importCustomersBatch,
   openCashSession,
+  parseCustomersSpreadsheetFile,
   recordCashDrawerMovement,
   saveCustomer,
   voidPosSale,
+  type CustomerImportProgress,
+  type ParsedImportCustomerRow,
 } from '../services/erpStage4Service.ts';
 import {
   emitSunatDocumentForSale,
@@ -305,6 +314,16 @@ export function CashControlSalesView({
   const [custEmail, setCustEmail] = useState('');
   const [lookingUpCust, setLookingUpCust] = useState(false);
   const [custLookupMsg, setCustLookupMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Importación / Exportación Excel de clientes
+  const [custExporting, setCustExporting] = useState(false);
+  const [custImportModalOpen, setCustImportModalOpen] = useState(false);
+  const [custImportFileName, setCustImportFileName] = useState('');
+  const [custParsingImport, setCustParsingImport] = useState(false);
+  const [custParsedRows, setCustParsedRows] = useState<ParsedImportCustomerRow[]>([]);
+  const [custImporting, setCustImporting] = useState(false);
+  const [custImportProgress, setCustImportProgress] = useState<CustomerImportProgress | null>(null);
+  const [custImportErrorMsg, setCustImportErrorMsg] = useState<string | null>(null);
 
   // Paginación por cursor y conteo servidor (Paso 3)
   const [serverSalesCount, setServerSalesCount] = useState<number | null>(null);
@@ -925,6 +944,127 @@ export function CashControlSalesView({
       setFeedback({ type: 'err', text: extractReadableError(error) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleExportCustomersExcel = async () => {
+    if (custExporting) return;
+    setCustExporting(true);
+    setFeedback(null);
+    try {
+      const hasSearch = customerSearch.trim().length > 0;
+      let listToExport: Customer[];
+      if (hasSearch) {
+        listToExport = filteredCustomers;
+      } else if (hasMoreCust) {
+        const fetchedAll = await fetchAllCustomersForExport(isAdmin);
+        const mergedMap = new Map<string, Customer>();
+        allCustomers.forEach((c) => mergedMap.set(c.id, c));
+        fetchedAll.forEach((c) => mergedMap.set(c.id, c));
+        listToExport = Array.from(mergedMap.values()).sort((a, b) =>
+          (a.fullName || '').localeCompare(b.fullName || '', 'es-PE')
+        );
+      } else {
+        listToExport = allCustomers;
+      }
+
+      if (listToExport.length === 0) {
+        setFeedback({ type: 'err', text: 'No hay clientes para exportar.' });
+        return;
+      }
+
+      await exportCustomersExcel(listToExport);
+      setFeedback({
+        type: 'ok',
+        text: `Excel de clientes exportado (${listToExport.length.toLocaleString('es-PE')} registros).`,
+      });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setCustExporting(false);
+    }
+  };
+
+  const openCustomerImportModal = () => {
+    setCustImportFileName('');
+    setCustParsedRows([]);
+    setCustImportProgress(null);
+    setCustImportErrorMsg(null);
+    setCustParsingImport(false);
+    setCustImporting(false);
+    setCustImportModalOpen(true);
+  };
+
+  const handleCustomerImportFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCustImportFileName(file.name);
+    setCustParsingImport(true);
+    setCustImportProgress(null);
+    setCustImportErrorMsg(null);
+    setCustParsedRows([]);
+    setFeedback(null);
+    try {
+      const rows = await parseCustomersSpreadsheetFile(file);
+      setCustParsedRows(rows);
+    } catch (error) {
+      setCustImportErrorMsg(extractReadableError(error));
+    } finally {
+      setCustParsingImport(false);
+    }
+  };
+
+  const validCustomerImportRows = useMemo(
+    () => custParsedRows.filter((r) => !r.error),
+    [custParsedRows]
+  );
+  const errorCustomerImportRows = useMemo(
+    () => custParsedRows.filter((r) => Boolean(r.error)),
+    [custParsedRows]
+  );
+
+  const handleConfirmCustomerImport = async () => {
+    if (!profile || custImporting || validCustomerImportRows.length === 0) return;
+    setCustImporting(true);
+    setCustImportErrorMsg(null);
+    setFeedback(null);
+    try {
+      const result = await importCustomersBatch({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        rows: custParsedRows,
+        existingCustomers: allCustomers,
+        onProgress: (p) => setCustImportProgress(p),
+      });
+
+      setExtraCustomers((prev) => {
+        const map = new Map(prev.map((c) => [c.id, c]));
+        result.savedCustomers.forEach((c) => map.set(c.id, c));
+        return Array.from(map.values());
+      });
+
+      if (canViewAllCash && canViewCustomersTab) {
+        void getCollectionCountScoped({
+          collectionName: 'customers',
+          isAdminUser: isAdmin,
+          branchScope: profile.branchScope,
+        })
+          .then((cnt) => setServerCustomersCount(cnt))
+          .catch(() => undefined);
+      }
+
+      setCustImportModalOpen(false);
+      setFeedback({
+        type: 'ok',
+        text: `Clientes importados: ${result.createdCount.toLocaleString('es-PE')} nuevos, ${result.updatedCount.toLocaleString('es-PE')} actualizados${
+          result.dedupedCount > 0 ? ` (${result.dedupedCount} filas duplicadas combinadas)` : ''
+        }.`,
+      });
+    } catch (error) {
+      setCustImportErrorMsg(extractReadableError(error));
+    } finally {
+      setCustImporting(false);
     }
   };
 
@@ -2647,16 +2787,39 @@ export function CashControlSalesView({
                 className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
             </div>
-            {canCreatePos && (
-              <button
-                type="button"
-                onClick={() => openCustomerModal(null)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-4 h-4" />
-                Nuevo cliente
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {canExport && (
+                <button
+                  type="button"
+                  disabled={custExporting}
+                  onClick={() => void handleExportCustomersExcel()}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {custExporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+                  {custExporting ? 'Exportando...' : 'Exportar Excel'}
+                </button>
+              )}
+              {(canCreatePos || canEditPos) && (
+                <button
+                  type="button"
+                  onClick={openCustomerImportModal}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4" />
+                  Importar Excel
+                </button>
+              )}
+              {canCreatePos && (
+                <button
+                  type="button"
+                  onClick={() => openCustomerModal(null)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  Nuevo cliente
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -4118,6 +4281,216 @@ export function CashControlSalesView({
             </div>
           );
         })()}
+
+      {/* MODAL: IMPORTACIÓN MASIVA DE CLIENTES (EXCEL / CSV) */}
+      {custImportModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-slate-700" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Importación Masiva de Clientes (Excel / CSV)
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={custImporting || custParsingImport}
+                onClick={() => setCustImportModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto text-xs">
+              <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="font-semibold text-slate-900">
+                    1. Formato compatible con tu Excel de clientes (14 columnas)
+                  </p>
+                  <p className="text-slate-600 leading-relaxed">
+                    Columnas aceptadas: <strong>Tipo de documento</strong> (DNI, RUC, CE, Doc.trib.no.dom.sin.ruc),{' '}
+                    <strong>Número de documento</strong>, <strong>Nombre</strong>, Nombre comercial, Código interno,{' '}
+                    <strong>Correo</strong>, <strong>Teléfono</strong>, <strong>Ubigeo</strong>,{' '}
+                    <strong>Departamento</strong>, <strong>Provincia</strong>, <strong>Distrito</strong>, Zona, Vendedor y Observacion.
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Si el cliente ya existe por documento, se actualizarán sus datos sin duplicarlo.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void downloadCustomersImportTemplateExcel()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  Descargar plantilla
+                </button>
+              </div>
+
+              <div className="p-4 rounded-lg border border-dashed border-slate-300 text-center space-y-2.5">
+                <label
+                  className={`inline-flex items-center gap-2 px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 ${
+                    custImporting || custParsingImport ? 'opacity-50 pointer-events-none' : 'cursor-pointer'
+                  }`}
+                >
+                  {custParsingImport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  {custParsingImport ? 'Leyendo archivo...' : 'Seleccionar archivo .xlsx o .csv'}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    disabled={custImporting || custParsingImport}
+                    onChange={(e) => void handleCustomerImportFileSelect(e)}
+                    className="hidden"
+                  />
+                </label>
+
+                {!custParsingImport && custImportFileName && (
+                  <p className="text-slate-600 tabular-nums">
+                    Archivo cargado: <span className="font-semibold text-slate-900">{custImportFileName}</span> ·{' '}
+                    <span className="text-emerald-700 font-semibold">
+                      {validCustomerImportRows.length.toLocaleString('es-PE')} filas válidas
+                    </span>{' '}
+                    · <span className={errorCustomerImportRows.length > 0 ? 'text-rose-700 font-semibold' : ''}>
+                      {errorCustomerImportRows.length.toLocaleString('es-PE')} con error
+                    </span>
+                  </p>
+                )}
+              </div>
+
+              {custImportErrorMsg && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 font-medium">
+                  {custImportErrorMsg}
+                </div>
+              )}
+
+              {(custImporting || custImportProgress) && custImportProgress && (
+                <div className="p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                  <div className="flex items-center justify-between font-medium text-slate-800">
+                    <span className="inline-flex items-center gap-2">
+                      {custImporting && <Loader2 className="w-4 h-4 animate-spin text-slate-900" />}
+                      <span>
+                        Procesando: {custImportProgress.processedCount.toLocaleString('es-PE')} /{' '}
+                        {custImportProgress.totalValidCount.toLocaleString('es-PE')} clientes (Lote{' '}
+                        {custImportProgress.currentChunk} de {custImportProgress.totalChunks})
+                      </span>
+                    </span>
+                    <span className="font-mono font-bold tabular-nums">
+                      {Math.round(
+                        (custImportProgress.processedCount / Math.max(1, custImportProgress.totalValidCount)) * 100
+                      )}
+                      %
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-slate-900 transition-all duration-200"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (custImportProgress.processedCount / Math.max(1, custImportProgress.totalValidCount)) * 100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-slate-600 tabular-nums">
+                    Nuevos: <strong>{custImportProgress.createdCount}</strong> · Actualizados:{' '}
+                    <strong>{custImportProgress.updatedCount}</strong>
+                  </p>
+                </div>
+              )}
+
+              {errorCustomerImportRows.length > 0 && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 space-y-1.5">
+                  <p className="font-semibold text-rose-800">
+                    Filas observadas que se omitirán ({errorCustomerImportRows.length}):
+                  </p>
+                  <div className="max-h-24 overflow-y-auto text-[11px] text-rose-700 font-mono space-y-0.5">
+                    {errorCustomerImportRows.slice(0, 20).map((r) => (
+                      <p key={r.rowNumber}>
+                        Fila {r.rowNumber} ({r.documentNumber || 'sin doc.'}): {r.error}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {custParsedRows.length > 0 && (
+                <div className="border border-slate-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-500">
+                        <th className="py-2 px-3">Fila</th>
+                        <th className="py-2 px-3">Tipo Doc.</th>
+                        <th className="py-2 px-3">Número</th>
+                        <th className="py-2 px-3">Nombre / Razón Social</th>
+                        <th className="py-2 px-3">Teléfono / Correo</th>
+                        <th className="py-2 px-3">Ubigeo / Ubicación</th>
+                        <th className="py-2 px-3">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {custParsedRows.slice(0, 120).map((r) => (
+                        <tr key={`${r.rowNumber}_${r.documentNumber}`} className={r.error ? 'bg-rose-50/70' : ''}>
+                          <td className="py-2 px-3 font-mono text-slate-500">{r.rowNumber}</td>
+                          <td className="py-2 px-3 uppercase font-mono text-[11px] text-slate-700">
+                            {r.documentType}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-900">{r.documentNumber || '—'}</td>
+                          <td className="py-2 px-3 text-slate-900 truncate max-w-[220px]">{r.fullName || '—'}</td>
+                          <td className="py-2 px-3 text-slate-600 truncate max-w-[160px]">
+                            {[r.phone, r.email].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600 truncate max-w-[180px]">{r.address || '—'}</td>
+                          <td className="py-2 px-3">
+                            {r.error ? (
+                              <span className="text-rose-700 font-medium">{r.error}</span>
+                            ) : (
+                              <span className="text-emerald-700 font-medium">Válida</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-500">
+                {custParsedRows.length > 120
+                  ? `Vista previa de las primeras 120 filas (total leídas: ${custParsedRows.length.toLocaleString('es-PE')}).`
+                  : 'Vista previa lista para importar en lotes seguros.'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={custImporting || custParsingImport}
+                  onClick={() => setCustImportModalOpen(false)}
+                  className="px-4 py-2 font-medium text-slate-700 border border-slate-300 rounded-lg disabled:opacity-50 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  disabled={custImporting || custParsingImport || validCustomerImportRows.length === 0}
+                  onClick={() => void handleConfirmCustomerImport()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {custImporting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {custImporting
+                    ? 'Importando...'
+                    : `Importar ${validCustomerImportRows.length.toLocaleString('es-PE')} clientes`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
