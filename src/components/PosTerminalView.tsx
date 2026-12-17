@@ -43,8 +43,8 @@ import {
   closeCashSession,
   createHeldOrder,
   createPosSale,
-  markRegisterDisconnected,
   openCashSession,
+  reconnectCashRegister,
   recordCashDrawerMovement,
   saveCustomer,
   searchPosProductsServer,
@@ -338,29 +338,20 @@ export function PosTerminalView({
     );
   }, [cashSessions, activeRegister, profile?.uid]);
 
-  // Latido de caja cada 60s y marcado de desconexión ante pérdida de red
+  // Latido de caja cada 5 min y recuperación automática si quedó desconectada tras microcorte
   useEffect(() => {
     if (!activeSession || !activeRegister || !isOnline) return;
-    void updateRegisterHeartbeat(activeRegister.id);
+    const needsRecover = activeRegister.status === 'disconnected';
+    void updateRegisterHeartbeat(activeRegister.id, needsRecover);
     const intervalId = window.setInterval(() => {
-      void updateRegisterHeartbeat(activeRegister.id);
-    }, 60_000);
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void updateRegisterHeartbeat(activeRegister.id, activeRegister.status === 'disconnected');
+      }
+    }, 300_000);
     return () => window.clearInterval(intervalId);
-  }, [activeSession?.id, activeRegister?.id, isOnline]);
+  }, [activeSession?.id, activeRegister?.id, activeRegister?.status, isOnline]);
 
-  useEffect(() => {
-    if (!activeSession || !activeRegister) return;
-    const onOffline = () => {
-      void markRegisterDisconnected({
-        register: activeRegister,
-        actorUid: profile?.uid,
-        actorName: profile?.fullName,
-        reason: `Pérdida de conexión detectada en ${activeRegister.code} durante turno abierto.`,
-      });
-    };
-    window.addEventListener('offline', onOffline);
-    return () => window.removeEventListener('offline', onOffline);
-  }, [activeSession?.id, activeRegister, profile?.uid, profile?.fullName]);
+  const [reconnectingRegister, setReconnectingRegister] = useState(false);
 
   // Estado del catálogo y carrito
   const [searchQuery, setSearchQuery] = useState('');
@@ -2056,11 +2047,48 @@ export function PosTerminalView({
           </div>
         )}
         {activeRegister?.status === 'disconnected' && (
-          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>
-              La caja {activeRegister.code} figura como desconectada por caída previa de red. Verifica la conexión o regulariza su estado en Sedes y Cajas.
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                La caja {activeRegister.code} figura como desconectada por caída previa de red. Verifica la conexión o regulariza su estado en Sedes y Cajas.
+              </span>
             </span>
+            {isOnline && (canCreateSale || can('sedes_cajas', 'editar') || can('pos_ventas', 'autorizar')) && (
+              <button
+                type="button"
+                disabled={reconnectingRegister}
+                onClick={() => {
+                  if (!activeRegister || reconnectingRegister) return;
+                  setReconnectingRegister(true);
+                  const openSess = cashSessions.find(
+                    (s) => s.registerId === activeRegister.id && s.status === 'open'
+                  );
+                  void reconnectCashRegister({
+                    register: activeRegister,
+                    openSession: openSess
+                      ? { openedByUid: openSess.openedByUid, openedByName: openSess.openedByName }
+                      : null,
+                    actorUid: profile?.uid,
+                    actorName: profile?.fullName,
+                  })
+                    .then((nextSt) => {
+                      setFeedback({
+                        type: 'success',
+                        text:
+                          nextSt === 'open'
+                            ? `Caja ${activeRegister.code} reconectada y lista para continuar tu turno.`
+                            : `Caja ${activeRegister.code} regularizada y lista para abrir turno.`,
+                      });
+                    })
+                    .catch((err) => setFeedback({ type: 'error', text: extractReadableError(err) }))
+                    .finally(() => setReconnectingRegister(false));
+                }}
+                className="px-3 py-1.5 rounded-md bg-amber-700 text-white font-medium hover:bg-amber-800 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {reconnectingRegister ? 'Regularizando...' : 'Regularizar ahora'}
+              </button>
+            )}
           </div>
         )}
         {feedback && (

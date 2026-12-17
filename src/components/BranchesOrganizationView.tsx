@@ -772,7 +772,7 @@ export function BranchesOrganizationView({
                               Desconectar
                             </button>
                           )}
-                          {r.status === 'disconnected' && profile?.isSuperAdmin && (
+                          {r.status === 'disconnected' && (isAdmin || canEdit || can('pos_ventas', 'autorizar')) && (
                             <button
                               type="button"
                               disabled={saving}

@@ -1977,15 +1977,72 @@ export async function fetchCustomersPage(params: {
   };
 }
 
-export async function updateRegisterHeartbeat(registerId: string): Promise<void> {
+export async function updateRegisterHeartbeat(
+  registerId: string,
+  recoverToOpen = false
+): Promise<void> {
   if (!registerId) return;
   try {
     await updateDoc(doc(db, 'cash_registers', registerId), {
+      ...(recoverToOpen ? { status: 'open' as const } : {}),
       lastHeartbeatAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch {
     // El latido de caja es silencioso para no interrumpir la operación en caso de microcortes
+  }
+}
+
+export async function reconnectCashRegister(params: {
+  register: CashRegister;
+  openSession?: { openedByUid: string; openedByName: string } | null;
+  actorUid?: string;
+  actorName?: string;
+}): Promise<'open' | 'closed'> {
+  if (!params.register.isActive) {
+    throw new Error('Esta caja registradora está deshabilitada.');
+  }
+  const nextStatus: 'open' | 'closed' = params.openSession ? 'open' : 'closed';
+  const regRef = doc(db, 'cash_registers', params.register.id);
+
+  try {
+    await updateDoc(regRef, {
+      status: nextStatus,
+      assignedUserUid: params.openSession
+        ? params.openSession.openedByUid || params.register.assignedUserUid || params.actorUid || ''
+        : '',
+      assignedUserName: params.openSession
+        ? truncate(
+            params.openSession.openedByName ||
+              params.register.assignedUserName ||
+              params.actorName ||
+              '',
+            120
+          )
+        : '',
+      lastHeartbeatAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (params.actorUid && params.actorName) {
+      await recordAuditLog({
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        module: 'sedes_cajas',
+        action: 'RECONNECT_REGISTER',
+        entityType: 'cash_register',
+        entityId: params.register.id,
+        branchCode: params.register.branchCode,
+        registerCode: params.register.code,
+        previousValues: { status: params.register.status },
+        newValues: { status: nextStatus },
+        result: 'success',
+        summary: `Caja ${params.register.code} (${params.register.branchCode}) regularizada a "${nextStatus}".`,
+      });
+    }
+    return nextStatus;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `cash_registers/${params.register.id}`);
   }
 }
 
