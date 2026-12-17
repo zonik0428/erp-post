@@ -304,6 +304,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [welcomePreviewReplayKey, setWelcomePreviewReplayKey] = useState(0);
   const [uploadingTicketLogo, setUploadingTicketLogo] = useState(false);
   const [ticketLogoError, setTicketLogoError] = useState<string | null>(null);
+  const [applyLogoAllBranches, setApplyLogoAllBranches] = useState(true);
+  const [applyDesignAllBranches, setApplyDesignAllBranches] = useState(false);
 
   useEffect(() => {
     setCompanyForm({
@@ -461,16 +463,24 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setFeedback(null);
     try {
       if (selectedBranch) {
+        const syncLogoAll = section === 'company_ticket' && applyLogoAllBranches;
+        const syncDesignAll = section === 'company_ticket' && applyDesignAllBranches;
         await saveBranchCompanyAndTicket({
           actorUid: profile.uid,
           actorName: profile.fullName,
           branch: selectedBranch,
           ...branchTicketForm,
           globalCompanyForMainSync: companySettings,
+          applyLogoToAllBranches: syncLogoAll,
+          applyDesignToAllBranches: syncDesignAll,
+          allBranches: branches,
         });
         setFeedback({
           type: 'ok',
-          text: `Datos fiscales y diseño de ticket guardados para ${selectedBranch.code} (${selectedBranch.name}).`,
+          text:
+            syncLogoAll || syncDesignAll
+              ? `Cambios guardados en ${selectedBranch.code} y sincronizados globalmente para todas las sedes y computadoras.`
+              : `Datos fiscales y diseño de ticket guardados para ${selectedBranch.code} (${selectedBranch.name}).`,
         });
       } else {
         await saveCompanySettings({
@@ -566,9 +576,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       });
       setFeedback({
         type: 'ok',
-        text: result.cloudSyncedAll
-          ? 'Personalización de interfaz aplicada a toda la plataforma en tiempo real.'
-          : 'Apariencia guardada. Los colores personalizados se aplicaron en este navegador; cuando publiques firestore.rules en Firebase también se sincronizarán en todas las sedes.',
+        text:
+          result.cloudSyncedAll && result.publicLoginSynced
+            ? 'Personalización visual y pantalla de inicio de sesión guardadas en la nube para todas las computadoras y sedes.'
+            : !result.publicLoginSynced
+              ? 'Apariencia guardada en este navegador. Para que las imágenes y diseño del Login se reflejen en otras computadoras antes de iniciar sesión, publica firestore.rules en Firebase Console.'
+              : 'Apariencia guardada. Los colores personalizados se aplicaron en este navegador; cuando publiques firestore.rules en Firebase también se sincronizarán en todas las sedes.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -2965,6 +2978,38 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               </div>
             </div>
 
+            {branches.length > 1 && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                <p className="text-[11px] font-semibold text-slate-900">
+                  Sincronización entre sedes y computadoras
+                </p>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={applyLogoAllBranches}
+                    onChange={(e) => setApplyLogoAllBranches(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span className="text-[11px] text-slate-700 leading-snug">
+                    Aplicar este mismo logo en todas las sedes (recomendado para que se imprima en cualquier PC o caja).
+                  </span>
+                </label>
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={applyDesignAllBranches}
+                    onChange={(e) => setApplyDesignAllBranches(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span className="text-[11px] text-slate-700 leading-snug">
+                    Aplicar también el diseño, tamaño de papel y pie de página a todas las sedes.
+                  </span>
+                </label>
+              </div>
+            )}
+
             <div className="flex justify-end pt-3 border-t border-slate-200">
               <button
                 type="submit"
@@ -2974,9 +3019,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 <Save className="w-4 h-4" />
                 {saving
                   ? 'Guardando...'
-                  : selectedBranch
-                    ? `Guardar diseño de ${selectedBranch.code}`
-                    : 'Guardar diseño de ticket'}
+                  : applyLogoAllBranches && branches.length > 1
+                    ? 'Guardar y sincronizar en todas las sedes'
+                    : selectedBranch
+                      ? `Guardar diseño de ${selectedBranch.code}`
+                      : 'Guardar diseño de ticket'}
               </button>
             </div>
           </form>

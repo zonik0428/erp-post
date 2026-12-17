@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   limit,
   onSnapshot,
   orderBy,
@@ -17,12 +18,14 @@ import { sha256Hex } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
+  extractLoginAppearance,
   normalizeLoginDesign,
   normalizeLoginWelcomeAnimation,
   sanitizeLoginImageUrl,
   sanitizeLoginSupportText,
   sanitizeLoginWelcomeText,
   writeLoginAppearanceCache,
+  type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
@@ -467,6 +470,67 @@ export function subscribeUiPreferences(
       window.removeEventListener(UI_PREFS_LOCAL_EVENT, onLocalUpdate);
     }
   };
+}
+
+export function subscribePublicLoginBranding(
+  onData: (appearance: LoginAppearanceSettings) => void
+): Unsubscribe {
+  const ref = doc(db, 'public_branding', 'login');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) return;
+      const extracted = extractLoginAppearance(snap.data() as Partial<LoginAppearanceSettings>);
+      writeLoginAppearanceCache(extracted);
+      onData(extracted);
+    },
+    () => {
+      // Si public_branding/login aún no está habilitado en Firestore Rules, mantener caché local sin bloquear el login.
+    }
+  );
+}
+
+export async function syncPublicLoginBranding(params: {
+  actorUid: string;
+  appearance: LoginAppearanceSettings;
+}): Promise<boolean> {
+  const effectiveUid = auth.currentUser?.uid || params.actorUid;
+  if (!effectiveUid) return false;
+  const clean = extractLoginAppearance(params.appearance);
+  try {
+    await setDoc(doc(db, 'public_branding', 'login'), {
+      ...clean,
+      updatedByUid: effectiveUid,
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    if (isFirestorePermissionDenied(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+export async function ensurePublicLoginBrandingBackfilled(params: {
+  actorUid: string;
+  prefs: UiPreferences;
+}): Promise<void> {
+  const effectiveUid = auth.currentUser?.uid || params.actorUid;
+  if (!effectiveUid) return;
+  try {
+    const publicRef = doc(db, 'public_branding', 'login');
+    const snap = await getDoc(publicRef);
+    if (snap.exists()) return;
+    const appearance = extractLoginAppearance(params.prefs);
+    await setDoc(publicRef, {
+      ...appearance,
+      updatedByUid: effectiveUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Silencioso: si aún faltan reglas o red, se reintentará al guardar desde Configuración.
+  }
 }
 
 // ============================================================
@@ -2519,6 +2583,9 @@ export async function saveBranchCompanyAndTicket(params: {
   ticketTemplate: TicketTemplateId;
   ticketPaperSize: TicketPaperSize;
   globalCompanyForMainSync?: CompanySettings;
+  applyLogoToAllBranches?: boolean;
+  applyDesignToAllBranches?: boolean;
+  allBranches?: Branch[];
 }): Promise<void> {
   const cleanRuc = params.ruc.replace(/\D/g, '');
   if (!/^\d{11}$/.test(cleanRuc)) {
@@ -2557,35 +2624,64 @@ export async function saveBranchCompanyAndTicket(params: {
       updatedAt: serverTimestamp(),
     });
 
-    if (params.branch.isMain && params.globalCompanyForMainSync) {
+    if ((params.applyLogoToAllBranches || params.applyDesignToAllBranches) && Array.isArray(params.allBranches)) {
+      const otherBranches = params.allBranches.filter((b) => b.id !== params.branch.id);
+      for (const other of otherBranches) {
+        const patch: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (params.applyLogoToAllBranches) {
+          patch.logoUrl = resolvedLogoUrl;
+        }
+        if (params.applyDesignToAllBranches) {
+          patch.ticketFooter = cleanFooter;
+          patch.ticketTemplate = params.ticketTemplate;
+          patch.ticketPaperSize = params.ticketPaperSize;
+        }
+        await updateDoc(doc(db, 'branches', other.id), patch);
+      }
+    }
+
+    if (params.globalCompanyForMainSync && (params.branch.isMain || params.applyLogoToAllBranches || params.applyDesignToAllBranches)) {
+      const baseGlobal = params.globalCompanyForMainSync;
       await setDoc(doc(db, 'company_settings', 'main'), {
-        ruc: cleanRuc,
-        businessName: cleanBusinessName,
-        tradeName: cleanTradeName,
-        fiscalAddress: cleanFiscalAddress,
-        phone: cleanPhone,
-        email: cleanEmail,
-        ticketFooter: cleanFooter,
-        logoUrl: resolvedLogoUrl,
-        ticketTemplate: params.ticketTemplate,
-        ticketPaperSize: params.ticketPaperSize,
-        cardSurchargeEnabled: params.globalCompanyForMainSync.cardSurchargeEnabled !== false,
+        ruc: params.branch.isMain ? cleanRuc : baseGlobal.ruc,
+        businessName: params.branch.isMain ? cleanBusinessName : baseGlobal.businessName,
+        tradeName: params.branch.isMain ? cleanTradeName : baseGlobal.tradeName,
+        fiscalAddress: params.branch.isMain ? cleanFiscalAddress : baseGlobal.fiscalAddress,
+        phone: params.branch.isMain ? cleanPhone : baseGlobal.phone,
+        email: params.branch.isMain ? cleanEmail : baseGlobal.email,
+        ticketFooter:
+          params.branch.isMain || params.applyDesignToAllBranches
+            ? cleanFooter
+            : baseGlobal.ticketFooter,
+        logoUrl:
+          params.branch.isMain || params.applyLogoToAllBranches
+            ? resolvedLogoUrl
+            : baseGlobal.logoUrl,
+        ticketTemplate:
+          params.branch.isMain || params.applyDesignToAllBranches
+            ? params.ticketTemplate
+            : baseGlobal.ticketTemplate || 'classic',
+        ticketPaperSize:
+          params.branch.isMain || params.applyDesignToAllBranches
+            ? params.ticketPaperSize
+            : baseGlobal.ticketPaperSize || '80mm',
+        cardSurchargeEnabled: baseGlobal.cardSurchargeEnabled !== false,
         cardSurchargePercent:
-          typeof params.globalCompanyForMainSync.cardSurchargePercent === 'number'
-            ? params.globalCompanyForMainSync.cardSurchargePercent
+          typeof baseGlobal.cardSurchargePercent === 'number'
+            ? baseGlobal.cardSurchargePercent
             : 5,
-        allowNegativeStock: Boolean(params.globalCompanyForMainSync.allowNegativeStock),
+        allowNegativeStock: Boolean(baseGlobal.allowNegativeStock),
         maxDiscountWithoutPinPercent:
-          typeof params.globalCompanyForMainSync.maxDiscountWithoutPinPercent === 'number'
-            ? params.globalCompanyForMainSync.maxDiscountWithoutPinPercent
+          typeof baseGlobal.maxDiscountWithoutPinPercent === 'number'
+            ? baseGlobal.maxDiscountWithoutPinPercent
             : 0,
-        autoPrintReceiptOnSale: Boolean(params.globalCompanyForMainSync.autoPrintReceiptOnSale),
-        allowManualUnitPriceEditInPos: Boolean(
-          params.globalCompanyForMainSync.allowManualUnitPriceEditInPos
-        ),
-        pseProvider: params.globalCompanyForMainSync.pseProvider,
-        pseMode: params.globalCompanyForMainSync.pseMode,
-        pseEndpointUrl: truncate(params.globalCompanyForMainSync.pseEndpointUrl || '', 300),
+        autoPrintReceiptOnSale: Boolean(baseGlobal.autoPrintReceiptOnSale),
+        allowManualUnitPriceEditInPos: Boolean(baseGlobal.allowManualUnitPriceEditInPos),
+        pseProvider: baseGlobal.pseProvider,
+        pseMode: baseGlobal.pseMode,
+        pseEndpointUrl: truncate(baseGlobal.pseEndpointUrl || '', 300),
         updatedByUid: params.actorUid,
         updatedAt: serverTimestamp(),
       });
@@ -2598,7 +2694,7 @@ export async function saveBranchCompanyAndTicket(params: {
       action: 'UPDATE_BRANCH_COMPANY_TICKET',
       entityType: 'branch',
       entityId: params.branch.id,
-      branchCode: params.branch.code,
+      branchCode: params.applyLogoToAllBranches || params.applyDesignToAllBranches ? 'ALL' : params.branch.code,
       previousValues: {
         ruc: params.branch.ruc || '',
         ticketTemplate: params.branch.ticketTemplate || 'classic',
@@ -2609,9 +2705,11 @@ export async function saveBranchCompanyAndTicket(params: {
         businessName: cleanBusinessName,
         ticketTemplate: params.ticketTemplate,
         ticketPaperSize: params.ticketPaperSize,
+        applyLogoToAllBranches: Boolean(params.applyLogoToAllBranches),
+        applyDesignToAllBranches: Boolean(params.applyDesignToAllBranches),
       },
       result: 'success',
-      summary: `Empresa y formato de ticket actualizados para sede ${params.branch.code} (RUC ${cleanRuc}, ${params.ticketTemplate}, ${params.ticketPaperSize}).`,
+      summary: `Empresa y formato de ticket actualizados para sede ${params.branch.code}${params.applyLogoToAllBranches ? ' (logo sincronizado en todas las sedes)' : ''} (RUC ${cleanRuc}, ${params.ticketTemplate}, ${params.ticketPaperSize}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `branches/${params.branch.id}`);
@@ -2628,7 +2726,7 @@ export async function saveUiPreferences(params: {
   actorUid: string;
   actorName: string;
   prefs: Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>;
-}): Promise<{ cloudSyncedAll: boolean }> {
+}): Promise<{ cloudSyncedAll: boolean; publicLoginSynced: boolean }> {
   const themeMode = params.prefs.themeMode || DEFAULT_UI_PREFERENCES.themeMode || 'light';
   const cardStyle = params.prefs.cardStyle || DEFAULT_UI_PREFERENCES.cardStyle || 'pure_white';
   const interactiveHoverEffects = params.prefs.interactiveHoverEffects !== false;
@@ -2679,7 +2777,7 @@ export async function saveUiPreferences(params: {
       ? sanitizeLoginSupportText(params.prefs.loginSupportText)
       : DEFAULT_UI_PREFERENCES.loginSupportText || '';
 
-  writeLoginAppearanceCache({
+  const loginBrandingPayload: LoginAppearanceSettings = {
     loginDesign,
     loginImageGlassUrl,
     loginImageSplitUrl,
@@ -2689,7 +2787,9 @@ export async function saveUiPreferences(params: {
     loginWelcomeDynamicGreeting,
     loginWelcomeAnimation,
     loginSupportText,
-  });
+  };
+
+  writeLoginAppearanceCache(loginBrandingPayload);
 
   const effectiveUid = auth.currentUser?.uid || params.actorUid;
   const ref = doc(db, 'company_settings', 'ui_preferences');
@@ -2758,6 +2858,7 @@ export async function saveUiPreferences(params: {
   };
 
   let cloudSyncedAll = true;
+  let publicLoginSynced = false;
   try {
     try {
       await setDoc(ref, fullPayload);
@@ -2816,6 +2917,11 @@ export async function saveUiPreferences(params: {
       }
     }
 
+    publicLoginSynced = await syncPublicLoginBranding({
+      actorUid: effectiveUid,
+      appearance: loginBrandingPayload,
+    });
+
     await recordAuditLog({
       actorUid: params.actorUid,
       actorName: params.actorName,
@@ -2842,12 +2948,13 @@ export async function saveUiPreferences(params: {
         loginWelcomeEnabled,
         loginWelcomeAnimation,
         cloudSyncedAll,
+        publicLoginSynced,
       },
       result: 'success',
       summary: `Apariencia actualizada (tema ${themeMode}, barra ${params.prefs.sidebarTheme}, login ${loginDesign}).`,
     });
 
-    return { cloudSyncedAll };
+    return { cloudSyncedAll, publicLoginSynced };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');
   }

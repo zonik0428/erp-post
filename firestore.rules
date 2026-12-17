@@ -633,5 +633,54 @@ service cloud.firestore {
         );
       allow delete: if false;
     }
+
+    function isValidPublicLoginBranding(data) {
+      return data.keys().hasAll([
+        'loginDesign',
+        'loginImageGlassUrl',
+        'loginImageSplitUrl',
+        'loginImageDarkUrl',
+        'loginWelcomeEnabled',
+        'loginWelcomeText',
+        'loginWelcomeDynamicGreeting',
+        'loginWelcomeAnimation',
+        'loginSupportText',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'loginDesign',
+        'loginImageGlassUrl',
+        'loginImageSplitUrl',
+        'loginImageDarkUrl',
+        'loginWelcomeEnabled',
+        'loginWelcomeText',
+        'loginWelcomeDynamicGreeting',
+        'loginWelcomeAnimation',
+        'loginSupportText',
+        'updatedByUid',
+        'updatedAt'
+      ]) &&
+      data.loginDesign in ['glass_blur', 'split_photo', 'dark_aurora'] &&
+      data.loginImageGlassUrl is string && data.loginImageGlassUrl.size() <= 90000 &&
+      data.loginImageSplitUrl is string && data.loginImageSplitUrl.size() <= 90000 &&
+      data.loginImageDarkUrl is string && data.loginImageDarkUrl.size() <= 90000 &&
+      data.loginWelcomeEnabled is bool &&
+      data.loginWelcomeText is string && data.loginWelcomeText.size() <= 120 &&
+      data.loginWelcomeDynamicGreeting is bool &&
+      data.loginWelcomeAnimation in ['typing', 'fade_up', 'word_reveal', 'glow_slide'] &&
+      data.loginSupportText is string && data.loginSupportText.size() <= 120 &&
+      data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+      data.updatedAt == request.time;
+    }
+
+    match /public_branding/{docId} {
+      allow get: if docId == 'login';
+      allow list: if false;
+      allow create, update: if docId == 'login' &&
+        (isAdmin() || hasPerms('panel_admin', ['editar']) || (request.auth != null && request.auth.token.email in ['zonik201694@gmail.com', 'zonik202004@gmail.com'])) &&
+        isValidPublicLoginBranding(request.resource.data);
+      allow delete: if false;
+    }
   }
 }

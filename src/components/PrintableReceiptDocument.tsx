@@ -166,11 +166,11 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     }
 
     if (paperSize === '58mm') {
-      styleEl.textContent = '@media print { @page { size: 58mm auto; margin: 1mm; } }';
+      styleEl.textContent = '@media print { @page { size: 58mm auto; margin: 1.5mm 2mm; } }';
     } else if (paperSize === 'a4') {
       styleEl.textContent = '@media print { @page { size: A4 portrait; margin: 10mm; } }';
     } else {
-      styleEl.textContent = '@media print { @page { size: 80mm auto; margin: 1.5mm; } }';
+      styleEl.textContent = '@media print { @page { size: 80mm auto; margin: 1.5mm 2.5mm; } }';
     }
 
     return () => {
@@ -227,11 +227,18 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         ? 'max-h-10 max-w-[165px]'
         : 'max-h-12 max-w-[190px]';
 
+  const printSafeWidthClass = is58
+    ? 'print:w-full print:max-w-[46mm] print:mx-auto print:pl-[0.5mm] print:pr-[2mm]'
+    : isA4
+      ? 'print:w-full print:max-w-none print:p-0'
+      : 'print:w-full print:max-w-[68mm] print:mx-auto print:pl-[0.5mm] print:pr-[2mm]';
+
   return (
     <div
+      data-paper-size={paperSize}
       className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg ${previewWidthClass} ${fontSizeClass} ${fontFamilyClass} ${
         isA4 ? 'p-6 sm:p-8' : is58 ? 'p-2.5' : 'p-3.5'
-      } print:w-full print:max-w-none print:border-0 print:rounded-none print:shadow-none print:p-0`}
+      } ${printSafeWidthClass} print:border-0 print:rounded-none print:shadow-none print:py-0 print:box-border`}
     >
       {/* CABECERA SEGÚN DISEÑO */}
       {isDetailed && isA4 ? (
@@ -419,7 +426,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
       {/* DETALLE DE PRODUCTOS */}
       {isModern || isDetailed ? (
         <div className="border-b border-slate-300 print:border-black pb-2 mb-2">
-          <table className="w-full text-[11px] border-collapse">
+          <table className={`w-full border-collapse ${is58 ? 'text-[10px]' : 'text-[11px]'}`}>
             <thead>
               <tr className="border-b border-black text-left font-bold">
                 <th className="py-1 pr-1">Cant / Descripción</th>
@@ -430,7 +437,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
             <tbody className="divide-y divide-slate-200 print:divide-black/30">
               {items.map((item, idx) => (
                 <tr key={`${item.name}_${idx}`}>
-                  <td className="py-1 pr-1 align-top">
+                  <td className="py-1 pr-1 align-top min-w-0">
                     <p className="font-semibold break-words leading-tight">{item.name}</p>
                     <p className="text-[10px] font-mono">
                       {item.quantity} {typeof item.unitPrice === 'number' && is58 ? `x ${formatPEN(item.unitPrice)}` : 'und'}
@@ -438,11 +445,11 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
                     </p>
                   </td>
                   {!is58 && (
-                    <td className="py-1 px-1 text-right align-top font-mono whitespace-nowrap">
+                    <td className="py-1 px-1 text-right align-top font-mono whitespace-nowrap tabular-nums">
                       {typeof item.unitPrice === 'number' ? formatPEN(item.unitPrice) : '—'}
                     </td>
                   )}
-                  <td className="py-1 pl-1 text-right align-top font-mono font-bold whitespace-nowrap">
+                  <td className="py-1 pl-1 text-right align-top font-mono font-bold whitespace-nowrap tabular-nums">
                     {formatPEN(item.lineTotal)}
                   </td>
                 </tr>
@@ -457,7 +464,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
           }`}
         >
           {items.map((item, idx) => (
-            <div key={`${item.name}_${idx}`} className="flex justify-between gap-2 text-[11px]">
+            <div key={`${item.name}_${idx}`} className={`flex justify-between gap-1.5 ${is58 ? 'text-[10px]' : 'text-[11px]'}`}>
               <div className="min-w-0 flex-1">
                 <p className="font-semibold break-words leading-tight">
                   {isCompact ? `${item.quantity}x ${item.name}` : item.name}
@@ -471,41 +478,43 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
                   </p>
                 )}
               </div>
-              <span className="font-bold shrink-0 tabular-nums">{formatPEN(item.lineTotal)}</span>
+              <span className="font-bold shrink-0 text-right font-mono tabular-nums whitespace-nowrap">
+                {formatPEN(item.lineTotal)}
+              </span>
             </div>
           ))}
         </div>
       )}
 
       {/* TOTALES */}
-      <div className="space-y-0.5 text-[11px] mb-2">
-        <div className="flex justify-between">
-          <span>Op. Gravada:</span>
-          <span className="font-mono tabular-nums">{formatPEN(opGravada)}</span>
+      <div className={`space-y-0.5 mb-2 ${is58 ? 'text-[10px]' : 'text-[11px]'}`}>
+        <div className="flex justify-between gap-1.5 items-baseline">
+          <span className="min-w-0">Op. Gravada:</span>
+          <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">{formatPEN(opGravada)}</span>
         </div>
-        <div className="flex justify-between">
-          <span>IGV (18%):</span>
-          <span className="font-mono tabular-nums">{formatPEN(taxTotal)}</span>
+        <div className="flex justify-between gap-1.5 items-baseline">
+          <span className="min-w-0">IGV (18%):</span>
+          <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">{formatPEN(taxTotal)}</span>
         </div>
         {discountTotal > 0 && (
-          <div className="flex justify-between">
-            <span>Descuento:</span>
-            <span className="font-mono tabular-nums">-{formatPEN(discountTotal)}</span>
+          <div className="flex justify-between gap-1.5 items-baseline">
+            <span className="min-w-0">Descuento:</span>
+            <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">-{formatPEN(discountTotal)}</span>
           </div>
         )}
         {cardSurcharge > 0 && (
-          <div className="flex justify-between font-semibold">
-            <span>Recargo {surchargePctLabel}% pago con tarjeta:</span>
-            <span className="font-mono tabular-nums">+{formatPEN(cardSurcharge)}</span>
+          <div className="flex justify-between gap-1.5 items-baseline font-semibold">
+            <span className="min-w-0">Recargo {surchargePctLabel}% pago con tarjeta:</span>
+            <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">+{formatPEN(cardSurcharge)}</span>
           </div>
         )}
         <div
-          className={`flex justify-between font-bold pt-1 mt-1 border-t border-black ${
-            is58 ? 'text-xs' : 'text-sm'
+          className={`flex justify-between gap-1.5 items-baseline font-bold pt-1 mt-1 border-t border-black ${
+            is58 ? 'text-[11px]' : 'text-[13px]'
           }`}
         >
-          <span>IMPORTE TOTAL:</span>
-          <span className="font-mono tabular-nums">{formatPEN(total)}</span>
+          <span className="min-w-0">IMPORTE TOTAL:</span>
+          <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">{formatPEN(total)}</span>
         </div>
         {cardSurcharge > 0 && (
           <p className="text-[9.5px] font-sans pt-0.5 leading-tight">
@@ -514,18 +523,18 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         )}
         {advanceDepositAmount > 0 && (
           <div className="pt-1 mt-1 border-t border-dashed border-slate-400 print:border-black space-y-0.5">
-            <div className="flex justify-between font-semibold">
-              <span>
+            <div className="flex justify-between gap-1.5 items-baseline font-semibold">
+              <span className="min-w-0">
                 Adelanto recibido
                 {advanceOrderCode ? ` (${advanceOrderCode})` : ''}
                 {advanceDepositMethodLabel ? ` · ${advanceDepositMethodLabel}` : ''}:
               </span>
-              <span className="font-mono tabular-nums">-{formatPEN(advanceDepositAmount)}</span>
+              <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">-{formatPEN(advanceDepositAmount)}</span>
             </div>
             {typeof pendingBalanceAmount === 'number' && pendingBalanceAmount > 0 && (
-              <div className="flex justify-between font-bold text-xs pt-0.5">
-                <span>SALDO PENDIENTE AL RECOGER:</span>
-                <span className="font-mono tabular-nums">{formatPEN(pendingBalanceAmount)}</span>
+              <div className={`flex justify-between gap-1.5 items-baseline font-bold pt-0.5 ${is58 ? 'text-[10.5px]' : 'text-xs'}`}>
+                <span className="min-w-0">SALDO PENDIENTE AL RECOGER:</span>
+                <span className="font-mono tabular-nums shrink-0 whitespace-nowrap">{formatPEN(pendingBalanceAmount)}</span>
               </div>
             )}
           </div>
@@ -537,24 +546,24 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         <div
           className={`border-t ${
             isModern || isDetailed ? 'border-slate-300 print:border-black' : 'border-dashed border-slate-500 print:border-black'
-          } pt-1.5 mb-2 space-y-0.5 text-[10.5px]`}
+          } pt-1.5 mb-2 space-y-0.5 ${is58 ? 'text-[9.5px]' : 'text-[10.5px]'}`}
         >
           {payments.map((p, idx) => (
-            <div key={idx} className="flex justify-between gap-2">
-              <span className="truncate">{p.label}</span>
-              <span className="font-mono font-semibold shrink-0 tabular-nums">{formatPEN(p.amount)}</span>
+            <div key={idx} className="flex justify-between gap-1.5 items-baseline">
+              <span className="min-w-0 truncate">{p.label}</span>
+              <span className="font-mono font-semibold shrink-0 tabular-nums whitespace-nowrap">{formatPEN(p.amount)}</span>
             </div>
           ))}
           {cashReceived > 0 && (
-            <div className="flex justify-between gap-2">
-              <span>Efectivo entregado:</span>
-              <span className="font-mono font-semibold shrink-0 tabular-nums">{formatPEN(cashReceived)}</span>
+            <div className="flex justify-between gap-1.5 items-baseline">
+              <span className="min-w-0">Efectivo entregado:</span>
+              <span className="font-mono font-semibold shrink-0 tabular-nums whitespace-nowrap">{formatPEN(cashReceived)}</span>
             </div>
           )}
           {changeAmount > 0 && (
-            <div className="flex justify-between font-bold">
-              <span>Vuelto entregado:</span>
-              <span className="font-mono tabular-nums">{formatPEN(changeAmount)}</span>
+            <div className="flex justify-between gap-1.5 items-baseline font-bold">
+              <span className="min-w-0">Vuelto entregado:</span>
+              <span className="font-mono shrink-0 tabular-nums whitespace-nowrap">{formatPEN(changeAmount)}</span>
             </div>
           )}
         </div>

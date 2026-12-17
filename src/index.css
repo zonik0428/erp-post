@@ -800,6 +800,7 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
 
 @media print {
   * {
+    box-sizing: border-box !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -811,6 +812,10 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
+  }
+
+  .thermal-receipt-sheet {
+    overflow-wrap: anywhere;
   }
 
   .thermal-receipt-sheet,

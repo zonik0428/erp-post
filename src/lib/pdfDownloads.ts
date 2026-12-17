@@ -66,7 +66,7 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
   const paperSize: TicketPaperSize = params.paperSize || '80mm';
   const template: TicketTemplateId = params.template || 'classic';
   const widthMm = paperSize === '58mm' ? 58 : paperSize === 'a4' ? 210 : 80;
-  const margin = paperSize === 'a4' ? 14 : paperSize === '58mm' ? 2.5 : 3.5;
+  const margin = paperSize === 'a4' ? 14 : 4.5;
   const contentWidth = widthMm - margin * 2;
   const is58 = paperSize === '58mm';
   const isA4 = paperSize === 'a4';

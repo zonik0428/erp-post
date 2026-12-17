@@ -68,6 +68,7 @@ import {
   subscribeSales,
 } from './services/erpStage4Service.ts';
 import {
+  ensurePublicLoginBrandingBackfilled,
   saveUiPreferences,
   subscribeCompanySettings,
   subscribeProductPacks,
@@ -831,7 +832,7 @@ function ErpWorkspaceShell({
   const currentTitle = visibleNav.find((n) => n.id === activeTab)?.label ?? 'Resumen';
 
   return (
-    <div className={`min-h-screen bg-slate-50 flex ${fontScaleClass} print:bg-white`}>
+    <div className={`min-h-screen bg-slate-50 flex ${fontScaleClass} print:block print:min-h-0 print:bg-white`}>
       {/* Fondo ambiental sutil detrás de la barra lateral cuando se usa Blur Transparente */}
       {isGlassSidebar && (
         <div
@@ -887,7 +888,7 @@ function ErpWorkspaceShell({
       )}
 
       {/* Contenido principal */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col print:block">
         <header className="erp-header-bar border-b px-4 sm:px-8 h-14 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -1482,6 +1483,24 @@ function ErpWorkspace() {
       void ensureInitialRolesSeeded(profile.uid, profile.fullName).catch(() => undefined);
     }
   }, [workspaceReady, profileIsSuperAdmin, profile?.uid, roles]);
+
+  const canEditAdminPanel = profileIsSuperAdmin || (roleReady && can('panel_admin', 'editar'));
+  const publicLoginBackfillAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (
+      !workspaceReady ||
+      !canEditAdminPanel ||
+      !uiPreferences.updatedByUid ||
+      publicLoginBackfillAttemptedRef.current
+    ) {
+      return;
+    }
+    publicLoginBackfillAttemptedRef.current = true;
+    void ensurePublicLoginBrandingBackfilled({
+      actorUid: profileUid,
+      prefs: uiPreferences,
+    });
+  }, [workspaceReady, canEditAdminPanel, profileUid, uiPreferences]);
 
   useEffect(() => {
     if (!workspaceReady || branches.length === 0) return;

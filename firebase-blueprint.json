@@ -773,6 +773,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["accentColor", "sidebarTheme", "density", "fontScale", "borderRadius", "brandSubtitle", "showClockLima", "updatedByUid", "updatedAt"]
+    },
+    "PublicLoginBranding": {
+      "title": "PublicLoginBranding",
+      "description": "Configuración visual no sensible de la pantalla de inicio de sesión sincronizada globalmente antes del login.",
+      "type": "object",
+      "properties": {
+        "loginDesign": { "type": "string", "enum": ["glass_blur", "split_photo", "dark_aurora"] },
+        "loginImageGlassUrl": { "type": "string", "maxLength": 90000 },
+        "loginImageSplitUrl": { "type": "string", "maxLength": 90000 },
+        "loginImageDarkUrl": { "type": "string", "maxLength": 90000 },
+        "loginWelcomeEnabled": { "type": "boolean" },
+        "loginWelcomeText": { "type": "string", "maxLength": 120 },
+        "loginWelcomeDynamicGreeting": { "type": "boolean" },
+        "loginWelcomeAnimation": { "type": "string", "enum": ["typing", "fade_up", "word_reveal", "glow_slide"] },
+        "loginSupportText": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["loginDesign", "loginImageGlassUrl", "loginImageSplitUrl", "loginImageDarkUrl", "loginWelcomeEnabled", "loginWelcomeText", "loginWelcomeDynamicGreeting", "loginWelcomeAnimation", "loginSupportText", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -903,6 +922,10 @@
     "/company_settings/{docId}": {
       "schema": { "$ref": "#/entities/CompanySettings" },
       "description": "Configuración global de empresa, PSE y personalización UI."
+    },
+    "/public_branding/{docId}": {
+      "schema": { "$ref": "#/entities/PublicLoginBranding" },
+      "description": "Apariencia pública del login sincronizada para todas las sedes y PCs."
     }
   }
 }

@@ -50,9 +50,9 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
     }
 
     if (format === 'ticket58') {
-      styleEl.textContent = '@media print { @page { size: 58mm auto; margin: 1mm; } }';
+      styleEl.textContent = '@media print { @page { size: 58mm auto; margin: 1.5mm 2mm; } }';
     } else if (format === 'ticket80') {
-      styleEl.textContent = '@media print { @page { size: 80mm auto; margin: 1.5mm; } }';
+      styleEl.textContent = '@media print { @page { size: 80mm auto; margin: 1.5mm 2.5mm; } }';
     } else {
       styleEl.textContent = '@media print { @page { size: A4 portrait; margin: 10mm; } }';
     }
@@ -147,10 +147,10 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
           {/* FORMATO TICKET 80MM / 58MM */}
           {isTicket && (
             <div
-              className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg shadow-sm font-mono space-y-2.5 print:w-full print:max-w-none print:border-0 print:rounded-none print:shadow-none print:p-0 ${
+              className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg shadow-sm font-mono space-y-2.5 print:w-full print:border-0 print:rounded-none print:shadow-none print:py-0 print:box-border ${
                 is58
-                  ? 'max-w-[250px] p-2.5 text-[10.5px] leading-snug'
-                  : 'max-w-[330px] p-3.5 text-[11.5px] leading-snug'
+                  ? 'max-w-[250px] p-2.5 text-[10px] leading-snug print:max-w-[46mm] print:mx-auto print:pl-[0.5mm] print:pr-[2mm]'
+                  : 'max-w-[330px] p-3.5 text-[11px] leading-snug print:max-w-[68mm] print:mx-auto print:pl-[0.5mm] print:pr-[2mm]'
               }`}
             >
               <div className="text-center border-b-2 border-black pb-2 space-y-0.5">

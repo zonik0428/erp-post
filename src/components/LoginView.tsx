@@ -33,6 +33,7 @@ import {
   type RememberedLoginUser,
 } from '../lib/loginAppearance.ts';
 import { AnimatedWelcomeText } from './AnimatedWelcomeText.tsx';
+import { subscribePublicLoginBranding } from '../services/erpStage5Service.ts';
 
 type AuthPanelMode = 'login' | 'reset';
 
@@ -100,7 +101,11 @@ export function LoginView() {
     window.addEventListener('storage', onStorage);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    const unsubPublicBranding = subscribePublicLoginBranding((remoteAppearance) => {
+      setLoginAppearance(remoteAppearance);
+    });
     return () => {
+      unsubPublicBranding();
       window.removeEventListener(LOGIN_APPEARANCE_UPDATED_EVENT, refreshAppearance);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('online', handleOnline);

@@ -1170,7 +1170,7 @@ export function resolveBranchFiscalCompany(
     email: (branch?.email || '').trim() || globalCompany.email,
     ticketFooter:
       branch?.ticketFooter !== undefined ? branch.ticketFooter : globalCompany.ticketFooter,
-    logoUrl: branch?.logoUrl !== undefined ? branch.logoUrl : globalCompany.logoUrl,
+    logoUrl: (branch?.logoUrl || '').trim() || globalCompany.logoUrl || '',
     ticketTemplate: branch?.ticketTemplate || globalCompany.ticketTemplate || 'classic',
     ticketPaperSize: branch?.ticketPaperSize || globalCompany.ticketPaperSize || '80mm',
     cardSurchargeEnabled:
