@@ -43,10 +43,12 @@ import {
   closeCashSession,
   createHeldOrder,
   createPosSale,
+  fetchCustomerById,
   openCashSession,
   reconnectCashRegister,
   recordCashDrawerMovement,
   saveCustomer,
+  searchCustomersServer,
   searchPosProductsServer,
   toggleProductPosFavorite,
   updateRegisterHeartbeat,
@@ -418,6 +420,13 @@ export function PosTerminalView({
   const [custPhone, setCustPhone] = useState('');
   const [lookingUpCust, setLookingUpCust] = useState(false);
   const [custLookupMsg, setCustLookupMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [matchedExistingCustomer, setMatchedExistingCustomer] = useState<Customer | null>(null);
+  const [extraPosCustomers, setExtraPosCustomers] = useState<Record<string, Customer>>({});
+  const [customerDropdownOpen, setCustomerDropdownOpen] = useState(false);
+  const [customerComboQuery, setCustomerComboQuery] = useState('');
+  const [customerServerResults, setCustomerServerResults] = useState<Customer[]>([]);
+  const [customerSearchingServer, setCustomerSearchingServer] = useState(false);
+  const customerComboRef = useRef<HTMLDivElement>(null);
 
   // Modal Pedidos en Espera / Proformas / Pedidos con Adelanto
   const [heldModalOpen, setHeldModalOpen] = useState(false);
@@ -686,6 +695,15 @@ export function PosTerminalView({
     );
   }, [branchSeries, docType]);
 
+  const allPosCustomers = useMemo(() => {
+    const map = new Map<string, Customer>();
+    customers.forEach((c) => map.set(c.id, c));
+    Object.values(extraPosCustomers).forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, c);
+    });
+    return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'));
+  }, [customers, extraPosCustomers]);
+
   const selectedCustomer = useMemo(() => {
     if (selectedCustomerId === 'varios') {
       return {
@@ -696,7 +714,7 @@ export function PosTerminalView({
         customerType: 'minorista' as CustomerType,
       };
     }
-    const found = customers.find((c) => c.id === selectedCustomerId);
+    const found = allPosCustomers.find((c) => c.id === selectedCustomerId);
     if (!found) {
       return {
         id: 'varios',
@@ -713,7 +731,146 @@ export function PosTerminalView({
       fullName: found.fullName,
       customerType: (found.customerType ?? 'minorista') as CustomerType,
     };
-  }, [selectedCustomerId, customers]);
+  }, [selectedCustomerId, allPosCustomers]);
+
+  // Hidratar cliente seleccionado desde borrador si está fuera de los primeros 300 en memoria
+  useEffect(() => {
+    if (selectedCustomerId === 'varios') return;
+    if (allPosCustomers.some((c) => c.id === selectedCustomerId)) return;
+    let active = true;
+    void fetchCustomerById(selectedCustomerId).then((fetched) => {
+      if (active && fetched) {
+        setExtraPosCustomers((prev) => ({ ...prev, [fetched.id]: fetched }));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedCustomerId, allPosCustomers]);
+
+  // Cerrar dropdown de sugerencias de cliente al hacer clic fuera
+  useEffect(() => {
+    if (!customerDropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (customerComboRef.current && !customerComboRef.current.contains(e.target as Node)) {
+        setCustomerDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [customerDropdownOpen]);
+
+  // Búsqueda live en Firestore (sin consumir APIsPeru) cuando se escribe DNI/RUC o nombre en el selector
+  useEffect(() => {
+    if (!customerDropdownOpen) return;
+    const q = customerComboQuery.trim();
+    if (q.length < 2) {
+      setCustomerServerResults([]);
+      setCustomerSearchingServer(false);
+      return;
+    }
+    let active = true;
+    setCustomerSearchingServer(true);
+    const timer = window.setTimeout(() => {
+      void searchCustomersServer({
+        term: q,
+        isAdminUser: isAdmin,
+        maxResults: 20,
+      })
+        .then((res) => {
+          if (!active) return;
+          setCustomerServerResults(res);
+          if (res.length > 0) {
+            setExtraPosCustomers((prev) => {
+              const next = { ...prev };
+              res.forEach((c) => {
+                next[c.id] = c;
+              });
+              return next;
+            });
+          }
+        })
+        .catch(() => {
+          if (active) setCustomerServerResults([]);
+        })
+        .finally(() => {
+          if (active) setCustomerSearchingServer(false);
+        });
+    }, 220);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [customerDropdownOpen, customerComboQuery, isAdmin]);
+
+  const customerComboSuggestions = useMemo(() => {
+    const q = customerComboQuery.trim().toLowerCase();
+    const map = new Map<string, Customer>();
+    if (!q) {
+      allPosCustomers.slice(0, 20).forEach((c) => map.set(c.id, c));
+    } else {
+      for (const c of allPosCustomers) {
+        if (
+          c.documentNumber.toLowerCase().includes(q) ||
+          c.fullName.toLowerCase().includes(q)
+        ) {
+          map.set(c.id, c);
+          if (map.size >= 25) break;
+        }
+      }
+      for (const c of customerServerResults) {
+        if (!map.has(c.id)) {
+          map.set(c.id, c);
+        }
+      }
+    }
+    return Array.from(map.values()).slice(0, 25);
+  }, [allPosCustomers, customerServerResults, customerComboQuery]);
+
+  const handleSelectCustomerFromCombo = (cust: Customer | null) => {
+    if (!cust) {
+      setSelectedCustomerId('varios');
+      if (docType === 'factura') setDocType('boleta');
+    } else {
+      setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
+      setSelectedCustomerId(cust.id);
+      if (cust.documentType === 'ruc') setDocType('factura');
+      else if (docType === 'factura') setDocType('boleta');
+    }
+    setCustomerComboQuery('');
+    setCustomerDropdownOpen(false);
+  };
+
+  const openNewCustomerModalWithPrefill = (rawInput?: string) => {
+    const raw = (rawInput ?? customerComboQuery).trim();
+    const cleanDigits = raw.replace(/\s+/g, '');
+    setCustLookupMsg(null);
+    setMatchedExistingCustomer(null);
+    setCustomerDropdownOpen(false);
+
+    if (/^\d+$/.test(cleanDigits) && cleanDigits.length > 0) {
+      if (cleanDigits.length === 11) {
+        setCustDocType('ruc');
+      } else if (cleanDigits.length <= 8) {
+        setCustDocType('dni');
+      } else {
+        setCustDocType(
+          cleanDigits.startsWith('10') || cleanDigits.startsWith('20') ? 'ruc' : 'ce'
+        );
+      }
+      setCustDocNumber(cleanDigits);
+      setCustFullName('');
+    } else {
+      setCustDocType('dni');
+      setCustDocNumber('');
+      setCustFullName(raw);
+    }
+    setCustType('minorista');
+    setCustAddress('');
+    setCustPhone('');
+    setCustomerModal(true);
+  };
 
   const isWholesaleCustomer =
     selectedCustomer.customerType === 'mayorista' || selectedCustomer.customerType === 'corporativo';
@@ -948,7 +1105,7 @@ export function PosTerminalView({
 
   // Aplicación automática de tarifa mayorista / minorista cuando cambia el tipo de cliente
   useEffect(() => {
-    if (selectedCustomerId !== 'varios' && !customers.some((c) => c.id === selectedCustomerId)) {
+    if (selectedCustomerId !== 'varios' && !allPosCustomers.some((c) => c.id === selectedCustomerId)) {
       return;
     }
     setCart((prev) =>
@@ -981,7 +1138,7 @@ export function PosTerminalView({
         useWholesale: isWholesaleCustomer && pl.pack.wholesalePackPrice > 0,
       }))
     );
-  }, [isWholesaleCustomer, branchConfigByProdId, selectedCustomerId, customers]);
+  }, [isWholesaleCustomer, branchConfigByProdId, selectedCustomerId, allPosCustomers]);
 
   // Cálculos del carrito (productos + packs)
   const cartTotals = useMemo(() => {
@@ -1286,16 +1443,23 @@ export function PosTerminalView({
 
   const handleLookupCustomer = async () => {
     setCustLookupMsg(null);
+    setMatchedExistingCustomer(null);
     setLookingUpCust(true);
     try {
       const res = await lookupPeruvianDocument({
         docType: custDocType,
         docNumber: custDocNumber,
-        existingCustomers: customers,
+        existingCustomers: allPosCustomers,
       });
       setCustFullName(res.fullName);
       if (res.address) setCustAddress(res.address);
       if (res.phone) setCustPhone(res.phone);
+      if (res.existingCustomer) {
+        const dbCust = res.existingCustomer;
+        setCustType((dbCust.customerType ?? 'minorista') as CustomerType);
+        setMatchedExistingCustomer(dbCust);
+        setExtraPosCustomers((prev) => ({ ...prev, [dbCust.id]: dbCust }));
+      }
       const statusExtra = [res.status, res.condition].filter(Boolean).join(' · ');
       setCustLookupMsg({
         type: 'ok',
@@ -1308,6 +1472,21 @@ export function PosTerminalView({
     }
   };
 
+  const handleUseMatchedCustomerInPos = (cust: Customer) => {
+    setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
+    setSelectedCustomerId(cust.id);
+    if (cust.documentType === 'ruc') setDocType('factura');
+    setCustomerModal(false);
+    setCustDocNumber('');
+    setCustFullName('');
+    setCustType('minorista');
+    setCustAddress('');
+    setCustPhone('');
+    setCustLookupMsg(null);
+    setMatchedExistingCustomer(null);
+    setFeedback({ type: 'success', text: `Cliente ${cust.fullName} seleccionado desde tu directorio.` });
+  };
+
   const handleQuickCustomer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
@@ -1317,15 +1496,16 @@ export function PosTerminalView({
       const created = await saveCustomer({
         actorUid: profile.uid,
         actorName: profile.fullName,
-        existing: null,
+        existing: matchedExistingCustomer,
         documentType: custDocType,
         documentNumber: custDocNumber,
         fullName: custFullName,
         customerType: custType,
         address: custAddress,
         phone: custPhone,
-        email: '',
+        email: matchedExistingCustomer?.email ?? '',
       });
+      setExtraPosCustomers((prev) => ({ ...prev, [created.id]: created }));
       setSelectedCustomerId(created.id);
       if (created.documentType === 'ruc') setDocType('factura');
       setCustomerModal(false);
@@ -1335,6 +1515,7 @@ export function PosTerminalView({
       setCustAddress('');
       setCustPhone('');
       setCustLookupMsg(null);
+      setMatchedExistingCustomer(null);
       setFeedback({ type: 'success', text: `Cliente ${created.fullName} registrado y seleccionado.` });
     } catch (err) {
       const msg = extractReadableError(err);
@@ -1529,10 +1710,10 @@ export function PosTerminalView({
     }
 
     // Restaurar cliente si existe en el directorio
-    if (order.customerId && order.customerId !== 'varios' && customers.some((c) => c.id === order.customerId)) {
+    if (order.customerId && order.customerId !== 'varios' && allPosCustomers.some((c) => c.id === order.customerId)) {
       setSelectedCustomerId(order.customerId);
     } else if (order.customerDocNumber && order.customerDocNumber !== '00000000') {
-      const matchedCust = customers.find((c) => c.documentNumber === order.customerDocNumber);
+      const matchedCust = allPosCustomers.find((c) => c.documentNumber === order.customerDocNumber);
       setSelectedCustomerId(matchedCust ? matchedCust.id : 'varios');
     } else {
       setSelectedCustomerId('varios');
@@ -2561,25 +2742,147 @@ export function PosTerminalView({
 
             <div className="space-y-1.5">
               <div className="flex gap-2">
-                <select
-                  value={selectedCustomerId}
-                  onChange={(e) => setSelectedCustomerId(e.target.value)}
-                  className="flex-1 px-3 py-2 text-xs bg-white text-slate-800 border border-slate-300 rounded-lg"
-                >
-                  <option value="varios">00000000 — Clientes Varios</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.documentNumber} — {c.fullName}
-                      {c.customerType && c.customerType !== 'minorista' ? ` (${c.customerType})` : ''}
-                    </option>
-                  ))}
-                </select>
+                <div ref={customerComboRef} className="relative flex-1 min-w-0">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={
+                        customerDropdownOpen
+                          ? customerComboQuery
+                          : selectedCustomerId === 'varios'
+                            ? '00000000 — Clientes Varios'
+                            : `${selectedCustomer.documentNumber} — ${selectedCustomer.fullName}`
+                      }
+                      onFocus={() => {
+                        setCustomerComboQuery('');
+                        setCustomerDropdownOpen(true);
+                      }}
+                      onClick={() => {
+                        if (!customerDropdownOpen) {
+                          setCustomerComboQuery('');
+                          setCustomerDropdownOpen(true);
+                        }
+                      }}
+                      onChange={(e) => {
+                        setCustomerComboQuery(e.target.value);
+                        if (!customerDropdownOpen) setCustomerDropdownOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setCustomerDropdownOpen(false);
+                          setCustomerComboQuery('');
+                        } else if (e.key === 'Enter' && customerDropdownOpen) {
+                          e.preventDefault();
+                          if (customerComboSuggestions.length === 1) {
+                            handleSelectCustomerFromCombo(customerComboSuggestions[0]);
+                          } else if (
+                            customerComboQuery.trim().length >= 2 &&
+                            customerComboSuggestions.length === 0 &&
+                            !customerSearchingServer
+                          ) {
+                            openNewCustomerModalWithPrefill(customerComboQuery);
+                          }
+                        }
+                      }}
+                      placeholder="Escribe DNI, RUC o nombre..."
+                      className="w-full pl-8 pr-7 py-2 text-xs bg-white text-slate-800 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                    />
+                    {(selectedCustomerId !== 'varios' || (customerDropdownOpen && customerComboQuery !== '')) && (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          if (customerDropdownOpen && customerComboQuery !== '') {
+                            setCustomerComboQuery('');
+                          } else {
+                            handleSelectCustomerFromCombo(null);
+                          }
+                        }}
+                        title="Volver a Clientes Varios"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {customerDropdownOpen && (
+                    <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-white border border-slate-200 rounded-lg shadow-lg max-h-64 overflow-y-auto divide-y divide-slate-100 text-xs">
+                      {(!customerComboQuery.trim() ||
+                        '00000000 clientes varios'.includes(customerComboQuery.trim().toLowerCase())) && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectCustomerFromCombo(null);
+                          }}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between hover:bg-slate-50 cursor-pointer ${
+                            selectedCustomerId === 'varios' ? 'bg-slate-100 font-semibold text-slate-900' : 'text-slate-700'
+                          }`}
+                        >
+                          <span>00000000 — Clientes Varios</span>
+                          <span className="text-[10px] text-slate-400">Por defecto</span>
+                        </button>
+                      )}
+
+                      {customerComboSuggestions.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleSelectCustomerFromCombo(c);
+                          }}
+                          className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 cursor-pointer ${
+                            selectedCustomerId === c.id ? 'bg-emerald-50 font-semibold text-emerald-900' : 'text-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate">
+                              <span className="font-mono text-slate-600 mr-1.5">{c.documentNumber}</span>
+                              <span>{c.fullName}</span>
+                            </p>
+                          </div>
+                          <span className="text-[10px] uppercase font-mono text-slate-400 shrink-0">
+                            {c.customerType && c.customerType !== 'minorista' ? c.customerType : c.documentType}
+                          </span>
+                        </button>
+                      ))}
+
+                      {customerSearchingServer && (
+                        <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50">
+                          Buscando en base de datos...
+                        </div>
+                      )}
+
+                      {!customerSearchingServer &&
+                        customerComboQuery.trim().length >= 2 &&
+                        customerComboSuggestions.length === 0 && (
+                          <div className="px-3 py-2.5 text-[11px] text-slate-500">
+                            No se encontró &quot;{customerComboQuery.trim()}&quot; en tu directorio.
+                          </div>
+                        )}
+
+                      {customerComboQuery.trim().length >= 2 && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            openNewCustomerModalWithPrefill(customerComboQuery);
+                          }}
+                          className="w-full text-left px-3 py-2 bg-slate-50 hover:bg-slate-100 text-slate-900 font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <UserPlus className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Registrar &quot;{customerComboQuery.trim()}&quot; como cliente nuevo</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCustLookupMsg(null);
-                    setCustomerModal(true);
-                  }}
+                  onClick={() => openNewCustomerModalWithPrefill()}
                   className="px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
                   title="Registrar nuevo cliente"
                 >
@@ -3533,6 +3836,7 @@ export function PosTerminalView({
                       onChange={(e) => {
                         setCustDocNumber(e.target.value);
                         if (custLookupMsg) setCustLookupMsg(null);
+                        if (matchedExistingCustomer) setMatchedExistingCustomer(null);
                       }}
                       placeholder={custDocType === 'ruc' ? '11 dígitos (20... / 10...)' : custDocType === 'dni' ? '8 dígitos' : 'N° C.E.'}
                       className="flex-1 min-w-0 px-3 py-2 font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
@@ -3543,9 +3847,9 @@ export function PosTerminalView({
                       disabled={lookingUpCust || processing || (custDocType !== 'dni' && custDocType !== 'ruc')}
                       title={
                         custDocType === 'dni'
-                          ? 'Buscar datos en RENIEC'
+                          ? 'Buscar primero en tu base de datos y si no existe en RENIEC'
                           : custDocType === 'ruc'
-                          ? 'Buscar razón social y dirección en SUNAT'
+                          ? 'Buscar primero en tu base de datos y si no existe en SUNAT'
                           : 'Búsqueda automática disponible solo para DNI o RUC'
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-45 cursor-pointer shrink-0"
@@ -3558,13 +3862,22 @@ export function PosTerminalView({
               </div>
               {custLookupMsg && (
                 <div
-                  className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
+                  className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed space-y-2 ${
                     custLookupMsg.type === 'ok'
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                       : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
-                  {custLookupMsg.text}
+                  <p>{custLookupMsg.text}</p>
+                  {matchedExistingCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => handleUseMatchedCustomerInPos(matchedExistingCustomer)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 rounded-md hover:bg-emerald-800 cursor-pointer"
+                    >
+                      Ya registrado · Seleccionar en esta venta
+                    </button>
+                  )}
                 </div>
               )}
               <div>

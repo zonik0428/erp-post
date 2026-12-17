@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  endAt,
   getCountFromServer,
   getDoc,
   getDocs,
@@ -12,6 +13,7 @@ import {
   serverTimestamp,
   setDoc,
   startAfter,
+  startAt,
   Timestamp,
   updateDoc,
   where,
@@ -2866,6 +2868,116 @@ export async function exportCustomersExcel(customers: Customer[]): Promise<void>
     `clientes_${new Date().toISOString().slice(0, 10)}.xlsx`
   );
 }
+
+export async function fetchCustomerById(customerId: string): Promise<Customer | null> {
+  if (!customerId || customerId === 'varios') return null;
+  try {
+    const snap = await getDoc(doc(db, 'customers', customerId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<Customer, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
+export async function searchCustomersServer(params: {
+  term: string;
+  isAdminUser: boolean;
+  maxResults?: number;
+}): Promise<Customer[]> {
+  const cleanTerm = params.term.trim();
+  if (cleanTerm.length < 2) return [];
+  const maxResults = params.maxResults ?? 20;
+  const byId = new Map<string, Customer>();
+  const cleanDigits = cleanTerm.replace(/\s+/g, '');
+
+  const tasks: Promise<void>[] = [];
+
+  // 1. Búsqueda directa por ID determinístico (funciona para cualquier rol sin índice)
+  if (/^\d{6,12}$/.test(cleanDigits)) {
+    const candidateIds: string[] = [];
+    if (cleanDigits.length === 8) {
+      candidateIds.push(sanitizeDocId(`cust_dni_${cleanDigits}`));
+      candidateIds.push(sanitizeDocId(`cust_ce_${cleanDigits}`));
+    } else if (cleanDigits.length === 11) {
+      candidateIds.push(sanitizeDocId(`cust_ruc_${cleanDigits}`));
+    } else {
+      candidateIds.push(sanitizeDocId(`cust_dni_${cleanDigits.padStart(8, '0')}`));
+      candidateIds.push(sanitizeDocId(`cust_ce_${cleanDigits}`));
+      candidateIds.push(sanitizeDocId(`cust_varios_${cleanDigits}`));
+    }
+
+    tasks.push(
+      ...candidateIds.map(async (id) => {
+        try {
+          const snap = await getDoc(doc(db, 'customers', id));
+          if (snap.exists()) {
+            const c: Customer = { id: snap.id, ...(snap.data() as Omit<Customer, 'id'>) };
+            if (c.isActive !== false) byId.set(c.id, c);
+          }
+        } catch {
+          // Ignorar lecturas fallidas individuales
+        }
+      })
+    );
+  }
+
+  // 2. Búsqueda por prefijo de documento para administradores (índice simple automático)
+  if (params.isAdminUser && /^\d{3,}$/.test(cleanDigits)) {
+    tasks.push(
+      getDocs(
+        query(
+          collection(db, 'customers'),
+          where('documentNumber', '>=', cleanDigits),
+          where('documentNumber', '<=', `${cleanDigits}\uf8ff`),
+          limit(maxResults)
+        )
+      )
+        .then((snap) => {
+          snap.docs.forEach((d) => {
+            const c: Customer = { id: d.id, ...(d.data() as Omit<Customer, 'id'>) };
+            if (c.isActive !== false) byId.set(c.id, c);
+          });
+        })
+        .catch(() => undefined)
+    );
+  }
+
+  // 3. Búsqueda por prefijo de nombre usando índice compuesto desplegado (isActive, fullName)
+  if (/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(cleanTerm)) {
+    const upper = cleanTerm.toUpperCase();
+    const title = cleanTerm.charAt(0).toUpperCase() + cleanTerm.slice(1);
+    const prefixes = Array.from(new Set([upper, title]));
+
+    for (const prefix of prefixes) {
+      tasks.push(
+        getDocs(
+          query(
+            collection(db, 'customers'),
+            where('isActive', '==', true),
+            orderBy('fullName', 'asc'),
+            startAt(prefix),
+            endAt(`${prefix}\uf8ff`),
+            limit(maxResults)
+          )
+        )
+          .then((snap) => {
+            snap.docs.forEach((d) => {
+              byId.set(d.id, { id: d.id, ...(d.data() as Omit<Customer, 'id'>) });
+            });
+          })
+          .catch(() => undefined)
+      );
+    }
+  }
+
+  await Promise.all(tasks);
+
+  return Array.from(byId.values())
+    .sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'))
+    .slice(0, maxResults);
+}
+
 
 
 
