@@ -1,17 +1,22 @@
 import defaultShowroomBg from '../assets/images/login_default_showroom_bg_1797439470186.jpg';
 import defaultFacadeSplit from '../assets/images/login_default_facade_split_1797439470564.jpg';
 import defaultEmblemBadge from '../assets/images/login_default_emblem_badge_1797439472436.jpg';
-import type { UiLoginDesign, UiPreferences } from '../types/erp.ts';
+import type { UiLoginDesign, UiLoginWelcomeAnimation, UiPreferences } from '../types/erp.ts';
 
 export const LOGIN_APPEARANCE_CACHE_KEY = 'erp_login_appearance_cache_v1';
 export const LOGIN_APPEARANCE_UPDATED_EVENT = 'erp-login-appearance-updated';
 export const MAX_LOGIN_IMAGE_URL_LENGTH = 85000;
+export const DEFAULT_LOGIN_WELCOME_TEXT = 'Hola, es un gusto verte de nuevo';
+export const MAX_LOGIN_WELCOME_TEXT_LENGTH = 120;
 
 export interface LoginAppearanceSettings {
   loginDesign: UiLoginDesign;
   loginImageGlassUrl: string;
   loginImageSplitUrl: string;
   loginImageDarkUrl: string;
+  loginWelcomeEnabled: boolean;
+  loginWelcomeText: string;
+  loginWelcomeAnimation: UiLoginWelcomeAnimation;
 }
 
 export const DEFAULT_LOGIN_APPEARANCE: LoginAppearanceSettings = {
@@ -19,7 +24,39 @@ export const DEFAULT_LOGIN_APPEARANCE: LoginAppearanceSettings = {
   loginImageGlassUrl: '',
   loginImageSplitUrl: '',
   loginImageDarkUrl: '',
+  loginWelcomeEnabled: true,
+  loginWelcomeText: DEFAULT_LOGIN_WELCOME_TEXT,
+  loginWelcomeAnimation: 'typing',
 };
+
+export interface LoginWelcomeAnimationMeta {
+  id: UiLoginWelcomeAnimation;
+  label: string;
+  description: string;
+}
+
+export const LOGIN_WELCOME_ANIMATION_OPTIONS: LoginWelcomeAnimationMeta[] = [
+  {
+    id: 'typing',
+    label: 'Máquina de escribir',
+    description: 'Escribe el saludo carácter por carácter con cursor parpadeante.',
+  },
+  {
+    id: 'fade_up',
+    label: 'Aparición suave',
+    description: 'Desliza suavemente hacia arriba con nitidez progresiva.',
+  },
+  {
+    id: 'word_reveal',
+    label: 'Palabra por palabra',
+    description: 'Revela cada palabra de forma escalonada y moderna.',
+  },
+  {
+    id: 'glow_slide',
+    label: 'Barrido luminoso',
+    description: 'Ingresa con un destello sutil y elegante sobre el saludo.',
+  },
+];
 
 export interface LoginDesignOptionMeta {
   id: UiLoginDesign;
@@ -72,6 +109,24 @@ export function normalizeLoginDesign(value: unknown): UiLoginDesign {
   return 'glass_blur';
 }
 
+export function normalizeLoginWelcomeAnimation(value: unknown): UiLoginWelcomeAnimation {
+  if (
+    value === 'typing' ||
+    value === 'fade_up' ||
+    value === 'word_reveal' ||
+    value === 'glow_slide'
+  ) {
+    return value;
+  }
+  return 'typing';
+}
+
+export function sanitizeLoginWelcomeText(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_LOGIN_WELCOME_TEXT;
+  const trimmed = value.replace(/\s+/g, ' ').trim().slice(0, MAX_LOGIN_WELCOME_TEXT_LENGTH);
+  return trimmed || DEFAULT_LOGIN_WELCOME_TEXT;
+}
+
 export function sanitizeLoginImageUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
@@ -82,13 +137,27 @@ export function sanitizeLoginImageUrl(value: unknown): string {
 }
 
 export function extractLoginAppearance(
-  prefs?: Partial<Pick<UiPreferences, 'loginDesign' | 'loginImageGlassUrl' | 'loginImageSplitUrl' | 'loginImageDarkUrl'>> | null
+  prefs?: Partial<
+    Pick<
+      UiPreferences,
+      | 'loginDesign'
+      | 'loginImageGlassUrl'
+      | 'loginImageSplitUrl'
+      | 'loginImageDarkUrl'
+      | 'loginWelcomeEnabled'
+      | 'loginWelcomeText'
+      | 'loginWelcomeAnimation'
+    >
+  > | null
 ): LoginAppearanceSettings {
   return {
     loginDesign: normalizeLoginDesign(prefs?.loginDesign),
     loginImageGlassUrl: sanitizeLoginImageUrl(prefs?.loginImageGlassUrl),
     loginImageSplitUrl: sanitizeLoginImageUrl(prefs?.loginImageSplitUrl),
     loginImageDarkUrl: sanitizeLoginImageUrl(prefs?.loginImageDarkUrl),
+    loginWelcomeEnabled: prefs?.loginWelcomeEnabled !== false,
+    loginWelcomeText: sanitizeLoginWelcomeText(prefs?.loginWelcomeText),
+    loginWelcomeAnimation: normalizeLoginWelcomeAnimation(prefs?.loginWelcomeAnimation),
   };
 }
 
@@ -120,7 +189,18 @@ export function readLoginAppearanceCache(): LoginAppearanceSettings {
 }
 
 export function writeLoginAppearanceCache(
-  prefs: Partial<Pick<UiPreferences, 'loginDesign' | 'loginImageGlassUrl' | 'loginImageSplitUrl' | 'loginImageDarkUrl'>>
+  prefs: Partial<
+    Pick<
+      UiPreferences,
+      | 'loginDesign'
+      | 'loginImageGlassUrl'
+      | 'loginImageSplitUrl'
+      | 'loginImageDarkUrl'
+      | 'loginWelcomeEnabled'
+      | 'loginWelcomeText'
+      | 'loginWelcomeAnimation'
+    >
+  >
 ): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {

@@ -36,10 +36,13 @@ import {
   useUiSettings,
 } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
-import { compressImageFileToDataUrl } from '../lib/imageUtils.ts';
+import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
 import {
+  DEFAULT_LOGIN_WELCOME_TEXT,
   LOGIN_DESIGN_OPTIONS,
+  LOGIN_WELCOME_ANIMATION_OPTIONS,
   normalizeLoginDesign,
+  normalizeLoginWelcomeAnimation,
   resolveLoginImage,
   sanitizeLoginImageUrl,
 } from '../lib/loginAppearance.ts';
@@ -65,12 +68,14 @@ import {
   type UiDensity,
   type UiFontScale,
   type UiLoginDesign,
+  type UiLoginWelcomeAnimation,
   type UiPosCardSize,
   type UiPosGridColumns,
   type UiPreferences,
   type UiSidebarTheme,
   type UiThemeMode,
 } from '../types/erp.ts';
+import { AnimatedWelcomeText } from './AnimatedWelcomeText.tsx';
 import {
   PrintableReceiptDocument,
   TICKET_PAPER_SIZE_OPTIONS,
@@ -238,6 +243,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     email: string;
     sunatEstablishmentCode: string;
     ticketFooter: string;
+    logoUrl: string;
     ticketTemplate: TicketTemplateId;
     ticketPaperSize: TicketPaperSize;
   }>({
@@ -249,6 +255,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     email: companySettings.email,
     sunatEstablishmentCode: '0000',
     ticketFooter: companySettings.ticketFooter,
+    logoUrl: companySettings.logoUrl || '',
     ticketTemplate: companySettings.ticketTemplate || 'classic',
     ticketPaperSize: companySettings.ticketPaperSize || '80mm',
   });
@@ -274,6 +281,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
     loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
     loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
+    loginWelcomeEnabled: uiPreferences.loginWelcomeEnabled !== false,
+    loginWelcomeText: uiPreferences.loginWelcomeText ?? DEFAULT_LOGIN_WELCOME_TEXT,
+    loginWelcomeAnimation: normalizeLoginWelcomeAnimation(uiPreferences.loginWelcomeAnimation),
   });
   const [customHexDraft, setCustomHexDraft] = useState<string>(
     normalizeHexColor(uiPreferences.customAccentHex, '#2563eb')
@@ -283,6 +293,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   );
   const [uploadingLoginDesign, setUploadingLoginDesign] = useState<UiLoginDesign | null>(null);
   const [loginImageError, setLoginImageError] = useState<string | null>(null);
+  const [welcomePreviewReplayKey, setWelcomePreviewReplayKey] = useState(0);
+  const [uploadingTicketLogo, setUploadingTicketLogo] = useState(false);
+  const [ticketLogoError, setTicketLogoError] = useState<string | null>(null);
 
   useEffect(() => {
     setCompanyForm({
@@ -319,6 +332,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       email: resolved.email,
       sunatEstablishmentCode: resolved.establishmentCode || '0000',
       ticketFooter: resolved.ticketFooter,
+      logoUrl: resolved.logoUrl || '',
       ticketTemplate: resolved.ticketTemplate || 'classic',
       ticketPaperSize: resolved.ticketPaperSize || '80mm',
     });
@@ -363,6 +377,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
       loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
       loginImageDarkUrl: sanitizeLoginImageUrl(uiPreferences.loginImageDarkUrl),
+      loginWelcomeEnabled: uiPreferences.loginWelcomeEnabled !== false,
+      loginWelcomeText: uiPreferences.loginWelcomeText ?? DEFAULT_LOGIN_WELCOME_TEXT,
+      loginWelcomeAnimation: normalizeLoginWelcomeAnimation(uiPreferences.loginWelcomeAnimation),
     });
     setCustomHexDraft(nextAccentHex);
     setDarkHoverHexDraft(nextHoverHex);
@@ -455,6 +472,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             phone: branchTicketForm.phone,
             email: branchTicketForm.email,
             ticketFooter: branchTicketForm.ticketFooter,
+            logoUrl: branchTicketForm.logoUrl,
             ticketTemplate: branchTicketForm.ticketTemplate,
             ticketPaperSize: branchTicketForm.ticketPaperSize,
           },
@@ -576,6 +594,20 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       setLoginImageError(extractReadableError(err));
     } finally {
       setUploadingLoginDesign(null);
+    }
+  };
+
+  const handleUploadTicketLogo = async (file: File | null) => {
+    if (!file || !canEdit) return;
+    setTicketLogoError(null);
+    setUploadingTicketLogo(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 420, 48000);
+      setBranchTicketForm((prev) => ({ ...prev, logoUrl: dataUrl }));
+    } catch (err) {
+      setTicketLogoError(extractReadableError(err));
+    } finally {
+      setUploadingTicketLogo(false);
     }
   };
 
@@ -1781,6 +1813,151 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 })}
               </div>
             </div>
+
+            {/* Mensaje de bienvenida animado en Login */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Mensaje de bienvenida animado (aplica a los 3 modelos de login)
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Muestra un saludo animado al abrir la pantalla de inicio de sesión y elige el efecto visual.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={uiForm.loginWelcomeEnabled !== false}
+                    onChange={(e) => {
+                      setUiForm((p) => ({ ...p, loginWelcomeEnabled: e.target.checked }));
+                      setWelcomePreviewReplayKey((k) => k + 1);
+                    }}
+                  />
+                  <span>{uiForm.loginWelcomeEnabled !== false ? 'Activado' : 'Desactivado'}</span>
+                </label>
+              </div>
+
+              {uiForm.loginWelcomeEnabled !== false && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className="md:col-span-9">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                        Texto de bienvenida (máx. 120 caracteres)
+                      </label>
+                      <input
+                        type="text"
+                        disabled={!canEdit}
+                        maxLength={120}
+                        value={uiForm.loginWelcomeText ?? DEFAULT_LOGIN_WELCOME_TEXT}
+                        onChange={(e) =>
+                          setUiForm((p) => ({ ...p, loginWelcomeText: e.target.value }))
+                        }
+                        placeholder={DEFAULT_LOGIN_WELCOME_TEXT}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-900"
+                      />
+                    </div>
+                    <div className="md:col-span-3 flex gap-2">
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => {
+                          setUiForm((p) => ({
+                            ...p,
+                            loginWelcomeText: DEFAULT_LOGIN_WELCOME_TEXT,
+                          }));
+                          setWelcomePreviewReplayKey((k) => k + 1);
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Predeterminado
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-[11px] font-medium text-slate-700 mb-2">
+                      Estilo de animación del texto
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      {LOGIN_WELCOME_ANIMATION_OPTIONS.map((animOpt) => {
+                        const isSelected =
+                          normalizeLoginWelcomeAnimation(uiForm.loginWelcomeAnimation) === animOpt.id;
+                        return (
+                          <button
+                            key={animOpt.id}
+                            type="button"
+                            disabled={!canEdit}
+                            onClick={() => {
+                              setUiForm((p) => ({ ...p, loginWelcomeAnimation: animOpt.id }));
+                              setWelcomePreviewReplayKey((k) => k + 1);
+                            }}
+                            className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                              isSelected
+                                ? 'border-slate-900 ring-2 ring-slate-900/15 bg-white shadow-xs'
+                                : 'border-slate-200 bg-white/80 hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="font-semibold text-slate-900 block text-xs">
+                              {animOpt.label}
+                            </span>
+                            <span className="text-[11px] text-slate-500 block mt-0.5 leading-snug">
+                              {animOpt.description}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div
+                    className={`rounded-xl border p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                      normalizeLoginDesign(uiForm.loginDesign) === 'dark_aurora'
+                        ? 'bg-[#060b16] border-slate-800 text-slate-100'
+                        : 'bg-white border-slate-200 text-slate-900'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <span
+                        className={`text-[10px] font-semibold uppercase tracking-wider block ${
+                          normalizeLoginDesign(uiForm.loginDesign) === 'dark_aurora'
+                            ? 'text-slate-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        Vista previa en vivo ({activeLoginDesignMeta.label})
+                      </span>
+                      <AnimatedWelcomeText
+                        text={uiForm.loginWelcomeText || DEFAULT_LOGIN_WELCOME_TEXT}
+                        animation={normalizeLoginWelcomeAnimation(uiForm.loginWelcomeAnimation)}
+                        variant={
+                          normalizeLoginDesign(uiForm.loginDesign) === 'dark_aurora'
+                            ? 'dark_card'
+                            : normalizeLoginDesign(uiForm.loginDesign) === 'split_photo'
+                              ? 'split_panel'
+                              : 'light_card'
+                        }
+                        replayKey={welcomePreviewReplayKey}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWelcomePreviewReplayKey((k) => k + 1)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-[11px] font-medium shrink-0 cursor-pointer ${
+                        normalizeLoginDesign(uiForm.loginDesign) === 'dark_aurora'
+                          ? 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Repetir animación
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-200">
@@ -2524,6 +2701,118 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           >
             {renderBranchSelector()}
 
+            {/* Logo de empresa para tickets y PDFs */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <label className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4 text-slate-700" />
+                    Logo de la empresa en comprobantes
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                    Si agregas un logo, reemplaza el título superior («
+                    {branchTicketForm.tradeName || 'Importaciones Verónica Valladares'}») y debajo se mantiene la Razón Social (
+                    <span className="font-semibold text-slate-700">
+                      {branchTicketForm.businessName || 'IMPORTACIONES VERONICA VALLADARES S.A.C.'}
+                    </span>
+                    ).
+                  </p>
+                </div>
+                <span
+                  className={`text-[10px] font-medium px-2 py-0.5 rounded shrink-0 ${
+                    isDisplayableProductImage(branchTicketForm.logoUrl)
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  {isDisplayableProductImage(branchTicketForm.logoUrl)
+                    ? 'Logo activo'
+                    : 'Usa título de texto'}
+                </span>
+              </div>
+
+              {ticketLogoError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px]">
+                  {ticketLogoError}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <div className="h-16 w-44 rounded-lg border border-slate-300 bg-white flex items-center justify-center p-2 shrink-0 overflow-hidden">
+                  {isDisplayableProductImage(branchTicketForm.logoUrl) ? (
+                    <img
+                      src={branchTicketForm.logoUrl}
+                      alt="Logo de comprobante"
+                      referrerPolicy="no-referrer"
+                      className="max-h-full max-w-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] text-slate-400 text-center leading-tight">
+                      Sin logo configurado
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-medium text-slate-800 hover:bg-slate-100 transition-colors ${
+                        canEdit && !uploadingTicketLogo
+                          ? 'cursor-pointer'
+                          : 'opacity-50 pointer-events-none'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingTicketLogo ? 'Procesando...' : 'Subir logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={!canEdit || uploadingTicketLogo}
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0] ?? null;
+                          void handleUploadTicketLogo(file);
+                          e.currentTarget.value = '';
+                        }}
+                      />
+                    </label>
+
+                    {branchTicketForm.logoUrl.trim() && (
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => {
+                          setTicketLogoError(null);
+                          setBranchTicketForm((p) => ({ ...p, logoUrl: '' }));
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Quitar logo (usar texto)
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    type="url"
+                    disabled={!canEdit}
+                    value={
+                      branchTicketForm.logoUrl.startsWith('data:') ? '' : branchTicketForm.logoUrl
+                    }
+                    onChange={(e) =>
+                      setBranchTicketForm((p) => ({ ...p, logoUrl: e.target.value.trim() }))
+                    }
+                    placeholder={
+                      branchTicketForm.logoUrl.startsWith('data:')
+                        ? 'Logo subido desde tu PC (haz clic en "Guardar diseño" para aplicar)'
+                        : 'O pega URL https://... del logo'
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] text-slate-800 placeholder:text-slate-400"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div>
               <label className="block font-medium text-slate-700 mb-1">
                 Pie de página del comprobante / ticket
@@ -2652,6 +2941,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   branchTicketForm.tradeName || branchTicketForm.businessName || 'EMPRESA DEMO'
                 }
                 legalBusinessName={branchTicketForm.businessName}
+                logoUrl={branchTicketForm.logoUrl}
                 ruc={branchTicketForm.ruc || '00000000000'}
                 fiscalAddress={branchTicketForm.fiscalAddress}
                 phone={branchTicketForm.phone}

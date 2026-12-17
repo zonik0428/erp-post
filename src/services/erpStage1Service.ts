@@ -65,6 +65,7 @@ function sanitizeId(raw: string): string {
 
 const CACHED_PROFILE_PREFIX = 'erp_cached_profile_v1_';
 const CACHED_ROLE_PREFIX = 'erp_cached_role_v1_';
+const CACHED_ROLE_BY_ID_PREFIX = 'erp_cached_role_by_id_v1_';
 const TAB_SESSION_PREFIX = 'erp_tab_session_v1_';
 
 export function getTabSessionId(uid: string): string | null {
@@ -113,6 +114,25 @@ export function setCachedUserProfile(uid: string, profile: UserProfile): void {
   }
 }
 
+export function getCachedRoleById(roleId: string): ErpRole | null {
+  if (!roleId || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${CACHED_ROLE_BY_ID_PREFIX}${roleId}`);
+    return raw ? (JSON.parse(raw) as ErpRole) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedRoleById(role: ErpRole): void {
+  if (!role?.id || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${CACHED_ROLE_BY_ID_PREFIX}${role.id}`, JSON.stringify(role));
+  } catch {
+    // Ignorar error de cuota de almacenamiento local
+  }
+}
+
 export function getCachedUserRole(uid: string): ErpRole | null {
   if (!uid || typeof window === 'undefined') return null;
   try {
@@ -130,6 +150,7 @@ export function setCachedUserRole(uid: string, role: ErpRole): void {
   } catch {
     // Ignorar error de cuota de almacenamiento local
   }
+  setCachedRoleById(role);
 }
 
 export function clearCachedAuthData(uid: string): void {
@@ -550,25 +571,38 @@ export async function bootstrapOrLoadSession(
   setCachedUserProfile(uid, profile);
 
   let loadedRole: ErpRole | null = getCachedUserRole(uid);
+  if (!loadedRole || loadedRole.id !== profile.roleId) {
+    const byIdRole = getCachedRoleById(profile.roleId);
+    if (byIdRole) {
+      loadedRole = byIdRole;
+      setCachedUserRole(uid, byIdRole);
+    } else if (profile.isSuperAdmin) {
+      const seedAdmin = INITIAL_ROLES_SEED.find((r) => r.id === profile.roleId);
+      if (seedAdmin) {
+        loadedRole = seedAdmin;
+      }
+    }
+  }
+
   const offlineBoot = typeof navigator !== 'undefined' && !navigator.onLine;
   if (offlineBoot) {
     return { profile, role: loadedRole, sessionId: `offline_${uid}` };
   }
 
-  // Cargar el rol en paralelo si no está cacheado aún (para que permisos estén listos de inmediato)
-  const rolePromise =
-    !loadedRole || loadedRole.id !== profile.roleId
-      ? getDoc(doc(db, 'roles', profile.roleId))
-          .then((rSnap) => {
-            if (rSnap.exists()) {
-              const r = { id: rSnap.id, ...(rSnap.data() as Omit<ErpRole, 'id'>) };
-              setCachedUserRole(uid, r);
-              return r;
-            }
-            return null;
-          })
-          .catch(() => null)
-      : Promise.resolve(loadedRole);
+  const hasValidCachedRole = Boolean(loadedRole && loadedRole.id === profile.roleId);
+  // Si el rol ya está en caché local (o es superadmin con plantilla base), se actualiza en segundo plano vía onSnapshot
+  const rolePromise: Promise<ErpRole | null> = hasValidCachedRole
+    ? Promise.resolve(loadedRole)
+    : getDoc(doc(db, 'roles', profile.roleId))
+        .then((rSnap) => {
+          if (rSnap.exists()) {
+            const r = { id: rSnap.id, ...(rSnap.data() as Omit<ErpRole, 'id'>) };
+            setCachedUserRole(uid, r);
+            return r;
+          }
+          return null;
+        })
+        .catch(() => null);
 
   const existingTabSessionId =
     options?.reuseTabSession !== false ? getTabSessionId(uid) : null;
@@ -593,52 +627,51 @@ export async function bootstrapOrLoadSession(
         return { profile, role: loadedRole, sessionId: existingTabSessionId };
       }
     }
-  } else {
+  } else if (!hasValidCachedRole) {
     loadedRole = (await rolePromise) ?? loadedRole;
   }
 
   const sessionId = generateLogId('ses');
-  let confirmedSessionId: string | null = null;
+  setTabSessionId(uid, sessionId);
 
-  try {
-    await setDoc(doc(db, 'sessions', sessionId), {
-      uid,
-      userFullName: profile.fullName,
-      roleName: profile.roleName,
-      deviceLabel: getDeviceLabel(),
-      status: 'active',
-      startedAt: serverTimestamp(),
-      lastActivityAt: serverTimestamp(),
+  // Registrar sesión, último ingreso y bitácora sin bloquear la entrada al ERP
+  const deviceLabel = getDeviceLabel();
+  void setDoc(doc(db, 'sessions', sessionId), {
+    uid,
+    userFullName: profile.fullName,
+    roleName: profile.roleName,
+    deviceLabel,
+    status: 'active',
+    startedAt: serverTimestamp(),
+    lastActivityAt: serverTimestamp(),
+  })
+    .then(() =>
+      Promise.all([
+        updateDoc(doc(db, 'users', uid), {
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        recordAuditLog({
+          actorUid: uid,
+          actorName: profile.fullName,
+          module: 'auditoria',
+          action: 'LOGIN',
+          entityType: 'session',
+          entityId: sessionId,
+          branchCode: profile.branchScope[0] ?? 'ALL',
+          registerCode: profile.registerScope[0] ?? 'ALL',
+          previousValues: {},
+          newValues: { username: profile.username, device: deviceLabel },
+          result: 'success',
+          summary: `Inicio de sesión de ${profile.fullName} (@${profile.username}, ${profile.roleName}).`,
+        }),
+      ])
+    )
+    .catch(() => {
+      clearTabSessionId(uid);
     });
-    setTabSessionId(uid, sessionId);
-    confirmedSessionId = sessionId;
-  } catch {
-    clearTabSessionId(uid);
-  }
 
-  // Registrar último ingreso y bitácora sin bloquear la entrada al ERP
-  void Promise.all([
-    updateDoc(doc(db, 'users', uid), {
-      lastLoginAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    }),
-    recordAuditLog({
-      actorUid: uid,
-      actorName: profile.fullName,
-      module: 'auditoria',
-      action: 'LOGIN',
-      entityType: 'session',
-      entityId: confirmedSessionId || sessionId,
-      branchCode: profile.branchScope[0] ?? 'ALL',
-      registerCode: profile.registerScope[0] ?? 'ALL',
-      previousValues: {},
-      newValues: { username: profile.username, device: getDeviceLabel() },
-      result: 'success',
-      summary: `Inicio de sesión de ${profile.fullName} (@${profile.username}, ${profile.roleName}).`,
-    }),
-  ]).catch(() => undefined);
-
-  return { profile, role: loadedRole, sessionId: confirmedSessionId };
+  return { profile, role: loadedRole, sessionId };
 }
 
 export async function endSessionCleanly(sessionId: string, uid: string, actorName: string): Promise<void> {

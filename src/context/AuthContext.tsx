@@ -82,6 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const sessionIdRef = useRef<string | null>(null);
   const profileRef = useRef<UserProfile | null>(null);
   const hydratingRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
+  const manualLoginInFlightRef = useRef(false);
 
   useEffect(() => {
     sessionIdRef.current = sessionId;
@@ -173,6 +174,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setRole(null);
         setSessionId(null);
         setScreenState('signed_out');
+        return;
+      }
+      if (manualLoginInFlightRef.current) {
         return;
       }
       void hydrateUser(fbUser);
@@ -275,7 +279,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       try {
+        manualLoginInFlightRef.current = true;
         const cred = await signInWithEmailAndPassword(auth, resolved.email, password);
+        setFirebaseUser(cred.user);
         setFailedAttempts(0);
         setLockoutUntilMs(0);
         await hydrateUser(cred.user, { reuseTabSession: false });
@@ -297,6 +303,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAuthError(`Usuario, correo o contraseña incorrectos (intento ${nextAttempts}/5).`);
         }
         throw new Error('Credenciales inválidas.');
+      } finally {
+        manualLoginInFlightRef.current = false;
       }
     },
     [failedAttempts, lockoutUntilMs, hydrateUser]

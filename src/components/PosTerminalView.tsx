@@ -4050,6 +4050,7 @@ export function PosTerminalView({
                       paperSize={activeFiscalCompany.ticketPaperSize}
                       companyName={activeFiscalCompany.tradeName || activeFiscalCompany.businessName}
                       legalBusinessName={activeFiscalCompany.businessName}
+                      logoUrl={activeFiscalCompany.logoUrl}
                       ruc={activeFiscalCompany.ruc}
                       fiscalAddress={activeFiscalCompany.fiscalAddress}
                       phone={activeFiscalCompany.phone}
@@ -4088,6 +4089,7 @@ export function PosTerminalView({
                         void downloadReceiptPdf({
                           companyName: activeFiscalCompany.tradeName || activeFiscalCompany.businessName,
                           legalBusinessName: activeFiscalCompany.businessName,
+                          logoUrl: activeFiscalCompany.logoUrl,
                           ruc: activeFiscalCompany.ruc,
                           fiscalAddress: activeFiscalCompany.fiscalAddress,
                           phone: activeFiscalCompany.phone,
@@ -4212,6 +4214,7 @@ export function PosTerminalView({
                     paperSize={receiptCompany.ticketPaperSize}
                     companyName={receiptName}
                     legalBusinessName={receiptSale.emitterBusinessName || receiptCompany.businessName}
+                    logoUrl={receiptCompany.logoUrl}
                     ruc={receiptRuc}
                     fiscalAddress={receiptCompany.fiscalAddress}
                     phone={receiptCompany.phone}
@@ -4303,6 +4306,7 @@ export function PosTerminalView({
                   void downloadReceiptPdf({
                     companyName: receiptName,
                     legalBusinessName: receiptSale.emitterBusinessName || receiptCompany.businessName,
+                    logoUrl: receiptCompany.logoUrl,
                     ruc: receiptRuc,
                     fiscalAddress: receiptCompany.fiscalAddress,
                     phone: receiptCompany.phone,

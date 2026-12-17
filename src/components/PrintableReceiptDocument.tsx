@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { formatPEN } from '../lib/firestoreErrors.ts';
+import { isDisplayableProductImage } from '../lib/imageUtils.ts';
 import type { TicketPaperSize, TicketTemplateId } from '../types/erp.ts';
 import { SunatQrCode } from './SunatQrCode.tsx';
 
@@ -71,6 +72,7 @@ export interface PrintableReceiptDocumentProps {
   enablePrintPageRule?: boolean;
   companyName: string;
   legalBusinessName?: string;
+  logoUrl?: string;
   ruc: string;
   fiscalAddress?: string;
   phone?: string;
@@ -115,6 +117,7 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     enablePrintPageRule = false,
     companyName,
     legalBusinessName,
+    logoUrl,
     ruc,
     fiscalAddress,
     phone,
@@ -177,6 +180,11 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
     };
   }, [enablePrintPageRule, paperSize]);
 
+  const [logoFailed, setLogoFailed] = useState(false);
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logoUrl]);
+
   const is58 = paperSize === '58mm';
   const isA4 = paperSize === 'a4';
   const isCompact = template === 'compact';
@@ -203,9 +211,21 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
   const surchargePctLabel =
     typeof cardSurchargePercent === 'number' && cardSurchargePercent > 0 ? cardSurchargePercent : 5;
 
+  const cleanLogoUrl = (logoUrl || '').trim();
+  const hasLogo = !logoFailed && isDisplayableProductImage(cleanLogoUrl);
+  const legalLineText = (legalBusinessName || '').trim() || companyName.trim();
   const showLegalSubtitle =
-    legalBusinessName &&
-    legalBusinessName.trim().toUpperCase() !== companyName.trim().toUpperCase();
+    hasLogo ||
+    (Boolean(legalBusinessName) &&
+      legalBusinessName!.trim().toUpperCase() !== companyName.trim().toUpperCase());
+
+  const logoSizeClass = isA4
+    ? 'max-h-14 max-w-[210px]'
+    : is58
+      ? 'max-h-9 max-w-[140px]'
+      : isCompact
+        ? 'max-h-10 max-w-[165px]'
+        : 'max-h-12 max-w-[190px]';
 
   return (
     <div
@@ -217,9 +237,19 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
       {isDetailed && isA4 ? (
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b-2 border-black pb-3 mb-3">
           <div className="space-y-0.5 min-w-0">
-            <p className="font-bold text-base uppercase tracking-tight text-black">{companyName}</p>
+            {hasLogo ? (
+              <img
+                src={cleanLogoUrl}
+                alt={legalLineText}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className={`thermal-company-logo block mb-1.5 object-contain object-left ${logoSizeClass}`}
+              />
+            ) : (
+              <p className="font-bold text-base uppercase tracking-tight text-black">{companyName}</p>
+            )}
             {showLegalSubtitle && (
-              <p className="text-[11px] font-semibold uppercase text-black">{legalBusinessName}</p>
+              <p className="text-[11px] font-semibold uppercase text-black">{legalLineText}</p>
             )}
             {fiscalAddress && <p className="text-[11px] text-black">{fiscalAddress}</p>}
             <p className="text-[11px] text-black">
@@ -237,9 +267,19 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         </div>
       ) : isDetailed ? (
         <div className="text-center space-y-1 pb-2.5 mb-2 border-b-2 border-black">
-          <p className="font-bold text-sm uppercase leading-tight">{companyName}</p>
+          {hasLogo ? (
+            <img
+              src={cleanLogoUrl}
+              alt={legalLineText}
+              referrerPolicy="no-referrer"
+              onError={() => setLogoFailed(true)}
+              className={`thermal-company-logo block mx-auto mb-1 object-contain ${logoSizeClass}`}
+            />
+          ) : (
+            <p className="font-bold text-sm uppercase leading-tight">{companyName}</p>
+          )}
           {showLegalSubtitle && (
-            <p className="text-[10px] font-semibold uppercase">{legalBusinessName}</p>
+            <p className="text-[10px] font-semibold uppercase">{legalLineText}</p>
           )}
           {fiscalAddress && <p className="text-[10px]">{fiscalAddress}</p>}
           {(phone || email) && (
@@ -259,9 +299,19 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
         </div>
       ) : isModern ? (
         <div className="text-center space-y-1 pb-2.5 mb-2 border-b border-black">
-          <p className="font-bold text-sm uppercase tracking-wide">{companyName}</p>
+          {hasLogo ? (
+            <img
+              src={cleanLogoUrl}
+              alt={legalLineText}
+              referrerPolicy="no-referrer"
+              onError={() => setLogoFailed(true)}
+              className={`thermal-company-logo block mx-auto mb-1 object-contain ${logoSizeClass}`}
+            />
+          ) : (
+            <p className="font-bold text-sm uppercase tracking-wide">{companyName}</p>
+          )}
           {showLegalSubtitle && (
-            <p className="text-[10px] font-semibold uppercase">{legalBusinessName}</p>
+            <p className="text-[10px] font-semibold uppercase">{legalLineText}</p>
           )}
           <p className="font-mono font-bold text-[11px]">RUC: {ruc}</p>
           {fiscalAddress && <p className="text-[10px]">{fiscalAddress}</p>}
@@ -285,9 +335,19 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
             isCompact ? 'pb-1.5 mb-1.5 space-y-0.5' : 'pb-2.5 mb-2 space-y-0.5'
           }`}
         >
-          <p className="font-bold text-sm uppercase leading-tight">{companyName}</p>
-          {showLegalSubtitle && !isCompact && (
-            <p className="text-[10px] font-semibold uppercase">{legalBusinessName}</p>
+          {hasLogo ? (
+            <img
+              src={cleanLogoUrl}
+              alt={legalLineText}
+              referrerPolicy="no-referrer"
+              onError={() => setLogoFailed(true)}
+              className={`thermal-company-logo block mx-auto mb-1 object-contain ${logoSizeClass}`}
+            />
+          ) : (
+            <p className="font-bold text-sm uppercase leading-tight">{companyName}</p>
+          )}
+          {(hasLogo || (showLegalSubtitle && !isCompact)) && (
+            <p className="text-[10px] font-semibold uppercase">{legalLineText}</p>
           )}
           <p className="font-bold text-[11px]">RUC: {ruc}</p>
           {fiscalAddress && <p className="text-[10px] leading-tight">{fiscalAddress}</p>}

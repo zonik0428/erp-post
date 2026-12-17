@@ -8,6 +8,7 @@ import type { TicketPaperSize, TicketTemplateId } from '../types/erp.ts';
 export interface ReceiptPdfParams {
   companyName: string;
   legalBusinessName?: string;
+  logoUrl?: string;
   ruc: string;
   fiscalAddress?: string;
   phone?: string;
@@ -89,6 +90,50 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
       })
     : '';
 
+  const pdfLogo = await (async (): Promise<{
+    dataUrl: string;
+    width: number;
+    height: number;
+  } | null> => {
+    const src = (params.logoUrl || '').trim();
+    if (!src || typeof document === 'undefined') return null;
+    if (!/^https?:\/\//i.test(src) && !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(src)) {
+      return null;
+    }
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        const timeout = window.setTimeout(() => reject(new Error('timeout')), 2200);
+        if (/^https?:\/\//i.test(src)) {
+          el.crossOrigin = 'anonymous';
+        }
+        el.onload = () => {
+          window.clearTimeout(timeout);
+          resolve(el);
+        };
+        el.onerror = () => {
+          window.clearTimeout(timeout);
+          reject(new Error('logo-load-error'));
+        };
+        el.src = src;
+      });
+      const w = img.naturalWidth || img.width || 1;
+      const h = img.naturalHeight || img.height || 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const jpegUrl = canvas.toDataURL('image/jpeg', 0.9);
+      return { dataUrl: jpegUrl, width: w, height: h };
+    } catch {
+      return null;
+    }
+  })();
+
   const renderIntoDoc = (doc: jsPDF, draw: boolean): number => {
     let y = isA4 ? 14 : 6;
     const rightColWidth = isA4 ? 42 : is58 ? 16 : 22;
@@ -146,13 +191,27 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
 
     if (draw) doc.setTextColor(0, 0, 0);
 
-    addCentered(params.companyName.toUpperCase(), 9.5, true, 4.0);
-    if (
-      params.legalBusinessName &&
-      params.legalBusinessName.trim().toUpperCase() !== params.companyName.trim().toUpperCase() &&
-      !isCompact
-    ) {
-      addCentered(params.legalBusinessName.toUpperCase(), 7.5, true, 3.2);
+    const legalDisplay = (params.legalBusinessName || params.companyName).trim();
+    if (pdfLogo) {
+      const maxLogoW = is58 ? 34 : isA4 ? 58 : 46;
+      const maxLogoH = is58 ? 12 : isA4 ? 20 : 16;
+      const scale = Math.min(maxLogoW / pdfLogo.width, maxLogoH / pdfLogo.height);
+      const drawW = Math.max(8, pdfLogo.width * scale);
+      const drawH = Math.max(5, pdfLogo.height * scale);
+      if (draw) {
+        doc.addImage(pdfLogo.dataUrl, 'JPEG', (widthMm - drawW) / 2, y, drawW, drawH);
+      }
+      y += drawH + 3.2;
+      addCentered(legalDisplay.toUpperCase(), 7.8, true, 3.4);
+    } else {
+      addCentered(params.companyName.toUpperCase(), 9.5, true, 4.0);
+      if (
+        params.legalBusinessName &&
+        params.legalBusinessName.trim().toUpperCase() !== params.companyName.trim().toUpperCase() &&
+        !isCompact
+      ) {
+        addCentered(params.legalBusinessName.toUpperCase(), 7.5, true, 3.2);
+      }
     }
     addCentered(`RUC: ${params.ruc}`, 8.5, true, 3.6);
     if (params.fiscalAddress) {

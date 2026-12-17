@@ -609,7 +609,7 @@ service cloud.firestore {
           (
             docId == 'ui_preferences' &&
             request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeAnimation', 'updatedByUid', 'updatedAt']) &&
             request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
             request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
             (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
@@ -623,6 +623,9 @@ service cloud.firestore {
             (!('loginImageGlassUrl' in request.resource.data) || (request.resource.data.loginImageGlassUrl is string && request.resource.data.loginImageGlassUrl.size() <= 90000)) &&
             (!('loginImageSplitUrl' in request.resource.data) || (request.resource.data.loginImageSplitUrl is string && request.resource.data.loginImageSplitUrl.size() <= 90000)) &&
             (!('loginImageDarkUrl' in request.resource.data) || (request.resource.data.loginImageDarkUrl is string && request.resource.data.loginImageDarkUrl.size() <= 90000)) &&
+            (!('loginWelcomeEnabled' in request.resource.data) || request.resource.data.loginWelcomeEnabled is bool) &&
+            (!('loginWelcomeText' in request.resource.data) || (request.resource.data.loginWelcomeText is string && request.resource.data.loginWelcomeText.size() <= 120)) &&
+            (!('loginWelcomeAnimation' in request.resource.data) || request.resource.data.loginWelcomeAnimation in ['typing', 'fade_up', 'word_reveal', 'glow_slide']) &&
             request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
           )
         );

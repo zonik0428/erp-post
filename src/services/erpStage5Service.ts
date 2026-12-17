@@ -18,7 +18,9 @@ import { auth, db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   normalizeLoginDesign,
+  normalizeLoginWelcomeAnimation,
   sanitizeLoginImageUrl,
+  sanitizeLoginWelcomeText,
   writeLoginAppearanceCache,
 } from '../lib/loginAppearance.ts';
 import {
@@ -411,7 +413,10 @@ export function subscribeUiPreferences(
       typeof latestRemote.darkSidebarHoverHex === 'string' ||
       typeof latestRemote.sidebarBlurPx === 'number' ||
       typeof latestRemote.sidebarTransparency === 'number' ||
-      typeof latestRemote.loginDesign === 'string';
+      typeof latestRemote.loginDesign === 'string' ||
+      typeof latestRemote.loginWelcomeEnabled === 'boolean' ||
+      typeof latestRemote.loginWelcomeText === 'string' ||
+      typeof latestRemote.loginWelcomeAnimation === 'string';
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
       writeLoginAppearanceCache(latestRemote);
@@ -2410,7 +2415,7 @@ export async function saveCompanySettings(params: {
       phone: truncate(params.settings.phone, 30),
       email: truncate(params.settings.email, 160),
       ticketFooter: truncate(params.settings.ticketFooter, 300),
-      logoUrl: truncate(params.settings.logoUrl, 400),
+      logoUrl: truncate(params.settings.logoUrl, 60000),
       ticketTemplate: params.settings.ticketTemplate || 'classic',
       ticketPaperSize: params.settings.ticketPaperSize || '80mm',
       cardSurchargeEnabled,
@@ -2507,6 +2512,7 @@ export async function saveBranchCompanyAndTicket(params: {
   email: string;
   sunatEstablishmentCode: string;
   ticketFooter: string;
+  logoUrl?: string;
   ticketTemplate: TicketTemplateId;
   ticketPaperSize: TicketPaperSize;
   globalCompanyForMainSync?: CompanySettings;
@@ -2526,6 +2532,10 @@ export async function saveBranchCompanyAndTicket(params: {
   const cleanEmail = truncate(params.email, 160);
   const cleanEstCode = (params.sunatEstablishmentCode || '0000').replace(/\D/g, '').slice(0, 8) || '0000';
   const cleanFooter = truncate(params.ticketFooter, 300);
+  const resolvedLogoUrl =
+    params.logoUrl !== undefined
+      ? truncate(params.logoUrl, 60000)
+      : truncate(params.branch.logoUrl || params.globalCompanyForMainSync?.logoUrl || '', 60000);
 
   try {
     await updateDoc(doc(db, 'branches', params.branch.id), {
@@ -2538,6 +2548,7 @@ export async function saveBranchCompanyAndTicket(params: {
       email: cleanEmail,
       sunatEstablishmentCode: cleanEstCode,
       ticketFooter: cleanFooter,
+      logoUrl: resolvedLogoUrl,
       ticketTemplate: params.ticketTemplate,
       ticketPaperSize: params.ticketPaperSize,
       updatedAt: serverTimestamp(),
@@ -2552,7 +2563,7 @@ export async function saveBranchCompanyAndTicket(params: {
         phone: cleanPhone,
         email: cleanEmail,
         ticketFooter: cleanFooter,
-        logoUrl: truncate(params.globalCompanyForMainSync.logoUrl || '', 400),
+        logoUrl: resolvedLogoUrl,
         ticketTemplate: params.ticketTemplate,
         ticketPaperSize: params.ticketPaperSize,
         cardSurchargeEnabled: params.globalCompanyForMainSync.cardSurchargeEnabled !== false,
@@ -2656,12 +2667,18 @@ export async function saveUiPreferences(params: {
   const loginImageGlassUrl = sanitizeLoginImageUrl(params.prefs.loginImageGlassUrl);
   const loginImageSplitUrl = sanitizeLoginImageUrl(params.prefs.loginImageSplitUrl);
   const loginImageDarkUrl = sanitizeLoginImageUrl(params.prefs.loginImageDarkUrl);
+  const loginWelcomeEnabled = params.prefs.loginWelcomeEnabled !== false;
+  const loginWelcomeText = sanitizeLoginWelcomeText(params.prefs.loginWelcomeText);
+  const loginWelcomeAnimation = normalizeLoginWelcomeAnimation(params.prefs.loginWelcomeAnimation);
 
   writeLoginAppearanceCache({
     loginDesign,
     loginImageGlassUrl,
     loginImageSplitUrl,
     loginImageDarkUrl,
+    loginWelcomeEnabled,
+    loginWelcomeText,
+    loginWelcomeAnimation,
   });
 
   const effectiveUid = auth.currentUser?.uid || params.actorUid;
@@ -2687,6 +2704,9 @@ export async function saveUiPreferences(params: {
     loginImageGlassUrl,
     loginImageSplitUrl,
     loginImageDarkUrl,
+    loginWelcomeEnabled,
+    loginWelcomeText,
+    loginWelcomeAnimation,
     updatedByUid: effectiveUid,
     updatedAt: serverTimestamp(),
   };
@@ -2748,6 +2768,9 @@ export async function saveUiPreferences(params: {
           loginImageGlassUrl,
           loginImageSplitUrl,
           loginImageDarkUrl,
+          loginWelcomeEnabled,
+          loginWelcomeText,
+          loginWelcomeAnimation,
         });
       } catch (secondErr) {
         if (!isFirestorePermissionDenied(secondErr)) {
@@ -2770,6 +2793,9 @@ export async function saveUiPreferences(params: {
           loginImageGlassUrl,
           loginImageSplitUrl,
           loginImageDarkUrl,
+          loginWelcomeEnabled,
+          loginWelcomeText,
+          loginWelcomeAnimation,
         });
       }
     }
@@ -2797,6 +2823,8 @@ export async function saveUiPreferences(params: {
         posGridColumns,
         posCardSize,
         loginDesign,
+        loginWelcomeEnabled,
+        loginWelcomeAnimation,
         cloudSyncedAll,
       },
       result: 'success',

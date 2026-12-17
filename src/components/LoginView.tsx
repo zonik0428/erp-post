@@ -20,6 +20,7 @@ import {
   resolveLoginImage,
   type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
+import { AnimatedWelcomeText } from './AnimatedWelcomeText.tsx';
 
 type AuthPanelMode = 'login' | 'reset';
 
@@ -378,9 +379,23 @@ export function LoginView() {
     ? 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-slate-950 bg-emerald-400 rounded-xl hover:bg-emerald-300 active:scale-[0.985] disabled:opacity-75 transition-all shadow-lg shadow-emerald-500/20 cursor-pointer whitespace-nowrap'
     : 'relative overflow-hidden w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-slate-900 rounded-xl hover:bg-slate-800 active:scale-[0.985] disabled:opacity-75 transition-all shadow-md shadow-slate-900/15 cursor-pointer whitespace-nowrap';
 
+  const renderWelcomeMessage = (variant: 'light_card' | 'split_panel' | 'dark_card') => {
+    if (!loginAppearance.loginWelcomeEnabled || panelMode !== 'login') return null;
+    return (
+      <AnimatedWelcomeText
+        text={loginAppearance.loginWelcomeText}
+        animation={loginAppearance.loginWelcomeAnimation}
+        variant={variant}
+        replayKey={`${design}-${loginAppearance.loginWelcomeAnimation}-${loginAppearance.loginWelcomeText}`}
+        className={variant === 'split_panel' ? 'mb-2.5' : 'mt-1.5'}
+      />
+    );
+  };
+
   const renderFormBody = () => (
     <>
       <div className={design === 'split_photo' ? 'mb-6' : 'mb-6 text-center'}>
+        {design === 'split_photo' && renderWelcomeMessage('split_panel')}
         <h2
           className={`text-xl font-semibold tracking-tight ${
             isDarkDesign ? '!text-white' : 'text-slate-900'
@@ -655,6 +670,7 @@ export function LoginView() {
             <p className="text-[11px] font-medium tracking-wide text-emerald-300/90">
               Importaciones Verónica Valladares
             </p>
+            {renderWelcomeMessage('dark_card')}
           </div>
 
           {renderFormBody()}
@@ -711,6 +727,7 @@ export function LoginView() {
           <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Importaciones Verónica Valladares
           </p>
+          {renderWelcomeMessage('light_card')}
         </div>
 
         {renderFormBody()}

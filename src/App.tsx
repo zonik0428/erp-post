@@ -1229,7 +1229,7 @@ function ErpWorkspace() {
     prevScreenStateRef.current = screenState;
     if (prev !== 'ready' && prev !== 'loading' && screenState === 'ready') {
       setShowWelcomeTransition(true);
-      const timer = window.setTimeout(() => setShowWelcomeTransition(false), 720);
+      const timer = window.setTimeout(() => setShowWelcomeTransition(false), 300);
       return () => window.clearTimeout(timer);
     }
     if (screenState !== 'ready') {

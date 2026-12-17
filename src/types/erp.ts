@@ -1008,6 +1008,7 @@ export type UiBorderRadius = 'sharp' | 'standard' | 'rounded';
 export type UiPosGridColumns = 'auto' | '3' | '4' | '5' | '6';
 export type UiPosCardSize = 'compact' | 'standard' | 'large';
 export type UiLoginDesign = 'glass_blur' | 'split_photo' | 'dark_aurora';
+export type UiLoginWelcomeAnimation = 'typing' | 'fade_up' | 'word_reveal' | 'glow_slide';
 
 export interface UiPreferences {
   accentColor: UiAccentColor;
@@ -1030,6 +1031,9 @@ export interface UiPreferences {
   loginImageGlassUrl?: string;
   loginImageSplitUrl?: string;
   loginImageDarkUrl?: string;
+  loginWelcomeEnabled?: boolean;
+  loginWelcomeText?: string;
+  loginWelcomeAnimation?: UiLoginWelcomeAnimation;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
 }
@@ -1055,6 +1059,9 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   loginImageGlassUrl: '',
   loginImageSplitUrl: '',
   loginImageDarkUrl: '',
+  loginWelcomeEnabled: true,
+  loginWelcomeText: 'Hola, es un gusto verte de nuevo',
+  loginWelcomeAnimation: 'typing',
 };
 
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'> = {

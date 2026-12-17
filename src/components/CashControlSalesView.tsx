@@ -3286,6 +3286,7 @@ export function CashControlSalesView({
                   paperSize={resolvedSaleCompany.ticketPaperSize}
                   companyName={saleHeaderName}
                   legalBusinessName={previewSale.emitterBusinessName || resolvedSaleCompany.businessName}
+                  logoUrl={resolvedSaleCompany.logoUrl}
                   ruc={saleRuc}
                   fiscalAddress={resolvedSaleCompany.fiscalAddress}
                   phone={resolvedSaleCompany.phone}
@@ -3365,6 +3366,7 @@ export function CashControlSalesView({
                   void downloadReceiptPdf({
                     companyName: saleHeaderName,
                     legalBusinessName: previewSale.emitterBusinessName || resolvedSaleCompany.businessName,
+                    logoUrl: resolvedSaleCompany.logoUrl,
                     ruc: saleRuc,
                     fiscalAddress: resolvedSaleCompany.fiscalAddress,
                     phone: resolvedSaleCompany.phone,
@@ -3507,6 +3509,7 @@ export function CashControlSalesView({
                   paperSize={resolvedDoc.ticketPaperSize}
                   companyName={docDisplayName}
                   legalBusinessName={docLegalName}
+                  logoUrl={resolvedDoc.logoUrl}
                   ruc={docRuc}
                   fiscalAddress={resolvedDoc.fiscalAddress}
                   phone={resolvedDoc.phone}
@@ -3642,6 +3645,7 @@ export function CashControlSalesView({
                   void downloadReceiptPdf({
                     companyName: docBusinessName,
                     legalBusinessName: previewSunatDoc.emitterBusinessName || resolvedDoc.businessName,
+                    logoUrl: resolvedDoc.logoUrl,
                     ruc: docRuc,
                     fiscalAddress: resolvedDoc.fiscalAddress,
                     phone: resolvedDoc.phone,
