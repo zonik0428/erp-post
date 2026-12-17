@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
-import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
+import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
 import {
   saveProduct,
 } from '../services/erpStage3Service.ts';
@@ -226,8 +226,8 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     setQpImageBusy(true);
     setQpError(null);
     try {
-      const dataUrl = await compressImageFileToDataUrl(file);
-      setQpImageUrl(dataUrl);
+      const savedUrl = await uploadImageAsset({ file, folder: 'products' });
+      setQpImageUrl(savedUrl);
     } catch (err) {
       setQpError(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
     } finally {

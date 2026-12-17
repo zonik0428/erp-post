@@ -36,7 +36,7 @@ import {
   useUiSettings,
 } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
-import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
+import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
 import {
   DEFAULT_LOGIN_SUPPORT_TEXT,
   DEFAULT_LOGIN_WELCOME_TEXT,
@@ -614,8 +614,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setLoginImageError(null);
     setUploadingLoginDesign(design);
     try {
-      const dataUrl = await compressImageFileToDataUrl(file, 900, 80000);
-      setUiForm((prev) => ({ ...prev, [field]: dataUrl }));
+      const savedUrl = await uploadImageAsset({ file, folder: 'login' });
+      setUiForm((prev) => ({ ...prev, [field]: savedUrl }));
     } catch (err) {
       setLoginImageError(extractReadableError(err));
     } finally {
@@ -628,8 +628,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setTicketLogoError(null);
     setUploadingTicketLogo(true);
     try {
-      const dataUrl = await compressImageFileToDataUrl(file, 420, 48000);
-      setBranchTicketForm((prev) => ({ ...prev, logoUrl: dataUrl }));
+      const savedUrl = await uploadImageAsset({ file, folder: 'logos' });
+      setBranchTicketForm((prev) => ({ ...prev, logoUrl: savedUrl }));
     } catch (err) {
       setTicketLogoError(extractReadableError(err));
     } finally {
@@ -1818,7 +1818,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                         <input
                           type="url"
                           disabled={!canEdit}
-                          value={customValue.startsWith('data:') ? '' : customValue}
+                          value={
+                            customValue.startsWith('data:') || customValue.startsWith('/api/media/')
+                              ? ''
+                              : customValue
+                          }
                           onChange={(e) => {
                             const val = e.target.value;
                             setUiForm((p) => ({
@@ -1827,7 +1831,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                             }));
                           }}
                           placeholder={
-                            customValue.startsWith('data:')
+                            customValue.startsWith('data:') || customValue.startsWith('/api/media/')
                               ? 'Foto subida desde tu equipo'
                               : 'O pega URL https://...'
                           }
@@ -2879,13 +2883,17 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     type="url"
                     disabled={!canEdit}
                     value={
-                      branchTicketForm.logoUrl.startsWith('data:') ? '' : branchTicketForm.logoUrl
+                      branchTicketForm.logoUrl.startsWith('data:') ||
+                      branchTicketForm.logoUrl.startsWith('/api/media/')
+                        ? ''
+                        : branchTicketForm.logoUrl
                     }
                     onChange={(e) =>
                       setBranchTicketForm((p) => ({ ...p, logoUrl: e.target.value.trim() }))
                     }
                     placeholder={
-                      branchTicketForm.logoUrl.startsWith('data:')
+                      branchTicketForm.logoUrl.startsWith('data:') ||
+                      branchTicketForm.logoUrl.startsWith('/api/media/')
                         ? 'Logo subido desde tu PC (haz clic en "Guardar diseño" para aplicar)'
                         : 'O pega URL https://... del logo'
                     }

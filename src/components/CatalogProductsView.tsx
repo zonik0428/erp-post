@@ -37,7 +37,7 @@ import {
   type BarcodeLabelItem,
 } from '../lib/barcodeLabels.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
-import { compressImageFileToDataUrl, isDisplayableProductImage } from '../lib/imageUtils.ts';
+import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
 import {
   batchDeleteUnusedProducts,
   batchSetProductsActive,
@@ -980,8 +980,8 @@ export function CatalogProductsView({
     setPImageProcessing(true);
     setFeedback(null);
     try {
-      const dataUrl = await compressImageFileToDataUrl(file);
-      setPImageUrl(dataUrl);
+      const savedUrl = await uploadImageAsset({ file, folder: 'products' });
+      setPImageUrl(savedUrl);
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
     } finally {
@@ -2706,10 +2706,14 @@ export function CatalogProductsView({
                   </div>
                   <input
                     type="text"
-                    value={pImageUrl.startsWith('data:image/') ? '' : pImageUrl}
+                    value={
+                      pImageUrl.startsWith('data:image/') || pImageUrl.startsWith('/api/media/')
+                        ? ''
+                        : pImageUrl
+                    }
                     onChange={(e) => setPImageUrl(e.target.value)}
                     placeholder={
-                      pImageUrl.startsWith('data:image/')
+                      pImageUrl.startsWith('data:image/') || pImageUrl.startsWith('/api/media/')
                         ? 'Imagen cargada desde tu equipo (lista para guardar)'
                         : 'O pega una URL externa https://...'
                     }

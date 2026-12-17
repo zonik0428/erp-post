@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -268,10 +269,213 @@ async function queryApisPeru(
   };
 }
 
+function resolvePersistentDataDir(): string {
+  const candidates = [
+    (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim(),
+    '/data',
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {
+      // Continuar con el siguiente candidato si no es escribible
+    }
+  }
+
+  const localDir = path.resolve(__dirname, '.data');
+  fs.mkdirSync(localDir, { recursive: true });
+  return localDir;
+}
+
+const DATA_ROOT = resolvePersistentDataDir();
+const MEDIA_ROOT = path.join(DATA_ROOT, 'media');
+const SUNAT_XML_DIR = path.join(DATA_ROOT, 'sunat', 'xml');
+const SUNAT_CDR_DIR = path.join(DATA_ROOT, 'sunat', 'cdr');
+const ALLOWED_MEDIA_FOLDERS = new Set(['products', 'logos', 'login']);
+
+for (const sub of ['products', 'logos', 'login']) {
+  fs.mkdirSync(path.join(MEDIA_ROOT, sub), { recursive: true });
+}
+fs.mkdirSync(SUNAT_XML_DIR, { recursive: true });
+fs.mkdirSync(SUNAT_CDR_DIR, { recursive: true });
+
+function verifyImageMagicBytes(mime: string, buf: Buffer): string | null {
+  if (buf.length < 12) return null;
+  if (mime === 'image/jpeg' || mime === 'image/jpg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff ? 'jpg' : null;
+  }
+  if (mime === 'image/png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 ? 'png' : null;
+  }
+  if (mime === 'image/webp') {
+    const riff = buf.subarray(0, 4).toString('ascii') === 'RIFF';
+    const webp = buf.subarray(8, 12).toString('ascii') === 'WEBP';
+    return riff && webp ? 'webp' : null;
+  }
+  return null;
+}
+
+function saveSunatDiskFile(
+  kind: 'xml' | 'cdr',
+  baseName: string,
+  base64Content: string
+): string {
+  const cleanB64 = (base64Content || '').trim();
+  if (!cleanB64) return '';
+  try {
+    const raw = Buffer.from(cleanB64, 'base64');
+    if (raw.length === 0) return '';
+    const safeStem = baseName.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'doc';
+    const ext = kind === 'xml' ? (raw[0] === 0x1f && raw[1] === 0x8b ? 'xml.gz' : 'xml') : 'zip';
+    const fileName = `${safeStem}.${ext}`;
+    const targetDir = kind === 'xml' ? SUNAT_XML_DIR : SUNAT_CDR_DIR;
+    const resolved = path.resolve(targetDir, fileName);
+    if (!resolved.startsWith(targetDir + path.sep)) return '';
+    fs.writeFileSync(resolved, raw);
+    return `/api/sunat/file?kind=${kind}&name=${encodeURIComponent(fileName)}`;
+  } catch (err) {
+    console.error(`Error guardando archivo SUNAT ${kind} en disco:`, err);
+    return '';
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use('/api/media/upload', express.json({ limit: '1500kb' }));
   app.use(express.json({ limit: '64kb' }));
+
+  app.post('/api/media/upload', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const uid = await verifyFirebaseAuthHeader(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: 'Sesión no válida. Vuelve a iniciar sesión para subir imágenes.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      folder?: unknown;
+      dataUrl?: unknown;
+    };
+
+    const folder = typeof body.folder === 'string' ? body.folder.trim().toLowerCase() : '';
+    if (!ALLOWED_MEDIA_FOLDERS.has(folder)) {
+      res.status(400).json({ ok: false, error: 'Carpeta de destino inválida.' });
+      return;
+    }
+
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl.trim() : '';
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
+    if (!match) {
+      res.status(400).json({ ok: false, error: 'Formato de imagen inválido. Usa JPG, PNG o WebP.' });
+      return;
+    }
+
+    const mime = match[1].toLowerCase();
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length === 0 || buf.length > 900_000) {
+      res.status(413).json({ ok: false, error: 'La imagen comprimida supera el máximo permitido (900 KB).' });
+      return;
+    }
+
+    const ext = verifyImageMagicBytes(mime, buf);
+    if (!ext) {
+      res.status(400).json({ ok: false, error: 'El contenido del archivo no coincide con una imagen válida.' });
+      return;
+    }
+
+    const folderDir = path.resolve(MEDIA_ROOT, folder);
+    const fileName = `img_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const resolvedFile = path.resolve(folderDir, fileName);
+    if (!resolvedFile.startsWith(folderDir + path.sep)) {
+      res.status(400).json({ ok: false, error: 'Ruta de guardado inválida.' });
+      return;
+    }
+
+    try {
+      fs.writeFileSync(resolvedFile, buf);
+      res.json({ ok: true, url: `/api/media/${folder}/${fileName}`, bytes: buf.length });
+    } catch (err) {
+      console.error('Error guardando imagen en volumen persistente:', err);
+      res.status(500).json({ ok: false, error: 'No se pudo guardar la imagen en el disco del servidor.' });
+    }
+  });
+
+  app.get('/api/media/:folder/:fileName', (req: Request, res: Response) => {
+    const folder = typeof req.params.folder === 'string' ? req.params.folder.trim().toLowerCase() : '';
+    const fileName = typeof req.params.fileName === 'string' ? req.params.fileName.trim() : '';
+
+    if (!ALLOWED_MEDIA_FOLDERS.has(folder)) {
+      res.status(404).end();
+      return;
+    }
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}\.(webp|jpg|jpeg|png)$/i.test(fileName)) {
+      res.status(404).end();
+      return;
+    }
+
+    const folderDir = path.resolve(MEDIA_ROOT, folder);
+    const resolvedFile = path.resolve(folderDir, fileName);
+    if (!resolvedFile.startsWith(folderDir + path.sep) || !fs.existsSync(resolvedFile)) {
+      res.status(404).end();
+      return;
+    }
+
+    const ext = path.extname(fileName).toLowerCase();
+    const mime =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : 'image/webp';
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolvedFile);
+  });
+
+  app.get('/api/sunat/file', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const uid = await verifyFirebaseAuthHeader(req.headers.authorization);
+    if (!uid) {
+      res.status(401).json({ ok: false, error: 'Sesión no válida.' });
+      return;
+    }
+
+    const kind = typeof req.query.kind === 'string' ? req.query.kind.trim().toLowerCase() : '';
+    const fileName = typeof req.query.name === 'string' ? req.query.name.trim() : '';
+
+    if (kind !== 'xml' && kind !== 'cdr') {
+      res.status(400).json({ ok: false, error: 'Tipo de archivo inválido.' });
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{3,80}\.(xml\.gz|xml|zip)$/.test(fileName)) {
+      res.status(400).json({ ok: false, error: 'Nombre de archivo inválido.' });
+      return;
+    }
+
+    const targetDir = path.resolve(kind === 'xml' ? SUNAT_XML_DIR : SUNAT_CDR_DIR);
+    const resolvedFile = path.resolve(targetDir, fileName);
+    if (!resolvedFile.startsWith(targetDir + path.sep) || !fs.existsSync(resolvedFile)) {
+      res.status(404).json({ ok: false, error: 'El archivo ya no se encuentra en el servidor.' });
+      return;
+    }
+
+    const mime =
+      fileName.endsWith('.zip')
+        ? 'application/zip'
+        : fileName.endsWith('.xml.gz')
+          ? 'application/gzip'
+          : 'application/xml; charset=utf-8';
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(resolvedFile);
+  });
 
   app.get('/api/lookup-document', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -596,8 +800,21 @@ async function startServer() {
         return;
       }
 
+      const directObj = body.directPayload as Record<string, unknown>;
+      const directComp = (directObj.company && typeof directObj.company === 'object'
+        ? directObj.company
+        : {}) as Record<string, unknown>;
+      const rucStem = String(directComp.ruc || process.env.SUNAT_RUC || '00000000000').replace(/\D/g, '').slice(0, 11) || 'doc';
+      const seriesStem = String(directObj.series || 'DOC').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8) || 'DOC';
+      const corrStem = String(directObj.correlative || '0').replace(/\D/g, '').slice(0, 10) || '0';
+      const uniqStem = `${rucStem}-${seriesStem}-${corrStem}-${Date.now().toString(36)}`;
+
+      const rawXmlB64 = typeof directResult.xmlBase64 === 'string' ? directResult.xmlBase64 : '';
+      const rawCdrB64 = typeof directResult.cdrBase64 === 'string' ? directResult.cdrBase64 : '';
+
       if (!directResult.ok) {
         const msg = normalizeText(directResult.pseMessage || directResult.error, 290) || 'Error al enviar a SUNAT.';
+        const savedXmlUrl = rawXmlB64 ? saveSunatDiskFile('xml', uniqStem, rawXmlB64) : '';
         res.status(200).json({
           ok: false,
           acceptedBySunat: false,
@@ -606,14 +823,17 @@ async function startServer() {
           pseMessage: msg,
           hash: normalizeText(directResult.hash, 128),
           qrCodeString: normalizeText(directResult.qrCodeString, 600),
-          xmlBase64: typeof directResult.xmlBase64 === 'string' ? directResult.xmlBase64.slice(0, 60000) : '',
+          xmlBase64: savedXmlUrl ? '' : rawXmlB64.slice(0, 60000),
           cdrBase64: '',
           pdfUrl: '',
-          xmlUrl: '',
+          xmlUrl: savedXmlUrl,
           cdrUrl: '',
         });
         return;
       }
+
+      const savedXmlUrl = rawXmlB64 ? saveSunatDiskFile('xml', uniqStem, rawXmlB64) : '';
+      const savedCdrUrl = rawCdrB64 ? saveSunatDiskFile('cdr', `R-${uniqStem}`, rawCdrB64) : '';
 
       res.json({
         ok: true,
@@ -623,11 +843,11 @@ async function startServer() {
         pseMessage: normalizeText(directResult.pseMessage, 290) || 'Aceptado directamente por SUNAT.',
         hash: normalizeText(directResult.hash, 128),
         qrCodeString: normalizeText(directResult.qrCodeString, 600),
-        xmlBase64: typeof directResult.xmlBase64 === 'string' ? directResult.xmlBase64.slice(0, 60000) : '',
-        cdrBase64: typeof directResult.cdrBase64 === 'string' ? directResult.cdrBase64.slice(0, 40000) : '',
+        xmlBase64: savedXmlUrl ? '' : rawXmlB64.slice(0, 60000),
+        cdrBase64: savedCdrUrl ? '' : rawCdrB64.slice(0, 40000),
         pdfUrl: '',
-        xmlUrl: '',
-        cdrUrl: '',
+        xmlUrl: savedXmlUrl,
+        cdrUrl: savedCdrUrl,
       });
       return;
     }

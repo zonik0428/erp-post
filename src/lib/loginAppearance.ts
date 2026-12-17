@@ -1,6 +1,7 @@
 import defaultShowroomBg from '../assets/images/login_default_showroom_bg_1797439470186.jpg';
 import defaultFacadeSplit from '../assets/images/login_default_facade_split_1797439470564.jpg';
 import defaultEmblemBadge from '../assets/images/login_default_emblem_badge_1797439472436.jpg';
+import { isSafeStoredMediaPath } from './imageUtils.ts';
 import type { UiLoginDesign, UiLoginWelcomeAnimation, UiPreferences } from '../types/erp.ts';
 
 export const LOGIN_APPEARANCE_CACHE_KEY = 'erp_login_appearance_cache_v1';
@@ -199,6 +200,7 @@ export function sanitizeLoginImageUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_LOGIN_IMAGE_URL_LENGTH) return '';
+  if (isSafeStoredMediaPath(trimmed)) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return trimmed;
   return '';

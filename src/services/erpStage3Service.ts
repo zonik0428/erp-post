@@ -26,6 +26,7 @@ import { readSheet } from 'read-excel-file/browser';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
+import { isSafeStoredMediaPath } from '../lib/imageUtils.ts';
 import type {
   Branch,
   BranchProductConfig,
@@ -96,6 +97,9 @@ function parseOptionalInt(raw: string, fallback: number): number {
 export function normalizeSafeImageUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (isSafeStoredMediaPath(trimmed)) {
+    return trimmed;
+  }
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     if (trimmed.length > 60000) {
       throw new Error('La imagen seleccionada supera el tamaño máximo permitido.');
@@ -2091,7 +2095,7 @@ export async function parseProductsSpreadsheetFile(
       rowError = 'Precio de venta inválido';
     else if (!initialStockValid) rowError = 'Stock inicial inválido (debe ser >= 0)';
     else if (!warehouseValid) rowError = `Almacén "${warehouseInput}" no encontrado`;
-    else if (rawImg && !/^https?:\/\//i.test(rawImg))
+    else if (rawImg && !/^https?:\/\//i.test(rawImg) && !isSafeStoredMediaPath(rawImg))
       rowError = 'URL de imagen debe iniciar con http(s)://';
 
     results.push({

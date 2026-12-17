@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { formatLimaDateTime, formatPEN } from './firestoreErrors.ts';
+import { isSafeStoredMediaPath } from './imageUtils.ts';
 import type { CashReportFormat, CashSessionReportData } from './cashSessionReports.ts';
 
 import type { TicketPaperSize, TicketTemplateId } from '../types/erp.ts';
@@ -97,7 +98,11 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
   } | null> => {
     const src = (params.logoUrl || '').trim();
     if (!src || typeof document === 'undefined') return null;
-    if (!/^https?:\/\//i.test(src) && !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(src)) {
+    if (
+      !isSafeStoredMediaPath(src) &&
+      !(/^https?:\/\//i.test(src)) &&
+      !(/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(src))
+    ) {
       return null;
     }
     try {

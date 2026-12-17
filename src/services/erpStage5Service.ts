@@ -1721,7 +1721,7 @@ async function sendPayloadToSunatProxy(params: {
       pseMessage: truncate(errMsg, 300),
       pseHash: truncate(body.hash || params.fallbackHash, 128),
       pdfUrl: '',
-      xmlUrl: '',
+      xmlUrl: truncate(body.xmlUrl || '', 500),
       cdrUrl: '',
       qrCodeString: truncate(body.qrCodeString || '', 600),
       xmlBase64: (body.xmlBase64 || '').slice(0, 60000),

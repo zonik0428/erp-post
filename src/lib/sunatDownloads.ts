@@ -1,4 +1,5 @@
 import type { Timestamp } from 'firebase/firestore';
+import { auth } from './firebase.ts';
 
 function base64ToUint8Array(b64: string): Uint8Array<ArrayBuffer> {
   const clean = b64.trim();
@@ -22,8 +23,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function downloadXmlFromGzipBase64(xmlBase64: string, filename: string): Promise<void> {
-  const bytes = base64ToUint8Array(xmlBase64);
+export async function downloadXmlBytes(bytes: Uint8Array<ArrayBuffer>, filename: string): Promise<void> {
   const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
 
   if (isGzip && typeof DecompressionStream !== 'undefined') {
@@ -45,8 +45,41 @@ export async function downloadXmlFromGzipBase64(xmlBase64: string, filename: str
   );
 }
 
+export async function downloadXmlFromGzipBase64(xmlBase64: string, filename: string): Promise<void> {
+  const bytes = base64ToUint8Array(xmlBase64);
+  await downloadXmlBytes(bytes, filename);
+}
+
 export function downloadZipFromBase64(cdrBase64: string, filename: string): void {
   const bytes = base64ToUint8Array(cdrBase64);
+  triggerBlobDownload(new Blob([bytes], { type: 'application/zip' }), filename);
+}
+
+export async function downloadStoredSunatFile(
+  url: string,
+  filename: string,
+  kind: 'xml' | 'cdr'
+): Promise<void> {
+  if (!url.startsWith('/api/sunat/file?')) {
+    throw new Error('Ruta de archivo SUNAT inválida.');
+  }
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('Sesión expirada. Vuelve a iniciar sesión para descargar este archivo.');
+  }
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!resp.ok) {
+    throw new Error('No se pudo descargar el archivo SUNAT desde el servidor.');
+  }
+  const arrayBuf = await resp.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuf);
+  if (kind === 'xml') {
+    await downloadXmlBytes(bytes, filename);
+    return;
+  }
   triggerBlobDownload(new Blob([bytes], { type: 'application/zip' }), filename);
 }
 

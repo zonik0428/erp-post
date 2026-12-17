@@ -34,6 +34,7 @@ import {
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import {
   buildFallbackSunatQrString,
+  downloadStoredSunatFile,
   downloadXmlFromGzipBase64,
   downloadZipFromBase64,
 } from '../lib/sunatDownloads.ts';
@@ -2487,6 +2488,24 @@ export function CashControlSalesView({
                               >
                                 XML
                               </a>
+                            ) : d.xmlUrl && d.xmlUrl.startsWith('/api/sunat/file?') ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void downloadStoredSunatFile(
+                                    d.xmlUrl!,
+                                    `${effectiveDocRuc}-${d.fullNumber}.xml`,
+                                    'xml'
+                                  ).catch((err) =>
+                                    setFeedback({ type: 'err', text: extractReadableError(err) })
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                title="Descargar XML firmado UBL 2.1"
+                              >
+                                <Download className="w-3 h-3" />
+                                XML
+                              </button>
                             ) : d.xmlBase64 ? (
                               <button
                                 type="button"
@@ -2514,6 +2533,24 @@ export function CashControlSalesView({
                               >
                                 CDR
                               </a>
+                            ) : d.cdrUrl && d.cdrUrl.startsWith('/api/sunat/file?') ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void downloadStoredSunatFile(
+                                    d.cdrUrl!,
+                                    `R-${effectiveDocRuc}-${d.fullNumber}.zip`,
+                                    'cdr'
+                                  ).catch((err) =>
+                                    setFeedback({ type: 'err', text: extractReadableError(err) })
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 rounded text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                title="Descargar Constancia de Recepción (CDR .zip)"
+                              >
+                                <Download className="w-3 h-3" />
+                                CDR
+                              </button>
                             ) : d.cdrBase64 ? (
                               <button
                                 type="button"
@@ -3549,17 +3586,27 @@ export function CashControlSalesView({
             })()}
 
             <div className="flex flex-wrap justify-end gap-2 print:hidden">
-              {previewSunatDoc.xmlBase64 && (
+              {(previewSunatDoc.xmlUrl?.startsWith('/api/sunat/file?') || previewSunatDoc.xmlBase64) && (
                 <button
                   type="button"
                   onClick={() => {
                     const docRuc =
                       previewSunatDoc.emitterRuc ||
                       resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company.ruc;
-                    void downloadXmlFromGzipBase64(
-                      previewSunatDoc.xmlBase64!,
-                      `${docRuc}-${previewSunatDoc.fullNumber}.xml`
-                    );
+                    if (previewSunatDoc.xmlUrl?.startsWith('/api/sunat/file?')) {
+                      void downloadStoredSunatFile(
+                        previewSunatDoc.xmlUrl,
+                        `${docRuc}-${previewSunatDoc.fullNumber}.xml`,
+                        'xml'
+                      ).catch((err) =>
+                        setFeedback({ type: 'err', text: extractReadableError(err) })
+                      );
+                    } else if (previewSunatDoc.xmlBase64) {
+                      void downloadXmlFromGzipBase64(
+                        previewSunatDoc.xmlBase64,
+                        `${docRuc}-${previewSunatDoc.fullNumber}.xml`
+                      );
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                 >
@@ -3567,17 +3614,27 @@ export function CashControlSalesView({
                   XML
                 </button>
               )}
-              {previewSunatDoc.cdrBase64 && (
+              {(previewSunatDoc.cdrUrl?.startsWith('/api/sunat/file?') || previewSunatDoc.cdrBase64) && (
                 <button
                   type="button"
                   onClick={() => {
                     const docRuc =
                       previewSunatDoc.emitterRuc ||
                       resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company.ruc;
-                    downloadZipFromBase64(
-                      previewSunatDoc.cdrBase64!,
-                      `R-${docRuc}-${previewSunatDoc.fullNumber}.zip`
-                    );
+                    if (previewSunatDoc.cdrUrl?.startsWith('/api/sunat/file?')) {
+                      void downloadStoredSunatFile(
+                        previewSunatDoc.cdrUrl,
+                        `R-${docRuc}-${previewSunatDoc.fullNumber}.zip`,
+                        'cdr'
+                      ).catch((err) =>
+                        setFeedback({ type: 'err', text: extractReadableError(err) })
+                      );
+                    } else if (previewSunatDoc.cdrBase64) {
+                      downloadZipFromBase64(
+                        previewSunatDoc.cdrBase64,
+                        `R-${docRuc}-${previewSunatDoc.fullNumber}.zip`
+                      );
+                    }
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                 >
