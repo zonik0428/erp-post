@@ -1344,6 +1344,7 @@ function ErpWorkspace() {
     profileIsSuperAdmin ||
     (roleReady &&
       (can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver')));
+  const canEditPosVentas = profileIsSuperAdmin || (roleReady && can('pos_ventas', 'editar'));
   const canViewCatalog =
     profileIsSuperAdmin || (roleReady && (can('productos', 'ver') || can('pos_ventas', 'crear')));
   const canViewCatalogOnly = profileIsSuperAdmin || (roleReady && can('productos', 'ver'));
@@ -1453,7 +1454,7 @@ function ErpWorkspace() {
       return;
     }
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const salesLimit = canAuthorizeOrReport ? 600 : 120;
+    const salesLimit = visitedTabs.reports ? 300 : canAuthorizeOrReport ? 200 : 80;
     return subscribeSales(
       profileIsSuperAdmin,
       branchScope,
@@ -1570,8 +1571,7 @@ function ErpWorkspace() {
     const needCustomers =
       workspaceReady &&
       ((Boolean(visitedTabs.pos) && canViewPosCreate) ||
-        (Boolean(visitedTabs.sales_cash) &&
-          (canAuthorizeOrReport || (roleReady && can('pos_ventas', 'editar')))));
+        (Boolean(visitedTabs.sales_cash) && (canAuthorizeOrReport || canEditPosVentas)));
     if (!needCustomers) {
       setCustomers([]);
       return;
@@ -1585,8 +1585,7 @@ function ErpWorkspace() {
     visitedTabs.sales_cash,
     canViewPosCreate,
     canAuthorizeOrReport,
-    roleReady,
-    can,
+    canEditPosVentas,
     profileIsSuperAdmin,
   ]);
 
@@ -1642,7 +1641,7 @@ function ErpWorkspace() {
       return;
     }
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const sunatLimit = canAuthorizeOrReport ? 600 : 150;
+    const sunatLimit = canAuthorizeOrReport ? 150 : 60;
     return subscribeSunatDocuments(
       profileIsSuperAdmin,
       branchScope,

@@ -133,8 +133,8 @@ export function subscribeCashSessions(
   }
 
   const q = hasGlobal
-    ? query(collection(db, path), orderBy('openedAt', 'desc'), limit(300))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(300));
+    ? query(collection(db, path), orderBy('openedAt', 'desc'), limit(120))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(120));
 
   return onSnapshot(
     q,
@@ -169,8 +169,8 @@ export function subscribeCashMovements(
   }
 
   const q = hasGlobal
-    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(250))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(250));
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(120))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(120));
 
   return onSnapshot(
     q,
@@ -208,7 +208,9 @@ export function subscribeSales(
 
   const q = hasGlobal
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(safeLimit))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
+    : scopes.length === 1
+      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(safeLimit))
+      : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
 
   return onSnapshot(
     q,
@@ -379,7 +381,12 @@ export async function openCashSession(params: {
   try {
     // Evitar únicamente duplicar turno abierto del MISMO usuario en la misma caja (acotado por branchCode para cumplir reglas)
     const branchSessionsSnap = await getDocs(
-      query(collection(db, 'cash_sessions'), where('branchCode', '==', params.branch.code), limit(300))
+      query(
+        collection(db, 'cash_sessions'),
+        where('branchCode', '==', params.branch.code),
+        orderBy('openedAt', 'desc'),
+        limit(30)
+      )
     );
     const hasOwnOpen = branchSessionsSnap.docs.some((snap) => {
       const data = snap.data() as Partial<CashSession>;
@@ -572,7 +579,12 @@ export async function closeCashSession(params: {
 
   try {
     const siblingSessionsSnap = await getDocs(
-      query(collection(db, 'cash_sessions'), where('branchCode', '==', params.session.branchCode), limit(300))
+      query(
+        collection(db, 'cash_sessions'),
+        where('branchCode', '==', params.session.branchCode),
+        orderBy('openedAt', 'desc'),
+        limit(30)
+      )
     );
     const remainingOpen = siblingSessionsSnap.docs
       .filter((d) => d.id !== params.session.id)

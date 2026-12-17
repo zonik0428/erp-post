@@ -900,8 +900,8 @@ export function subscribeAuditLogs(
 ): Unsubscribe {
   const path = 'audit_logs';
   const q = isAdminUser
-    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
-    : query(collection(db, path), where('actorUid', '==', uid), orderBy('createdAt', 'desc'), limit(50));
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(80))
+    : query(collection(db, path), where('actorUid', '==', uid), orderBy('createdAt', 'desc'), limit(40));
 
   return onSnapshot(
     q,

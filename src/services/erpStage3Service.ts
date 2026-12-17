@@ -481,10 +481,10 @@ export function subscribeInventoryMovements(
   }
 
   const q = hasGlobalScope
-    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(350))
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
     : scopes.length === 1
-      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(350))
-      : query(collection(db, path), where('branchCode', 'in', scopes), limit(350));
+      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(150))
+      : query(collection(db, path), where('branchCode', 'in', scopes), limit(150));
 
   return onSnapshot(
     q,

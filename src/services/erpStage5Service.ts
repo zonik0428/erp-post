@@ -284,7 +284,9 @@ export function subscribeSunatDocuments(
 
   const q = hasGlobal
     ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(safeLimit))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
+    : scopes.length === 1
+      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(safeLimit))
+      : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
 
   return onSnapshot(
     q,
