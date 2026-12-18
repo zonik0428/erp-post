@@ -3,6 +3,8 @@ import {
   Ban,
   CheckCircle2,
   Edit3,
+  Eye,
+  EyeOff,
   KeyRound,
   Plus,
   RefreshCw,
@@ -17,6 +19,7 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { normalizeUsername, validateUsernameFormat } from '../lib/authUtils.ts';
 import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
 import {
+  adminResetWorkerPassword,
   createStaffWorker,
   forceWorkerPasswordChange,
   getUserPrivatePII,
@@ -74,6 +77,9 @@ export function UsersManagementView({
   const [registerScope, setRegisterScope] = useState<string[]>(['CAJA-01']);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [userStatus, setUserStatus] = useState<UserStatus>('active');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [forceChangeAfterReset, setForceChangeAfterReset] = useState(true);
 
   // Modal PIN Supervisor
   const [pinModalUser, setPinModalUser] = useState<UserProfile | null>(null);
@@ -120,6 +126,9 @@ export function UsersManagementView({
     setRegisterScope(['CAJA-01']);
     setIsSuperAdmin(false);
     setUserStatus('active');
+    setResetNewPassword('');
+    setShowResetPassword(false);
+    setForceChangeAfterReset(true);
     setFeedback(null);
     setModalOpen(true);
   };
@@ -136,9 +145,13 @@ export function UsersManagementView({
     setRegisterScope(target.registerScope.length ? target.registerScope : ['ALL']);
     setIsSuperAdmin(target.isSuperAdmin);
     setUserStatus(target.status);
+    setResetNewPassword('');
+    setShowResetPassword(false);
+    setForceChangeAfterReset(true);
     setDni('');
     setPhone('');
     setNotes('');
+    setFeedback(null);
     setModalOpen(true);
     setLoadingPii(true);
     try {
@@ -175,6 +188,20 @@ export function UsersManagementView({
       return;
     }
 
+    if (editingUser && resetNewPassword.length > 0) {
+      if (
+        !resetNewPassword.trim() ||
+        resetNewPassword.length < 6 ||
+        resetNewPassword.length > 128
+      ) {
+        setFeedback({
+          type: 'error',
+          text: 'La nueva contraseña temporal debe tener entre 6 y 128 caracteres.',
+        });
+        return;
+      }
+    }
+
     setSaving(true);
     const selectedRole = roles.find((r) => r.id === roleId);
     const roleName = selectedRole?.name ?? roleId;
@@ -202,7 +229,45 @@ export function UsersManagementView({
             notes,
           },
         });
-        setFeedback({ type: 'success', text: `Accesos actualizados para ${fullName} (@${fmt.normalized}).` });
+
+        const shouldResetPwd =
+          Boolean(currentUser.isSuperAdmin) &&
+          editingUser.uid !== currentUser.uid &&
+          resetNewPassword.length > 0;
+
+        if (shouldResetPwd) {
+          try {
+            await adminResetWorkerPassword({
+              actorUid: currentUser.uid,
+              actorName: currentUser.fullName,
+              target: editingUser,
+              newPassword: resetNewPassword,
+              requirePasswordChange: forceChangeAfterReset,
+            });
+            setResetNewPassword('');
+            setFeedback({
+              type: 'success',
+              text: `Accesos y nueva contraseña temporal guardados para ${fullName} (@${fmt.normalized}).${
+                forceChangeAfterReset
+                  ? ' Al iniciar sesión deberá crear su propia clave.'
+                  : ''
+              }`,
+            });
+          } catch (pwdErr) {
+            setFeedback({
+              type: 'error',
+              text: `Se guardaron los accesos de ${fullName}, pero no se pudo cambiar la contraseña: ${extractReadableError(
+                pwdErr
+              )}`,
+            });
+            return;
+          }
+        } else {
+          setFeedback({
+            type: 'success',
+            text: `Accesos actualizados para ${fullName} (@${fmt.normalized}).`,
+          });
+        }
       } else {
         const res = await createStaffWorker({
           actorUid: currentUser.uid,
@@ -545,6 +610,11 @@ export function UsersManagementView({
             </div>
 
             <form onSubmit={handleSave} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+              {feedback?.type === 'error' && (
+                <div className="px-3.5 py-2.5 text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg">
+                  {feedback.text}
+                </div>
+              )}
               {loadingPii ? (
                 <p className="text-xs text-slate-500">Cargando datos personales aislados...</p>
               ) : (
@@ -668,6 +738,55 @@ export function UsersManagementView({
                   />
                   <span>Exigir cambio de contraseña en el primer ingreso</span>
                 </label>
+              )}
+
+              {editingUser && currentUser?.isSuperAdmin && editingUser.uid !== currentUser.uid && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-4 space-y-3">
+                  <div className="flex items-start gap-2.5">
+                    <KeyRound className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
+                    <div>
+                      <h3 className="text-xs font-semibold text-amber-950">
+                        Restablecer contraseña de acceso (opcional)
+                      </h3>
+                      <p className="text-[11px] text-amber-800 mt-0.5">
+                        Déjalo en blanco para conservar su clave actual. Si escribes una nueva, se cerrarán sus sesiones activas y deberá ingresar con esta clave temporal.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      autoComplete="new-password"
+                      placeholder="Nueva contraseña temporal (mínimo 6 caracteres)"
+                      className="w-full pr-10 px-3 py-2 text-sm bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword((prev) => !prev)}
+                      aria-label={showResetPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {showResetPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={forceChangeAfterReset}
+                      onChange={(e) => setForceChangeAfterReset(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-700 focus:ring-amber-600"
+                    />
+                    <span>
+                      Exigir que el usuario cambie esta contraseña por su propia clave al ingresar
+                    </span>
+                  </label>
+                </div>
               )}
 
               {/* Alcance por sedes */}

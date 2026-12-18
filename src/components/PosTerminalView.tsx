@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownCircle,
@@ -372,6 +372,7 @@ export function PosTerminalView({
 
   // Estado del catálogo y carrito
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [serverHits, setServerHits] = useState<PosSearchProductHit[]>([]);
   const [searchingServer, setSearchingServer] = useState(false);
   const [cachedCatalogProducts, setCachedCatalogProducts] = useState<Product[]>([]);
@@ -517,7 +518,6 @@ export function PosTerminalView({
         if (parsed.activeHeldOrderSnapshot && typeof parsed.activeHeldOrderSnapshot === 'object') {
           setActiveHeldOrderSnapshot(parsed.activeHeldOrderSnapshot);
         }
-        if (typeof parsed.searchQuery === 'string') setSearchQuery(parsed.searchQuery);
         if (typeof parsed.selectedCategoryId === 'string' && parsed.selectedCategoryId) {
           setSelectedCategoryId(parsed.selectedCategoryId);
         }
@@ -566,32 +566,34 @@ export function PosTerminalView({
   useEffect(() => {
     const uid = profile?.uid;
     if (!uid || draftHydratedUidRef.current !== uid) return;
-    try {
-      const draft: PersistedPosDraft = {
-        selectedBranchId,
-        selectedRegisterId,
-        docType,
-        selectedCustomerId,
-        saleNotes,
-        activeHeldOrderId,
-        activeHeldOrderSnapshot,
-        searchQuery,
-        selectedCategoryId,
-        checkoutModalOpen,
-        paymentRows,
-        cashTenderedInput,
-        idempotencyKey,
-        verifiedSupervisor,
-        cart,
-        cartPacks,
-        updatedAt: Date.now(),
-      };
-      const serialized = JSON.stringify(draft);
-      latestDraftJsonRef.current = serialized;
-      window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, serialized);
-    } catch {
-      // Ignorar errores de cuota de almacenamiento local
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        const draft: PersistedPosDraft = {
+          selectedBranchId,
+          selectedRegisterId,
+          docType,
+          selectedCustomerId,
+          saleNotes,
+          activeHeldOrderId,
+          activeHeldOrderSnapshot,
+          selectedCategoryId,
+          checkoutModalOpen,
+          paymentRows,
+          cashTenderedInput,
+          idempotencyKey,
+          verifiedSupervisor,
+          cart,
+          cartPacks,
+          updatedAt: Date.now(),
+        };
+        const serialized = JSON.stringify(draft);
+        latestDraftJsonRef.current = serialized;
+        window.localStorage.setItem(`erp_pos_draft_v1_${uid}`, serialized);
+      } catch {
+        // Ignorar errores de cuota de almacenamiento local
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
   }, [
     profile?.uid,
     selectedBranchId,
@@ -601,7 +603,6 @@ export function PosTerminalView({
     saleNotes,
     activeHeldOrderId,
     activeHeldOrderSnapshot,
-    searchQuery,
     selectedCategoryId,
     checkoutModalOpen,
     paymentRows,
@@ -1057,11 +1058,11 @@ export function PosTerminalView({
 
   const localCatalogHits = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
-    return filterAndRankProducts(branchProducts, searchQuery, {
+    return filterAndRankProducts(branchProducts, deferredSearchQuery, {
       categoryId: selectedCategoryId,
       limit: 60,
     });
-  }, [branchProducts, searchQuery, selectedCategoryId]);
+  }, [branchProducts, deferredSearchQuery, selectedCategoryId]);
 
   // Respaldo en servidor únicamente cuando falta sincronizar catálogo completo o no hay coincidencias locales
   useEffect(() => {
@@ -1100,7 +1101,7 @@ export function PosTerminalView({
         .finally(() => {
           if (!cancelled) setSearchingServer(false);
         });
-    }, 110);
+    }, 180);
 
     return () => {
       cancelled = true;
@@ -1149,13 +1150,13 @@ export function PosTerminalView({
 
   const filteredPacks = useMemo(() => {
     if (selectedCategoryId !== 'all' && selectedCategoryId !== '__packs__') return [];
-    const tokens = tokenizeSearchQuery(searchQuery);
+    const tokens = tokenizeSearchQuery(deferredSearchQuery);
     if (tokens.length === 0) return branchPacks;
     return branchPacks.filter(({ pack }) => {
       const hay = normalizeSearchText(`${pack.name} ${pack.code}`);
       return tokens.every((t) => hay.includes(t));
     });
-  }, [branchPacks, selectedCategoryId, searchQuery]);
+  }, [branchPacks, selectedCategoryId, deferredSearchQuery]);
 
   const filteredCatalog = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
@@ -1176,11 +1177,11 @@ export function PosTerminalView({
         : (hit.reservedStock ?? 0);
       merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
-    return filterAndRankProducts(merged, searchQuery, {
+    return filterAndRankProducts(merged, deferredSearchQuery, {
       categoryId: selectedCategoryId,
       limit: 60,
     });
-  }, [localCatalogHits, serverHits, searchQuery, selectedCategoryId, stockByProdId, reservedStockByProdId]);
+  }, [localCatalogHits, serverHits, deferredSearchQuery, selectedCategoryId, stockByProdId, reservedStockByProdId]);
 
   const branchPendingOrders = useMemo(() => {
     if (!activeBranch) return [];

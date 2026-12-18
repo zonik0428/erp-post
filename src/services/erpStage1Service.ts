@@ -787,6 +787,70 @@ export async function forceWorkerPasswordChange(params: {
   }
 }
 
+export async function adminResetWorkerPassword(params: {
+  actorUid: string;
+  actorName: string;
+  target: UserProfile;
+  newPassword: string;
+  requirePasswordChange: boolean;
+}): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Tu sesión ha expirado. Vuelve a iniciar sesión.');
+  }
+
+  const idToken = await currentUser.getIdToken();
+  const resp = await fetch('/api/admin/reset-user-password', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      targetUid: params.target.uid,
+      newPassword: params.newPassword,
+    }),
+  });
+
+  let payload: { ok?: boolean; error?: string } = {};
+  try {
+    payload = (await resp.json()) as { ok?: boolean; error?: string };
+  } catch {
+    payload = {};
+  }
+
+  if (!resp.ok || !payload.ok) {
+    throw new Error(
+      payload.error || 'No se pudo restablecer la contraseña del usuario en el servidor.'
+    );
+  }
+
+  const path = `users/${params.target.uid}`;
+  try {
+    await updateDoc(doc(db, 'users', params.target.uid), {
+      mustChangePassword: params.requirePasswordChange,
+      updatedAt: serverTimestamp(),
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'usuarios_roles',
+      action: 'ADMIN_RESET_PASSWORD',
+      entityType: 'user',
+      entityId: params.target.uid,
+      previousValues: { mustChangePassword: Boolean(params.target.mustChangePassword) },
+      newValues: { mustChangePassword: params.requirePasswordChange },
+      result: 'success',
+      summary: `Contraseña temporal asignada por administrador a ${params.target.fullName} (${params.target.username})${
+        params.requirePasswordChange ? ' con cambio obligatorio al ingresar' : ''
+      }.`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export function subscribeRoles(
   isAdminUser: boolean,
   onData: (roles: ErpRole[]) => void,

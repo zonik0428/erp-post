@@ -4,6 +4,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
+import {
+  applicationDefault,
+  cert,
+  getApp,
+  getApps,
+  initializeApp,
+  type ServiceAccount,
+} from 'firebase-admin/app';
+import { getAuth as getAdminAuth, type Auth as AdminAuth } from 'firebase-admin/auth';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -272,6 +281,152 @@ async function authorizeMediaUpload(
       error: 'No se pudieron verificar tus permisos en este momento. Intenta nuevamente.',
     };
   }
+}
+
+async function authorizeSuperAdmin(
+  identity: VerifiedFirebaseIdentity
+): Promise<{ allowed: boolean; status: number; error?: string }> {
+  if (identity.email && ADMIN_ALLOWLIST_EMAILS.has(identity.email)) {
+    return { allowed: true, status: 200 };
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(identity.uid)) {
+    return { allowed: false, status: 403, error: 'Identificador de administrador inválido.' };
+  }
+
+  try {
+    const adminDoc = await fetchFirestoreDocWithToken(
+      `admins/${encodeURIComponent(identity.uid)}`,
+      identity.idToken
+    );
+    if (adminDoc.exists) {
+      return { allowed: true, status: 200 };
+    }
+
+    const userDoc = await fetchFirestoreDocWithToken(
+      `users/${encodeURIComponent(identity.uid)}`,
+      identity.idToken
+    );
+    if (
+      userDoc.exists &&
+      userDoc.fields &&
+      userDoc.fields.status?.stringValue === 'active' &&
+      userDoc.fields.isSuperAdmin?.booleanValue === true
+    ) {
+      return { allowed: true, status: 200 };
+    }
+
+    return {
+      allowed: false,
+      status: 403,
+      error: 'Solo un Administrador General activo puede restablecer contraseñas.',
+    };
+  } catch (err) {
+    console.error('Error verificando permisos de administrador general:', err);
+    return {
+      allowed: false,
+      status: 503,
+      error: 'No se pudieron verificar tus permisos en este momento. Intenta nuevamente.',
+    };
+  }
+}
+
+let cachedAdminAuth: AdminAuth | null = null;
+
+function parseServiceAccountFromEnv(): ServiceAccount | null {
+  const rawJsonEnv = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() || '';
+  const rawB64Env = process.env.FIREBASE_SERVICE_ACCOUNT_B64?.trim() || '';
+  let jsonText = '';
+
+  if (rawJsonEnv) {
+    jsonText = rawJsonEnv;
+  } else if (rawB64Env) {
+    try {
+      jsonText = Buffer.from(rawB64Env, 'base64').toString('utf8').trim();
+    } catch {
+      throw new Error('FIREBASE_ADMIN_INVALID_SERVICE_ACCOUNT');
+    }
+  }
+
+  if (!jsonText) return null;
+
+  try {
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const projectId =
+      typeof parsed.project_id === 'string'
+        ? parsed.project_id.trim()
+        : typeof parsed.projectId === 'string'
+          ? parsed.projectId.trim()
+          : FIREBASE_CLIENT_CFG.projectId;
+    const clientEmail =
+      typeof parsed.client_email === 'string'
+        ? parsed.client_email.trim()
+        : typeof parsed.clientEmail === 'string'
+          ? parsed.clientEmail.trim()
+          : '';
+    const rawPrivateKey =
+      typeof parsed.private_key === 'string'
+        ? parsed.private_key
+        : typeof parsed.privateKey === 'string'
+          ? parsed.privateKey
+          : '';
+    const privateKey = rawPrivateKey.replace(/\\n/g, '\n');
+
+    if (!clientEmail || !privateKey) {
+      throw new Error('FIREBASE_ADMIN_INVALID_SERVICE_ACCOUNT');
+    }
+
+    return {
+      projectId: projectId || undefined,
+      clientEmail,
+      privateKey,
+    };
+  } catch {
+    throw new Error('FIREBASE_ADMIN_INVALID_SERVICE_ACCOUNT');
+  }
+}
+
+function getFirebaseAdminAuth(): AdminAuth {
+  if (cachedAdminAuth) return cachedAdminAuth;
+
+  const hasExplicitCred = Boolean(
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
+      process.env.FIREBASE_SERVICE_ACCOUNT_B64?.trim() ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+  );
+
+  if (!getApps().length) {
+    const serviceAccount = parseServiceAccountFromEnv();
+    if (serviceAccount) {
+      initializeApp({
+        credential: cert(serviceAccount),
+        projectId: serviceAccount.projectId || FIREBASE_CLIENT_CFG.projectId || undefined,
+      });
+    } else if (hasExplicitCred) {
+      initializeApp({
+        credential: applicationDefault(),
+        projectId: FIREBASE_CLIENT_CFG.projectId || undefined,
+      });
+    } else {
+      throw new Error('FIREBASE_ADMIN_MISSING_CREDENTIALS');
+    }
+  }
+
+  cachedAdminAuth = getAdminAuth(getApp());
+  return cachedAdminAuth;
+}
+
+function isCredentialError(err: unknown): boolean {
+  const code =
+    err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    msg.includes('FIREBASE_ADMIN_MISSING_CREDENTIALS') ||
+    msg.includes('FIREBASE_ADMIN_INVALID_SERVICE_ACCOUNT') ||
+    msg.includes('Could not load the default credentials') ||
+    msg.includes('GOOGLE_APPLICATION_CREDENTIALS') ||
+    msg.includes('Credential implementation') ||
+    code === 'app/invalid-credential'
+  );
 }
 
 interface DocumentLookupResult {
@@ -606,6 +761,115 @@ async function startServer() {
     } catch (err) {
       console.error('Error guardando imagen en volumen persistente:', err);
       res.status(500).json({ ok: false, error: 'No se pudo guardar la imagen en el disco del servidor.' });
+    }
+  });
+
+  app.post('/api/admin/reset-user-password', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const identity = await verifyFirebaseAuthIdentity(req.headers.authorization);
+    if (!identity) {
+      res.status(401).json({
+        ok: false,
+        error: 'Sesión no válida o expirada. Vuelve a iniciar sesión e intenta nuevamente.',
+      });
+      return;
+    }
+
+    const authz = await authorizeSuperAdmin(identity);
+    if (!authz.allowed) {
+      res.status(authz.status).json({
+        ok: false,
+        error: authz.error || 'No tienes permisos para restablecer contraseñas.',
+      });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      targetUid?: unknown;
+      newPassword?: unknown;
+    };
+
+    const targetUid = typeof body.targetUid === 'string' ? body.targetUid.trim() : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ ok: false, error: 'Identificador de usuario inválido.' });
+      return;
+    }
+    if (targetUid === identity.uid) {
+      res.status(400).json({
+        ok: false,
+        error: 'Para cambiar tu propia contraseña usa la opción de Mi perfil.',
+      });
+      return;
+    }
+    if (!newPassword.trim() || newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({
+        ok: false,
+        error: 'La contraseña temporal debe tener entre 6 y 128 caracteres.',
+      });
+      return;
+    }
+
+    let adminAuth: AdminAuth;
+    try {
+      adminAuth = getFirebaseAdminAuth();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('FIREBASE_ADMIN_INVALID_SERVICE_ACCOUNT')) {
+        res.status(503).json({
+          ok: false,
+          error:
+            'La credencial de Firebase Admin en el servidor no tiene un formato JSON válido. Revisa FIREBASE_SERVICE_ACCOUNT_JSON o FIREBASE_SERVICE_ACCOUNT_B64 en Railway.',
+        });
+        return;
+      }
+      res.status(503).json({
+        ok: false,
+        error:
+          'El servidor aún no tiene configurada la llave de Firebase Admin (FIREBASE_SERVICE_ACCOUNT_JSON o FIREBASE_SERVICE_ACCOUNT_B64 en las variables de Railway).',
+      });
+      return;
+    }
+
+    try {
+      await adminAuth.updateUser(targetUid, { password: newPassword });
+      await adminAuth.revokeRefreshTokens(targetUid);
+      res.json({ ok: true, revokedSessions: true });
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+
+      if (code === 'auth/user-not-found') {
+        res.status(404).json({
+          ok: false,
+          error: 'La cuenta de acceso del usuario no existe en Firebase Auth.',
+        });
+        return;
+      }
+      if (code === 'auth/invalid-password') {
+        res.status(400).json({
+          ok: false,
+          error: 'La contraseña no cumple los requisitos mínimos de seguridad (mínimo 6 caracteres).',
+        });
+        return;
+      }
+      if (isCredentialError(err)) {
+        res.status(503).json({
+          ok: false,
+          error:
+            'No se pudo autenticar con Firebase Admin. Verifica FIREBASE_SERVICE_ACCOUNT_JSON o FIREBASE_SERVICE_ACCOUNT_B64 en las variables del servidor.',
+        });
+        return;
+      }
+
+      console.error('Error restableciendo contraseña de usuario (uid omitido por seguridad):', code || 'unknown');
+      res.status(500).json({
+        ok: false,
+        error: 'No se pudo actualizar la contraseña del usuario en este momento.',
+      });
     }
   });
 
