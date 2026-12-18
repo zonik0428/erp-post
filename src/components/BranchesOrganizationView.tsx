@@ -9,6 +9,7 @@ import {
   saveBranch,
   saveCashRegister,
   saveDocumentSeries,
+  saveDocumentSeriesBatch,
   saveWarehouse,
 } from '../services/erpStage2Service.ts';
 import { markRegisterDisconnected } from '../services/erpStage4Service.ts';
@@ -91,87 +92,152 @@ export function BranchesOrganizationView({
   const [rAssignedUid, setRAssignedUid] = useState('');
   const [rIsActive, setRIsActive] = useState(true);
 
-  // Modal de Serie Documental
+  // Modal de Serie Documental (Edición individual + Creación múltiple por sede)
+  type BatchSeriesRow = {
+    key: string;
+    label: string;
+    hint: string;
+    documentType: DocumentType;
+    prefix: string;
+    digits: number;
+    included: boolean;
+    series: string;
+    correlative: number;
+    isActive: boolean;
+  };
+
+  const BATCH_SERIES_TEMPLATES: Array<{
+    key: string;
+    label: string;
+    hint: string;
+    documentType: DocumentType;
+    prefix: string;
+    digits: number;
+    defaultIncluded: boolean;
+  }> = [
+    {
+      key: 'boleta',
+      label: 'Boleta Electrónica',
+      hint: 'Consumidor final / DNI',
+      documentType: 'boleta',
+      prefix: 'B',
+      digits: 3,
+      defaultIncluded: true,
+    },
+    {
+      key: 'factura',
+      label: 'Factura Electrónica',
+      hint: 'Empresas / RUC',
+      documentType: 'factura',
+      prefix: 'F',
+      digits: 3,
+      defaultIncluded: true,
+    },
+    {
+      key: 'nc_boleta',
+      label: 'Nota de Crédito (Boleta)',
+      hint: 'Anula boletas (BC...)',
+      documentType: 'nota_credito',
+      prefix: 'BC',
+      digits: 2,
+      defaultIncluded: true,
+    },
+    {
+      key: 'nc_factura',
+      label: 'Nota de Crédito (Factura)',
+      hint: 'Anula facturas (FC...)',
+      documentType: 'nota_credito',
+      prefix: 'FC',
+      digits: 2,
+      defaultIncluded: true,
+    },
+    {
+      key: 'ticket',
+      label: 'Ticket Interno POS',
+      hint: 'Uso interno sin SUNAT',
+      documentType: 'ticket',
+      prefix: 'TK',
+      digits: 2,
+      defaultIncluded: true,
+    },
+    {
+      key: 'nd_boleta',
+      label: 'Nota de Débito (Boleta)',
+      hint: 'Opcional SUNAT (BD...)',
+      documentType: 'nota_debito',
+      prefix: 'BD',
+      digits: 2,
+      defaultIncluded: false,
+    },
+    {
+      key: 'nd_factura',
+      label: 'Nota de Débito (Factura)',
+      hint: 'Opcional SUNAT (FD...)',
+      documentType: 'nota_debito',
+      prefix: 'FD',
+      digits: 2,
+      defaultIncluded: false,
+    },
+  ];
+
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<DocumentSeries | null>(null);
   const [sBranchId, setSBranchId] = useState('');
   const [sDocType, setSDocType] = useState<DocumentType>('boleta');
-  const [sNoteRefType, setSNoteRefType] = useState<'boleta' | 'factura'>('boleta');
   const [sSeries, setSSeries] = useState('');
   const [sCorrelative, setSCorrelative] = useState(0);
   const [sIsActive, setSIsActive] = useState(true);
   const [confirmDeleteSeries, setConfirmDeleteSeries] = useState(false);
-
-  const getSeriesSpec = (
-    docType: DocumentType,
-    noteRefType: 'boleta' | 'factura' = 'boleta'
-  ): { prefix: string; digits: number } => {
-    switch (docType) {
-      case 'factura':
-        return { prefix: 'F', digits: 3 };
-      case 'nota_credito':
-        return { prefix: noteRefType === 'factura' ? 'FC' : 'BC', digits: 2 };
-      case 'nota_debito':
-        return { prefix: noteRefType === 'factura' ? 'FD' : 'BD', digits: 2 };
-      case 'ticket':
-        return { prefix: 'TK', digits: 2 };
-      case 'boleta':
-      default:
-        return { prefix: 'B', digits: 3 };
-    }
-  };
+  const [batchMasterNumber, setBatchMasterNumber] = useState(1);
+  const [batchRows, setBatchRows] = useState<BatchSeriesRow[]>([]);
 
   const formatSeriesCode = (prefix: string, num: number, digits: number): string => {
     const safeNum = Math.max(1, Math.floor(num));
     return `${prefix}${String(safeNum).padStart(digits, '0')}`;
   };
 
-  const parseSeriesParts = (
-    rawSeries: string,
-    docType: DocumentType,
-    noteRefType: 'boleta' | 'factura'
-  ): { prefix: string; num: number; digits: number } => {
-    const cleaned = rawSeries.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const m = cleaned.match(/^([A-Z]+?)(\d+)$/);
-    if (m) {
-      return {
-        prefix: m[1],
-        num: Math.max(1, parseInt(m[2], 10) || 1),
-        digits: m[2].length,
-      };
-    }
-    const spec = getSeriesSpec(docType, noteRefType);
-    return { prefix: spec.prefix, num: 1, digits: spec.digits };
-  };
-
-  const getNextSuggestedSeriesInfo = (
-    docType: DocumentType,
-    noteRefType: 'boleta' | 'factura',
+  const getHighestSeriesSuggestion = (
     preferredBranchId?: string
-  ): { code: string; basedOnBranchCode: string | null; basedOnSeries: string | null } => {
-    const { prefix, digits } = getSeriesSpec(docType, noteRefType);
-    const regex = new RegExp(`^${prefix}(\\d+)$`);
-
-    let globalMaxNum = 0;
-    let basedOnBranchCode: string | null = null;
+  ): { nextNumber: number; basedOnSeries: string | null; basedOnBranchCode: string | null } => {
+    let maxNum = 0;
     let basedOnSeries: string | null = null;
+    let basedOnBranchCode: string | null = null;
 
     for (const item of seriesList) {
-      const match = item.series.toUpperCase().match(regex);
-      if (!match) continue;
-      const n = parseInt(match[1], 10) || 0;
-      if (n > globalMaxNum || (n === globalMaxNum && item.branchId === preferredBranchId)) {
-        globalMaxNum = n;
-        basedOnBranchCode = item.branchCode;
+      const m = item.series.toUpperCase().match(/^(?:B|F|BC|FC|BD|FD|TK)(\d+)$/);
+      if (!m) continue;
+      const n = parseInt(m[1], 10) || 0;
+      if (n > maxNum || (n === maxNum && item.branchId === preferredBranchId)) {
+        maxNum = n;
         basedOnSeries = item.series.toUpperCase();
+        basedOnBranchCode = item.branchCode;
       }
     }
 
     return {
-      code: formatSeriesCode(prefix, globalMaxNum + 1, digits),
-      basedOnBranchCode,
+      nextNumber: maxNum + 1,
       basedOnSeries,
+      basedOnBranchCode,
     };
+  };
+
+  const buildBatchRowsForNumber = (num: number, prevRows?: BatchSeriesRow[]): BatchSeriesRow[] => {
+    const prevByKey = new Map((prevRows ?? []).map((r) => [r.key, r]));
+    return BATCH_SERIES_TEMPLATES.map((tpl) => {
+      const prev = prevByKey.get(tpl.key);
+      return {
+        key: tpl.key,
+        label: tpl.label,
+        hint: tpl.hint,
+        documentType: tpl.documentType,
+        prefix: tpl.prefix,
+        digits: tpl.digits,
+        included: prev ? prev.included : tpl.defaultIncluded,
+        series: formatSeriesCode(tpl.prefix, num, tpl.digits),
+        correlative: prev ? prev.correlative : 0,
+        isActive: prev ? prev.isActive : true,
+      };
+    });
   };
 
   const visibleBranches = useMemo(() => {
@@ -291,7 +357,6 @@ export function BranchesOrganizationView({
     if (s) {
       setSBranchId(s.branchId);
       setSDocType(s.documentType);
-      setSNoteRefType(s.series.toUpperCase().startsWith('F') ? 'factura' : 'boleta');
       setSSeries(s.series);
       setSCorrelative(s.currentCorrelative);
       setSIsActive(s.isActive);
@@ -300,49 +365,53 @@ export function BranchesOrganizationView({
         branchFilter !== 'all' && visibleBranches.some((b) => b.id === branchFilter)
           ? branchFilter
           : visibleBranches[0]?.id ?? '';
-      const defaultDocType: DocumentType = 'boleta';
-      const defaultNoteRef: 'boleta' | 'factura' = 'boleta';
-      const suggested = getNextSuggestedSeriesInfo(defaultDocType, defaultNoteRef, defaultBranchId);
+      const suggestion = getHighestSeriesSuggestion(defaultBranchId);
       setSBranchId(defaultBranchId);
-      setSDocType(defaultDocType);
-      setSNoteRefType(defaultNoteRef);
-      setSSeries(suggested.code);
-      setSCorrelative(0);
-      setSIsActive(true);
+      setBatchMasterNumber(suggestion.nextNumber);
+      setBatchRows(buildBatchRowsForNumber(suggestion.nextNumber));
     }
     setConfirmDeleteSeries(false);
     setSeriesModalOpen(true);
   };
 
-  const handleNewSeriesBranchChange = (nextBranchId: string) => {
+  const handleBatchBranchChange = (nextBranchId: string) => {
     setSBranchId(nextBranchId);
-    if (!editingSeries) {
-      const suggested = getNextSuggestedSeriesInfo(sDocType, sNoteRefType, nextBranchId);
-      setSSeries(suggested.code);
-    }
+    const suggestion = getHighestSeriesSuggestion(nextBranchId);
+    setBatchMasterNumber(suggestion.nextNumber);
+    setBatchRows((prev) => buildBatchRowsForNumber(suggestion.nextNumber, prev));
   };
 
-  const handleNewSeriesDocTypeChange = (nextDocType: DocumentType) => {
-    setSDocType(nextDocType);
-    if (!editingSeries) {
-      const suggested = getNextSuggestedSeriesInfo(nextDocType, sNoteRefType, sBranchId);
-      setSSeries(suggested.code);
-    }
+  const applyMasterSeriesNumber = (nextNumber: number) => {
+    const safeNum = Math.max(1, Math.min(999, Math.floor(nextNumber) || 1));
+    setBatchMasterNumber(safeNum);
+    setBatchRows((prev) => buildBatchRowsForNumber(safeNum, prev));
   };
 
-  const handleNewSeriesNoteRefChange = (nextRef: 'boleta' | 'factura') => {
-    setSNoteRefType(nextRef);
-    if (!editingSeries) {
-      const suggested = getNextSuggestedSeriesInfo(sDocType, nextRef, sBranchId);
-      setSSeries(suggested.code);
-    }
+  const stepBatchRowSeries = (rowKey: string, delta: 1 | -1) => {
+    setBatchRows((prev) =>
+      prev.map((row) => {
+        if (row.key !== rowKey) return row;
+        const cleaned = row.series.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const m = cleaned.match(/^([A-Z]+?)(\d+)$/);
+        const prefix = m ? m[1] : row.prefix;
+        const currentNum = m ? Math.max(1, parseInt(m[2], 10) || 1) : batchMasterNumber;
+        const digits = m ? m[2].length : row.digits;
+        const nextNum = Math.max(1, Math.min(999, currentNum + delta));
+        return {
+          ...row,
+          series: formatSeriesCode(prefix, nextNum, digits),
+        };
+      })
+    );
   };
 
-  const stepSeriesNumber = (delta: 1 | -1) => {
-    if (editingSeries) return;
-    const { prefix, num, digits } = parseSeriesParts(sSeries, sDocType, sNoteRefType);
-    const nextNum = Math.max(1, num + delta);
-    setSSeries(formatSeriesCode(prefix, nextNum, digits));
+  const updateBatchRowField = (
+    rowKey: string,
+    patch: Partial<Pick<BatchSeriesRow, 'included' | 'series' | 'correlative' | 'isActive'>>
+  ) => {
+    setBatchRows((prev) =>
+      prev.map((row) => (row.key === rowKey ? { ...row, ...patch } : row))
+    );
   };
 
   // Guardado de entidades
@@ -449,19 +518,45 @@ export function BranchesOrganizationView({
     setSaving(true);
     setFeedback(null);
     try {
-      await saveDocumentSeries({
-        actorUid: profile.uid,
-        actorName: profile.fullName,
-        existing: editingSeries,
-        branchId: branch.id,
-        branchCode: branch.code,
-        documentType: sDocType,
-        series: sSeries,
-        currentCorrelative: sCorrelative,
-        isActive: sIsActive,
-      });
-      setSeriesModalOpen(false);
-      setFeedback({ type: 'success', text: `Serie "${sSeries.toUpperCase()}" guardada correctamente.` });
+      if (editingSeries) {
+        await saveDocumentSeries({
+          actorUid: profile.uid,
+          actorName: profile.fullName,
+          existing: editingSeries,
+          branchId: branch.id,
+          branchCode: branch.code,
+          documentType: sDocType,
+          series: sSeries,
+          currentCorrelative: sCorrelative,
+          isActive: sIsActive,
+        });
+        setSeriesModalOpen(false);
+        setFeedback({ type: 'success', text: `Serie "${sSeries.toUpperCase()}" actualizada correctamente.` });
+      } else {
+        const selectedRows = batchRows.filter((r) => r.included);
+        if (selectedRows.length === 0) {
+          throw new Error('Marca al menos un tipo de comprobante para guardar.');
+        }
+        const res = await saveDocumentSeriesBatch({
+          actorUid: profile.uid,
+          actorName: profile.fullName,
+          branchId: branch.id,
+          branchCode: branch.code,
+          items: selectedRows.map((r) => ({
+            documentType: r.documentType,
+            series: r.series,
+            currentCorrelative: r.correlative,
+            isActive: r.isActive,
+          })),
+        });
+        setSeriesModalOpen(false);
+        setFeedback({
+          type: 'success',
+          text: `Series guardadas en ${branch.code}: ${res.seriesCodes.join(', ')} (${res.created} nuevas${
+            res.updated > 0 ? `, ${res.updated} actualizadas` : ''
+          }).`,
+        });
+      }
     } catch (err) {
       setFeedback({ type: 'error', text: extractReadableError(err) });
     } finally {
@@ -1398,215 +1493,401 @@ export function BranchesOrganizationView({
       {/* Modal Serie Documental */}
       {seriesModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-              <h2 className="text-base font-semibold text-slate-900">
-                {editingSeries ? `Editar serie ${editingSeries.series}` : 'Nueva serie de comprobantes'}
-              </h2>
-              <button type="button" onClick={() => setSeriesModalOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+          <div
+            className={`w-full ${
+              editingSeries ? 'max-w-lg' : 'max-w-3xl'
+            } bg-white border border-slate-200 rounded-xl overflow-hidden max-h-[92vh] flex flex-col`}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  {editingSeries
+                    ? `Editar serie ${editingSeries.series}`
+                    : 'Configurar series de comprobantes por sede'}
+                </h2>
+                {!editingSeries && (
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Define o ajusta todas las series y correlativos iniciales de la sede en un solo paso.
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSeriesModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveSeries} className="p-6 space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Sede</label>
-                  <select
-                    disabled={Boolean(editingSeries)}
-                    value={sBranchId}
-                    onChange={(e) => handleNewSeriesBranchChange(e.target.value)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
-                  >
-                    {visibleBranches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Tipo de comprobante</label>
-                  <select
-                    disabled={Boolean(editingSeries)}
-                    value={sDocType}
-                    onChange={(e) => handleNewSeriesDocTypeChange(e.target.value as DocumentType)}
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
-                  >
-                    {Object.entries(DOCUMENT_TYPE_LABELS).map(([k, label]) => (
-                      <option key={k} value={k}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {!editingSeries && (sDocType === 'nota_credito' || sDocType === 'nota_debito') && (
-                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                  <span className="text-xs font-medium text-slate-700">
-                    {sDocType === 'nota_credito' ? 'Aplica a comprobante:' : 'Nota de débito para:'}
-                  </span>
-                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => handleNewSeriesNoteRefChange('boleta')}
-                      className={`px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
-                        sNoteRefType === 'boleta'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
+
+            {editingSeries ? (
+              <form onSubmit={handleSaveSeries} className="p-6 space-y-4 overflow-y-auto">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Sede</label>
+                    <select
+                      disabled
+                      value={sBranchId}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg"
                     >
-                      Boleta ({sDocType === 'nota_credito' ? 'BC' : 'BD'})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleNewSeriesNoteRefChange('factura')}
-                      className={`px-2.5 py-1 text-xs font-semibold border-l border-slate-300 cursor-pointer transition-colors ${
-                        sNoteRefType === 'factura'
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-700 hover:bg-slate-100'
-                      }`}
+                      {visibleBranches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.code} — {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Tipo de comprobante</label>
+                    <select
+                      disabled
+                      value={sDocType}
+                      className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-300 rounded-lg"
                     >
-                      Factura ({sDocType === 'nota_credito' ? 'FC' : 'FD'})
-                    </button>
+                      {Object.entries(DOCUMENT_TYPE_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 </div>
-              )}
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Serie (SUNAT)</label>
-                  <div className="flex items-stretch">
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Serie (SUNAT)</label>
                     <input
                       type="text"
                       required
-                      disabled={Boolean(editingSeries)}
+                      disabled
                       value={sSeries}
-                      onChange={(e) => setSSeries(e.target.value.toUpperCase())}
-                      placeholder="B001 / F001 / BC01"
-                      className={`w-full px-3 py-2 text-sm font-mono border border-slate-300 disabled:bg-slate-50 ${
-                        editingSeries ? 'rounded-lg' : 'rounded-l-lg border-r-0'
-                      }`}
+                      className="w-full px-3 py-2 text-sm font-mono bg-slate-50 border border-slate-300 rounded-lg"
                     />
-                    {!editingSeries && (
-                      <div className="flex flex-col border border-slate-300 rounded-r-lg overflow-hidden bg-slate-50 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => stepSeriesNumber(1)}
-                          title="Subir número de serie (ej. B001 → B002)"
-                          className="flex-1 px-2 flex items-center justify-center text-slate-700 hover:bg-slate-200 border-b border-slate-300 cursor-pointer transition-colors"
-                        >
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => stepSeriesNumber(-1)}
-                          title="Bajar número de serie (ej. B002 → B001)"
-                          className="flex-1 px-2 flex items-center justify-center text-slate-700 hover:bg-slate-200 cursor-pointer transition-colors"
-                        >
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Correlativo actual</label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={sCorrelative}
+                      onChange={(e) => setSCorrelative(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {sCorrelative <= 0
+                        ? 'Próximo comprobante: #00000001'
+                        : `Próximo comprobante: #${String(Math.floor(sCorrelative) + 1).padStart(8, '0')}`}
+                    </p>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+                  <input type="checkbox" checked={sIsActive} onChange={(e) => setSIsActive(e.target.checked)} />
+                  <span>Serie activa para emisión</span>
+                </label>
+                {isAdmin && confirmDeleteSeries && (
+                  <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      ¿Eliminar definitivamente la serie <strong>{editingSeries.series}</strong>? Solo se permite si no tiene ventas emitidas.
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setConfirmDeleteSeries(false)}
+                        className="px-2.5 py-1 bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        No
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleDeleteSeries()}
+                        className="px-2.5 py-1 bg-red-700 text-white font-medium rounded hover:bg-red-600 disabled:opacity-60 cursor-pointer"
+                      >
+                        {saving ? 'Eliminando...' : 'Sí, eliminar'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-200">
+                  <div>
+                    {isAdmin && !confirmDeleteSeries && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setConfirmDeleteSeries(true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        Eliminar
+                      </button>
                     )}
                   </div>
-                  {!editingSeries && (() => {
-                    const info = getNextSuggestedSeriesInfo(sDocType, sNoteRefType, sBranchId);
-                    const normalizedCurrent = sSeries.trim().toUpperCase();
-                    const duplicateInBranch = seriesList.some(
-                      (item) =>
-                        item.branchId === sBranchId &&
-                        item.documentType === sDocType &&
-                        item.series.toUpperCase() === normalizedCurrent
-                    );
-                    if (duplicateInBranch) {
-                      return (
-                        <p className="mt-1 text-[11px] text-amber-700 font-medium">
-                          Esta serie ya existe en la sede seleccionada; usa ▲ para subir.
-                        </p>
-                      );
-                    }
-                    if (info.basedOnSeries && info.basedOnBranchCode) {
-                      return (
-                        <p className="mt-1 text-[11px] text-slate-500">
-                          Siguiente tras <span className="font-mono font-semibold">{info.basedOnSeries}</span> ({info.basedOnBranchCode}) · puedes subir/bajar o editar.
-                        </p>
-                      );
-                    }
-                    return (
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        Usa ▲ / ▼ para cambiar el número o escríbelo directo.
-                      </p>
-                    );
-                  })()}
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Correlativo inicial / actual</label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={sCorrelative}
-                    onChange={(e) => setSCorrelative(Number(e.target.value))}
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    {sCorrelative <= 0
-                      ? 'Próximo comprobante: #00000001'
-                      : `Próximo comprobante: #${String(Math.floor(sCorrelative) + 1).padStart(8, '0')}`}
-                  </p>
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
-                <input type="checkbox" checked={sIsActive} onChange={(e) => setSIsActive(e.target.checked)} />
-                <span>Serie activa para emisión</span>
-              </label>
-              {editingSeries && isAdmin && confirmDeleteSeries && (
-                <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    ¿Eliminar definitivamente la serie <strong>{editingSeries.series}</strong>? Solo se permite si no tiene ventas emitidas.
-                  </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      disabled={saving}
-                      onClick={() => setConfirmDeleteSeries(false)}
-                      className="px-2.5 py-1 bg-white border border-slate-300 rounded text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      onClick={() => setSeriesModalOpen(false)}
+                      className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                     >
-                      No
+                      Cancelar
                     </button>
                     <button
-                      type="button"
+                      type="submit"
                       disabled={saving}
-                      onClick={() => void handleDeleteSeries()}
-                      className="px-2.5 py-1 bg-red-700 text-white font-medium rounded hover:bg-red-600 disabled:opacity-60 cursor-pointer"
+                      className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
                     >
-                      {saving ? 'Eliminando...' : 'Sí, eliminar'}
+                      {saving ? 'Guardando...' : 'Guardar cambios'}
                     </button>
                   </div>
                 </div>
-              )}
-              <div className="flex items-center justify-between gap-3 pt-4 border-t border-slate-200">
-                <div>
-                  {editingSeries && isAdmin && !confirmDeleteSeries && (
+              </form>
+            ) : (
+              <form onSubmit={handleSaveSeries} className="flex flex-col flex-1 min-h-0">
+                <div className="p-5 sm:p-6 space-y-4 overflow-y-auto flex-1">
+                  {/* Barra superior: Sede + Nº maestro sincronizado */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 items-end">
+                    <div className="sm:col-span-7">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Sede a configurar
+                      </label>
+                      <select
+                        value={sBranchId}
+                        onChange={(e) => handleBatchBranchChange(e.target.value)}
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                      >
+                        {visibleBranches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.code} — {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Aplicar Nº a todas las filas
+                      </label>
+                      <div className="flex items-stretch">
+                        <button
+                          type="button"
+                          onClick={() => applyMasterSeriesNumber(batchMasterNumber - 1)}
+                          title="Bajar número para todas las series"
+                          className="px-3 py-2 bg-white border border-slate-300 rounded-l-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </button>
+                        <input
+                          type="number"
+                          min={1}
+                          max={999}
+                          value={batchMasterNumber}
+                          onChange={(e) => applyMasterSeriesNumber(Number(e.target.value))}
+                          className="w-full px-3 py-2 text-sm font-mono font-bold text-center bg-white border-y border-slate-300"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => applyMasterSeriesNumber(batchMasterNumber + 1)}
+                          title="Subir número para todas las series"
+                          className="px-3 py-2 bg-white border border-slate-300 rounded-r-lg text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        >
+                          <ChevronUp className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                    {(() => {
+                      const info = getHighestSeriesSuggestion(sBranchId);
+                      return (
+                        <div className="sm:col-span-12 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1">
+                          <span>
+                            {info.basedOnSeries && info.basedOnBranchCode ? (
+                              <>
+                                Última serie detectada:{' '}
+                                <span className="font-mono font-semibold text-slate-700">
+                                  {info.basedOnSeries}
+                                </span>{' '}
+                                ({info.basedOnBranchCode}) → sugerido Nº{' '}
+                                <span className="font-mono font-semibold text-slate-700">
+                                  {info.nextNumber}
+                                </span>
+                                .
+                              </>
+                            ) : (
+                              'Usa ▲ / ▼ arriba para sincronizar todas juntas, o ajusta cada fila por separado.'
+                            )}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBatchRows((prev) =>
+                                  prev.map((r) => ({ ...r, correlative: 0 }))
+                                )
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                            >
+                              Correlativos a 0
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBatchRows((prev) =>
+                                  prev.map((r) => ({ ...r, included: true }))
+                                )
+                              }
+                              className="px-2 py-0.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
+                            >
+                              Marcar todas
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Tabla de comprobantes */}
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600 uppercase">
+                          <th className="py-2.5 px-3 w-10 text-center">Usar</th>
+                          <th className="py-2.5 px-3">Comprobante</th>
+                          <th className="py-2.5 px-3 w-40">Serie (SUNAT)</th>
+                          <th className="py-2.5 px-3 w-40">Correlativo actual</th>
+                          <th className="py-2.5 px-3 w-16 text-center">Activa</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 text-xs">
+                        {batchRows.map((row) => {
+                          const normalizedSeries = row.series.trim().toUpperCase();
+                          const existingMatch = seriesList.find(
+                            (item) =>
+                              item.branchId === sBranchId &&
+                              item.documentType === row.documentType &&
+                              item.series.toUpperCase() === normalizedSeries
+                          );
+                          return (
+                            <tr
+                              key={row.key}
+                              className={row.included ? 'bg-white' : 'bg-slate-50/70 opacity-60'}
+                            >
+                              <td className="py-2.5 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={row.included}
+                                  onChange={(e) =>
+                                    updateBatchRowField(row.key, { included: e.target.checked })
+                                  }
+                                  className="cursor-pointer"
+                                />
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="font-semibold text-slate-900">{row.label}</div>
+                                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                                  <span>{row.hint}</span>
+                                  {existingMatch && row.included && (
+                                    <span className="text-amber-700 font-medium">
+                                      · Ya existe en sede (actualizará correlativo)
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="flex items-stretch">
+                                  <input
+                                    type="text"
+                                    disabled={!row.included}
+                                    required={row.included}
+                                    value={row.series}
+                                    onChange={(e) =>
+                                      updateBatchRowField(row.key, {
+                                        series: e.target.value.toUpperCase(),
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 text-xs font-mono font-semibold border border-slate-300 rounded-l-lg border-r-0 disabled:bg-slate-100"
+                                  />
+                                  <div className="flex flex-col border border-slate-300 rounded-r-lg overflow-hidden bg-slate-50 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={!row.included}
+                                      onClick={() => stepBatchRowSeries(row.key, 1)}
+                                      title="Subir serie"
+                                      className="flex-1 px-1.5 flex items-center justify-center text-slate-700 hover:bg-slate-200 border-b border-slate-300 disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <ChevronUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!row.included}
+                                      onClick={() => stepBatchRowSeries(row.key, -1)}
+                                      title="Bajar serie"
+                                      className="flex-1 px-1.5 flex items-center justify-center text-slate-700 hover:bg-slate-200 disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <ChevronDown className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  disabled={!row.included}
+                                  required={row.included}
+                                  value={row.correlative}
+                                  onChange={(e) =>
+                                    updateBatchRowField(row.key, {
+                                      correlative: Math.max(0, Number(e.target.value) || 0),
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg disabled:bg-slate-100"
+                                />
+                                <p className="mt-0.5 text-[10px] font-mono text-slate-500">
+                                  Próx: #{String(Math.floor(row.correlative) + 1).padStart(8, '0')}
+                                </p>
+                              </td>
+                              <td className="py-2.5 px-3 text-center">
+                                <input
+                                  type="checkbox"
+                                  disabled={!row.included}
+                                  checked={row.isActive}
+                                  onChange={(e) =>
+                                    updateBatchRowField(row.key, { isActive: e.target.checked })
+                                  }
+                                  className="cursor-pointer"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 px-6 py-4 border-t border-slate-200 bg-slate-50 shrink-0">
+                  <span className="text-xs text-slate-600">
+                    <strong>{batchRows.filter((r) => r.included).length}</strong> de {batchRows.length} comprobantes seleccionados
+                  </span>
+                  <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      disabled={saving}
-                      onClick={() => setConfirmDeleteSeries(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-red-700 bg-white border border-red-200 rounded-lg hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                      onClick={() => setSeriesModalOpen(false)}
+                      className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer"
                     >
-                      <Trash2 className="w-4 h-4" />
-                      Eliminar
+                      Cancelar
                     </button>
-                  )}
+                    <button
+                      type="submit"
+                      disabled={saving || batchRows.filter((r) => r.included).length === 0}
+                      className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      {saving
+                        ? 'Guardando...'
+                        : `Guardar ${batchRows.filter((r) => r.included).length} series`}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <button type="button" onClick={() => setSeriesModalOpen(false)} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 rounded-lg cursor-pointer">
-                    Cancelar
-                  </button>
-                  <button type="submit" disabled={saving} className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer">
-                    {saving ? 'Guardando...' : 'Guardar serie'}
-                  </button>
-                </div>
-              </div>
-            </form>
+              </form>
+            )}
           </div>
         </div>
       )}

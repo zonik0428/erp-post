@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -723,6 +724,100 @@ export async function saveDocumentSeries(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface DocumentSeriesBatchItemInput {
+  documentType: DocumentType;
+  series: string;
+  currentCorrelative: number;
+  isActive: boolean;
+}
+
+export async function saveDocumentSeriesBatch(params: {
+  actorUid: string;
+  actorName: string;
+  branchId: string;
+  branchCode: string;
+  items: DocumentSeriesBatchItemInput[];
+}): Promise<{ created: number; updated: number; seriesCodes: string[] }> {
+  const normalizedMap = new Map<string, DocumentSeriesBatchItemInput & { cleanSeries: string; seriesId: string }>();
+  for (const rawItem of params.items) {
+    const cleanSeries = rawItem.series.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (cleanSeries.length < 2) {
+      throw new Error(`La serie "${rawItem.series || rawItem.documentType}" debe tener al menos 2 caracteres alfanuméricos.`);
+    }
+    const seriesId = sanitizeDocId(`${params.branchCode}_${rawItem.documentType}_${cleanSeries}`);
+    normalizedMap.set(seriesId, {
+      ...rawItem,
+      cleanSeries: truncate(cleanSeries, 10),
+      currentCorrelative: Math.max(0, Math.floor(Number(rawItem.currentCorrelative) || 0)),
+      seriesId,
+    });
+  }
+
+  const entries = Array.from(normalizedMap.values());
+  if (entries.length === 0) {
+    throw new Error('Selecciona al menos un tipo de comprobante para guardar.');
+  }
+
+  try {
+    const existingSnaps = await Promise.all(
+      entries.map((entry) => getDoc(doc(db, 'document_series', entry.seriesId)))
+    );
+
+    const batch = writeBatch(db);
+    let created = 0;
+    let updated = 0;
+
+    entries.forEach((entry, idx) => {
+      const ref = doc(db, 'document_series', entry.seriesId);
+      if (existingSnaps[idx].exists()) {
+        batch.update(ref, {
+          currentCorrelative: entry.currentCorrelative,
+          isActive: entry.isActive,
+          updatedAt: serverTimestamp(),
+        });
+        updated += 1;
+      } else {
+        batch.set(ref, {
+          branchId: params.branchId,
+          branchCode: truncate(params.branchCode, 32),
+          documentType: entry.documentType,
+          series: entry.cleanSeries,
+          currentCorrelative: entry.currentCorrelative,
+          isActive: entry.isActive,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        created += 1;
+      }
+    });
+
+    await batch.commit();
+
+    const seriesCodes = entries.map((e) => e.cleanSeries);
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'sedes_cajas',
+      action: 'SAVE_SERIES_BATCH',
+      entityType: 'document_series',
+      entityId: `${params.branchCode}_batch`,
+      branchCode: params.branchCode,
+      previousValues: {},
+      newValues: {
+        created,
+        updated,
+        series: seriesCodes,
+      },
+      result: 'success',
+      summary: `Configuración múltiple de ${seriesCodes.length} series en ${params.branchCode}: ${seriesCodes.join(', ')}.`,
+    });
+
+    return { created, updated, seriesCodes };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'document_series/batch');
   }
 }
 
