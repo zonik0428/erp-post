@@ -21,6 +21,12 @@ import {
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
+import {
+  filterAndRankProducts,
+  normalizeSearchText,
+  tokenizeSearchQuery,
+} from '../lib/productSearch.ts';
 import {
   advanceStockTransfer,
   applyBulkInventoryAdjustments,
@@ -31,6 +37,7 @@ import {
   fetchInventoryMovementsPage,
   recordInventoryMovement,
   searchInventoryBalancesServer,
+  searchProductsServer,
   transferBetweenWarehousesImmediate,
 } from '../services/erpStage3Service.ts';
 import {
@@ -115,6 +122,10 @@ export function InventoryWarehousesView({
   const [movQty, setMovQty] = useState('1');
   const [movCost, setMovCost] = useState('0');
   const [movNotes, setMovNotes] = useState('');
+  const [movProductSearch, setMovProductSearch] = useState('');
+  const [movPickerOpen, setMovPickerOpen] = useState(false);
+  const [movServerHits, setMovServerHits] = useState<Product[]>([]);
+  const [movSearching, setMovSearching] = useState(false);
 
   // Modales rápidos por fila: Trasladar, Eliminar (retirar), Ajustes
   const [rowTransferBalance, setRowTransferBalance] = useState<InventoryBalance | null>(null);
@@ -149,6 +160,13 @@ export function InventoryWarehousesView({
   const [trPickProductId, setTrPickProductId] = useState('');
   const [trPickQty, setTrPickQty] = useState('1');
   const [trItems, setTrItems] = useState<StockTransferItem[]>([]);
+  const [trProductSearch, setTrProductSearch] = useState('');
+  const [trPickerOpen, setTrPickerOpen] = useState(false);
+  const [trServerHits, setTrServerHits] = useState<Product[]>([]);
+  const [trSearching, setTrSearching] = useState(false);
+
+  // Caché local de 5,000+ productos (IndexedDB del POS)
+  const [cachedCatalog, setCachedCatalog] = useState<Product[]>([]);
 
   // Paginación por cursor y conteo en servidor (Paso 3)
   const [serverBalancesCount, setServerBalancesCount] = useState<number | null>(null);
@@ -227,6 +245,104 @@ export function InventoryWarehousesView({
     };
   }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope]);
 
+  const branchScopeKey = useMemo(
+    () => (profile?.branchScope ?? []).slice().sort().join('|'),
+    [profile?.branchScope]
+  );
+
+  useEffect(() => {
+    if (!profile) {
+      setCachedCatalog([]);
+      return;
+    }
+    let cancelled = false;
+    const scopeKey = buildCatalogScopeKey(isAdminUser, profile.branchScope);
+    void loadPosCatalogCache(scopeKey)
+      .then((rec) => {
+        if (!cancelled && rec?.products?.length) {
+          setCachedCatalog(rec.products);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, isAdminUser, branchScopeKey]);
+
+  useEffect(() => {
+    if (!profile || !movModalOpen) {
+      setMovServerHits([]);
+      setMovSearching(false);
+      return;
+    }
+    const trimmed = movProductSearch.trim();
+    if (trimmed.length < 2) {
+      setMovServerHits([]);
+      setMovSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setMovSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchProductsServer({
+        term: trimmed,
+        isAdminUser,
+        branchScope: profile.branchScope,
+        maxResults: 30,
+      })
+        .then((hits) => {
+          if (!cancelled) setMovServerHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setMovServerHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setMovSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [movProductSearch, movModalOpen, profile?.uid, isAdminUser, branchScopeKey]);
+
+  useEffect(() => {
+    if (!profile || !transferModalOpen) {
+      setTrServerHits([]);
+      setTrSearching(false);
+      return;
+    }
+    const trimmed = trProductSearch.trim();
+    if (trimmed.length < 2) {
+      setTrServerHits([]);
+      setTrSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setTrSearching(true);
+    const timer = window.setTimeout(() => {
+      void searchProductsServer({
+        term: trimmed,
+        isAdminUser,
+        branchScope: profile.branchScope,
+        maxResults: 30,
+      })
+        .then((hits) => {
+          if (!cancelled) setTrServerHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setTrServerHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setTrSearching(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [trProductSearch, transferModalOpen, profile?.uid, isAdminUser, branchScopeKey]);
+
   const handleLoadMoreBalances = async () => {
     if (!profile || loadingMoreBal) return;
     setLoadingMoreBal(true);
@@ -299,11 +415,52 @@ export function InventoryWarehousesView({
     return Array.from(map.values());
   }, [movements, extraMovements]);
 
+  const catalogPool = useMemo(() => {
+    const map = new Map<string, Product>();
+    cachedCatalog.forEach((p) => map.set(p.id, p));
+    movServerHits.forEach((p) => map.set(p.id, p));
+    trServerHits.forEach((p) => map.set(p.id, p));
+    products.forEach((p) => map.set(p.id, p));
+    return Array.from(map.values());
+  }, [cachedCatalog, products, movServerHits, trServerHits]);
+
   const productsById = useMemo(() => {
     const map = new Map<string, Product>();
-    products.forEach((p) => map.set(p.id, p));
+    catalogPool.forEach((p) => map.set(p.id, p));
     return map;
-  }, [products]);
+  }, [catalogPool]);
+
+  const stockByWarehouseAndProduct = useMemo(() => {
+    const map = new Map<string, number>();
+    allBalances.forEach((b) => {
+      map.set(`${b.warehouseId}__${b.productId}`, b.quantity);
+    });
+    return map;
+  }, [allBalances]);
+
+  const movFilteredProducts = useMemo(() => {
+    const activeItems = catalogPool
+      .filter((p) => p.isActive)
+      .map((product) => ({
+        product,
+        stock: movWarehouseId
+          ? (stockByWarehouseAndProduct.get(`${movWarehouseId}__${product.id}`) ?? 0)
+          : 0,
+      }));
+    return filterAndRankProducts(activeItems, movProductSearch, { limit: 35 });
+  }, [catalogPool, movWarehouseId, movProductSearch, stockByWarehouseAndProduct]);
+
+  const trFilteredProducts = useMemo(() => {
+    const activeItems = catalogPool
+      .filter((p) => p.isActive)
+      .map((product) => ({
+        product,
+        stock: trFromWarehouseId
+          ? (stockByWarehouseAndProduct.get(`${trFromWarehouseId}__${product.id}`) ?? 0)
+          : 0,
+      }));
+    return filterAndRankProducts(activeItems, trProductSearch, { limit: 35 });
+  }, [catalogPool, trFromWarehouseId, trProductSearch, stockByWarehouseAndProduct]);
 
   const resolveProductForBalance = (bal: InventoryBalance): Product => {
     const cached = productsById.get(bal.productId);
@@ -376,18 +533,15 @@ export function InventoryWarehousesView({
 
   // Balances filtrados
   const filteredBalances = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const tokens = tokenizeSearchQuery(searchTerm);
     return allBalances.filter((b) => {
       if (branchFilter !== 'all' && b.branchCode !== branchFilter) return false;
       if (warehouseFilter !== 'all' && b.warehouseId !== warehouseFilter) return false;
       if (stockAlertFilter === 'low' && !(b.quantity > 0 && b.quantity <= b.minStock)) return false;
       if (stockAlertFilter === 'zero' && b.quantity > 0) return false;
-      if (q) {
-        const hit =
-          b.productName.toLowerCase().includes(q) ||
-          b.productCode.toLowerCase().includes(q) ||
-          b.barcode.toLowerCase().includes(q);
-        if (!hit) return false;
+      if (tokens.length > 0) {
+        const hay = normalizeSearchText(`${b.productName} ${b.productCode} ${b.barcode}`);
+        if (!tokens.every((t) => hay.includes(t))) return false;
       }
       return true;
     });
@@ -395,17 +549,14 @@ export function InventoryWarehousesView({
 
   // Movimientos filtrados
   const filteredMovements = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const tokens = tokenizeSearchQuery(searchTerm);
     return allMovements.filter((m) => {
       if (branchFilter !== 'all' && m.branchCode !== branchFilter) return false;
       if (warehouseFilter !== 'all' && m.warehouseId !== warehouseFilter) return false;
       if (movementTypeFilter !== 'all' && m.movementType !== movementTypeFilter) return false;
-      if (q) {
-        const hit =
-          m.productName.toLowerCase().includes(q) ||
-          m.productCode.toLowerCase().includes(q) ||
-          m.notes.toLowerCase().includes(q);
-        if (!hit) return false;
+      if (tokens.length > 0) {
+        const hay = normalizeSearchText(`${m.productName} ${m.productCode} ${m.notes}`);
+        if (!tokens.every((t) => hay.includes(t))) return false;
       }
       return true;
     });
@@ -436,17 +587,18 @@ export function InventoryWarehousesView({
 
   const physicalCountRows = useMemo(() => {
     if (!selectedCountWarehouse) return [];
-    const q = searchTerm.trim().toLowerCase();
+    const tokens = tokenizeSearchQuery(searchTerm);
     const balMap = new Map<string, InventoryBalance>();
-    balances
+    allBalances
       .filter((b) => b.warehouseId === selectedCountWarehouse.id)
       .forEach((b) => balMap.set(b.productId, b));
 
-    return products
+    return catalogPool
       .filter((p) => p.isActive && (p.isGlobal || p.exclusiveBranchCode === selectedCountWarehouse.branchCode))
       .filter((p) => {
-        if (!q) return true;
-        return p.nameLower.includes(q) || p.internalCode.toLowerCase().includes(q);
+        if (tokens.length === 0) return true;
+        const hay = normalizeSearchText(`${p.name} ${p.internalCode} ${p.barcode} ${p.brandName}`);
+        return tokens.every((t) => hay.includes(t));
       })
       .map((p) => {
         const bal = balMap.get(p.id);
@@ -458,7 +610,7 @@ export function InventoryWarehousesView({
         const diff = validCount ? Math.round((countedQty - systemQty) * 1000) / 1000 : 0;
         return { product: p, systemQty, draftRaw: draftRaw ?? '', hasDraft, countedQty, diff, validCount };
       });
-  }, [selectedCountWarehouse, balances, products, searchTerm, countDrafts]);
+  }, [selectedCountWarehouse, allBalances, catalogPool, searchTerm, countDrafts]);
 
   const openMovementModal = (preset?: {
     warehouseId?: string;
@@ -468,15 +620,18 @@ export function InventoryWarehousesView({
     const defaultWh = preset?.warehouseId || accessibleWarehouses[0]?.id || '';
     const defaultDestWh =
       warehouses.find((w) => w.isActive && w.id !== defaultWh)?.id || '';
-    const defaultProd = preset?.productId || products.find((p) => p.isActive)?.id || '';
-    const prodObj = productsById.get(defaultProd);
+    const defaultProd = preset?.productId || '';
+    const prodObj = defaultProd ? productsById.get(defaultProd) : undefined;
 
     setMovWarehouseId(defaultWh);
     setMovDestWarehouseId(defaultDestWh);
     setMovProductId(defaultProd);
+    setMovProductSearch(prodObj ? `${prodObj.internalCode} — ${prodObj.name}` : '');
+    setMovPickerOpen(false);
+    setMovServerHits([]);
     setMovType(preset?.type ?? 'entrada');
     setMovQty('1');
-    setMovCost(String(prodObj?.purchasePrice ?? 0));
+    setMovCost(String(prodObj?.averageCost || prodObj?.purchasePrice || 0));
     setMovNotes('');
     setMovModalOpen(true);
   };
@@ -868,11 +1023,13 @@ export function InventoryWarehousesView({
   const openTransferModal = () => {
     const originWh = accessibleWarehouses[0] ?? warehouses.find((w) => w.isActive) ?? null;
     const destWh = warehouses.find((w) => w.isActive && w.id !== originWh?.id) ?? null;
-    const firstProd = products.find((p) => p.isActive) ?? null;
 
     setTrFromWarehouseId(originWh?.id ?? '');
     setTrToWarehouseId(destWh?.id ?? '');
-    setTrPickProductId(firstProd?.id ?? '');
+    setTrPickProductId('');
+    setTrProductSearch('');
+    setTrPickerOpen(false);
+    setTrServerHits([]);
     setTrPickQty('1');
     setTrItems([]);
     setTrNotes('');
@@ -882,7 +1039,10 @@ export function InventoryWarehousesView({
   const handleAddTransferItem = () => {
     const prod = productsById.get(trPickProductId);
     const qty = Number(trPickQty);
-    if (!prod || !Number.isFinite(qty) || qty <= 0) return;
+    if (!prod || !Number.isFinite(qty) || qty <= 0) {
+      setFeedback({ type: 'error', text: 'Busca y selecciona un producto válido para agregar.' });
+      return;
+    }
 
     setTrItems((prev) => {
       const existingIdx = prev.findIndex((i) => i.productId === prod.id);
@@ -902,6 +1062,9 @@ export function InventoryWarehousesView({
         },
       ];
     });
+    setTrPickProductId('');
+    setTrProductSearch('');
+    setTrPickerOpen(false);
     setTrPickQty('1');
   };
 
@@ -1859,29 +2022,88 @@ export function InventoryWarehousesView({
                 )}
               </div>
 
-              <div>
+              <div className="relative">
                 <div className="flex items-center justify-between mb-1">
                   <label className="font-medium text-slate-700">Producto *</label>
                   <span className="font-mono text-[11px] text-slate-500">
                     Stock en origen: <strong className="text-slate-900">{movCurrentOriginStock}</strong>
                   </span>
                 </div>
-                <select
-                  required
-                  value={movProductId}
-                  onChange={(e) => {
-                    setMovProductId(e.target.value);
-                    const p = productsById.get(e.target.value);
-                    if (p) setMovCost(String(p.averageCost || p.purchasePrice));
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                >
-                  {products.filter((p) => p.isActive).map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.internalCode} — {p.name}
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={movProductSearch}
+                    onFocus={() => setMovPickerOpen(true)}
+                    onBlur={() => window.setTimeout(() => setMovPickerOpen(false), 160)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMovProductSearch(val);
+                      setMovProductId('');
+                      setMovPickerOpen(true);
+                    }}
+                    placeholder="Buscar por nombre, SKU o código de barras..."
+                    className="w-full pl-8 pr-8 py-2 border border-slate-300 rounded-lg bg-white"
+                  />
+                  {movSearching ? (
+                    <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  ) : movProductSearch ? (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setMovProductSearch('');
+                        setMovProductId('');
+                        setMovPickerOpen(true);
+                      }}
+                      className="text-slate-400 hover:text-slate-700 absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+                {movProductId && (
+                  <p className="mt-1 text-[11px] text-emerald-700 font-medium">
+                    Seleccionado: {productsById.get(movProductId)?.internalCode} — {productsById.get(movProductId)?.name}
+                  </p>
+                )}
+                {movPickerOpen && (
+                  <div className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
+                    {movFilteredProducts.length === 0 ? (
+                      <div className="px-3 py-3 text-slate-500 text-center">
+                        {movSearching ? 'Buscando en catálogo...' : 'Sin coincidencias. Escribe al menos 2 letras para buscar en servidor.'}
+                      </div>
+                    ) : (
+                      movFilteredProducts.map(({ product: p, stock }) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            setMovProductId(p.id);
+                            setMovProductSearch(`${p.internalCode} — ${p.name}`);
+                            setMovCost(String(p.averageCost || p.purchasePrice || 0));
+                            setMovPickerOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer ${
+                            movProductId === p.id ? 'bg-slate-100' : ''
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-slate-900 truncate">{p.name}</p>
+                            <p className="font-mono text-[10px] text-slate-500 truncate">
+                              {p.internalCode}
+                              {p.barcode ? ` · ${p.barcode}` : ''}
+                            </p>
+                          </div>
+                          <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                            Stk: <strong className={stock > 0 ? 'text-slate-900' : 'text-red-600'}>{stock}</strong>
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className={movType === 'traslado' ? '' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
@@ -2350,17 +2572,74 @@ export function InventoryWarehousesView({
               <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
                 <p className="font-medium text-slate-800">Agregar productos a trasladar</p>
                 <div className="flex flex-col sm:flex-row gap-2">
-                  <select
-                    value={trPickProductId}
-                    onChange={(e) => setTrPickProductId(e.target.value)}
-                    className="flex-1 px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    {products.filter((p) => p.isActive).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.internalCode} — {p.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={trProductSearch}
+                      onFocus={() => setTrPickerOpen(true)}
+                      onBlur={() => window.setTimeout(() => setTrPickerOpen(false), 160)}
+                      onChange={(e) => {
+                        setTrProductSearch(e.target.value);
+                        setTrPickProductId('');
+                        setTrPickerOpen(true);
+                      }}
+                      placeholder="Buscar producto por nombre, SKU o barras..."
+                      className="w-full pl-8 pr-8 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                    {trSearching ? (
+                      <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                    ) : trProductSearch ? (
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setTrProductSearch('');
+                          setTrPickProductId('');
+                          setTrPickerOpen(true);
+                        }}
+                        className="text-slate-400 hover:text-slate-700 absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    ) : null}
+                    {trPickerOpen && (
+                      <div className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
+                        {trFilteredProducts.length === 0 ? (
+                          <div className="px-3 py-3 text-slate-500 text-center">
+                            {trSearching ? 'Buscando en catálogo...' : 'Sin coincidencias. Escribe al menos 2 letras para buscar en servidor.'}
+                          </div>
+                        ) : (
+                          trFilteredProducts.map(({ product: p, stock }) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setTrPickProductId(p.id);
+                                setTrProductSearch(`${p.internalCode} — ${p.name}`);
+                                setTrPickerOpen(false);
+                              }}
+                              className={`w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 cursor-pointer ${
+                                trPickProductId === p.id ? 'bg-slate-100' : ''
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 truncate">{p.name}</p>
+                                <p className="font-mono text-[10px] text-slate-500 truncate">
+                                  {p.internalCode}
+                                  {p.barcode ? ` · ${p.barcode}` : ''}
+                                </p>
+                              </div>
+                              <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                                Stk: <strong className={stock > 0 ? 'text-slate-900' : 'text-red-600'}>{stock}</strong>
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="1"

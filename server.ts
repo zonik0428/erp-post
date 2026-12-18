@@ -40,20 +40,51 @@ function loadLocalEnvFiles() {
 
 loadLocalEnvFiles();
 
-function getFirebaseApiKey(): string {
+interface FirebaseClientConfig {
+  apiKey: string;
+  projectId: string;
+  databaseId: string;
+}
+
+function getFirebaseClientConfig(): FirebaseClientConfig {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
     const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { apiKey?: string };
-    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    const parsed = JSON.parse(raw) as {
+      apiKey?: string;
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    return {
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : '',
+      databaseId:
+        typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+          ? parsed.firestoreDatabaseId.trim()
+          : 'ai-studio-ff9ec70d-fe25-4965-a75b-8c060ba9bd22',
+    };
   } catch {
-    return '';
+    return {
+      apiKey: '',
+      projectId: '',
+      databaseId: 'ai-studio-ff9ec70d-fe25-4965-a75b-8c060ba9bd22',
+    };
   }
 }
 
-const FIREBASE_WEB_API_KEY = getFirebaseApiKey();
+const FIREBASE_CLIENT_CFG = getFirebaseClientConfig();
+const FIREBASE_WEB_API_KEY = FIREBASE_CLIENT_CFG.apiKey;
+const ADMIN_ALLOWLIST_EMAILS = new Set(['zonik201694@gmail.com', 'zonik202004@gmail.com']);
 
-async function verifyFirebaseAuthHeader(authHeader: string | undefined): Promise<string | null> {
+interface VerifiedFirebaseIdentity {
+  uid: string;
+  email: string;
+  idToken: string;
+}
+
+async function verifyFirebaseAuthIdentity(
+  authHeader: string | undefined
+): Promise<VerifiedFirebaseIdentity | null> {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
   if (!idToken || idToken.length > 4096 || !FIREBASE_WEB_API_KEY) return null;
@@ -69,12 +100,177 @@ async function verifyFirebaseAuthHeader(authHeader: string | undefined): Promise
       }
     );
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { users?: Array<{ localId?: string; disabled?: boolean }> };
+    const data = (await resp.json()) as {
+      users?: Array<{ localId?: string; email?: string; disabled?: boolean }>;
+    };
     const user = data.users?.[0];
     if (!user?.localId || user.disabled) return null;
-    return user.localId;
+    return {
+      uid: user.localId,
+      email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
+      idToken,
+    };
   } catch {
     return null;
+  }
+}
+
+async function verifyFirebaseAuthHeader(authHeader: string | undefined): Promise<string | null> {
+  const identity = await verifyFirebaseAuthIdentity(authHeader);
+  return identity ? identity.uid : null;
+}
+
+type FirestoreValue = {
+  stringValue?: string;
+  booleanValue?: boolean;
+  mapValue?: { fields?: Record<string, FirestoreValue> };
+  arrayValue?: { values?: FirestoreValue[] };
+};
+
+async function fetchFirestoreDocWithToken(
+  docPath: string,
+  idToken: string
+): Promise<{ exists: boolean; fields: Record<string, FirestoreValue> | null }> {
+  const { projectId, databaseId } = FIREBASE_CLIENT_CFG;
+  if (!projectId) {
+    throw new Error('Firebase projectId not configured.');
+  }
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents/${docPath}`;
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (resp.status === 404 || resp.status === 403 || resp.status === 401) {
+    return { exists: false, fields: null };
+  }
+  if (!resp.ok) {
+    throw new Error(`Firestore REST error ${resp.status}`);
+  }
+  const json = (await resp.json()) as { fields?: Record<string, FirestoreValue> };
+  return { exists: true, fields: json.fields ?? {} };
+}
+
+function roleHasAnyAction(
+  permissionsFields: Record<string, FirestoreValue> | undefined,
+  mod: string,
+  allowedActions: string[]
+): boolean {
+  const modVal = permissionsFields?.[mod];
+  const values = modVal?.arrayValue?.values;
+  if (!Array.isArray(values)) return false;
+  return values.some(
+    (v) => typeof v.stringValue === 'string' && allowedActions.includes(v.stringValue)
+  );
+}
+
+async function authorizeMediaUpload(
+  identity: VerifiedFirebaseIdentity,
+  folder: string
+): Promise<{ allowed: boolean; status: number; error?: string }> {
+  if (identity.email && ADMIN_ALLOWLIST_EMAILS.has(identity.email)) {
+    return { allowed: true, status: 200 };
+  }
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(identity.uid)) {
+    return { allowed: false, status: 403, error: 'Identificador de usuario inválido.' };
+  }
+
+  try {
+    const adminDoc = await fetchFirestoreDocWithToken(
+      `admins/${encodeURIComponent(identity.uid)}`,
+      identity.idToken
+    );
+    if (adminDoc.exists) {
+      return { allowed: true, status: 200 };
+    }
+
+    const userDoc = await fetchFirestoreDocWithToken(
+      `users/${encodeURIComponent(identity.uid)}`,
+      identity.idToken
+    );
+    if (!userDoc.exists || !userDoc.fields) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'No tienes un perfil activo autorizado para subir imágenes.',
+      };
+    }
+
+    const status = userDoc.fields.status?.stringValue ?? '';
+    const isSuperAdmin = userDoc.fields.isSuperAdmin?.booleanValue === true;
+    const roleId = userDoc.fields.roleId?.stringValue ?? '';
+
+    if (status !== 'active') {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Tu cuenta no está activa para subir imágenes.',
+      };
+    }
+    if (isSuperAdmin) {
+      return { allowed: true, status: 200 };
+    }
+    if (!roleId || !/^[a-zA-Z0-9_-]{1,128}$/.test(roleId)) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Tu rol no tiene permisos para subir imágenes.',
+      };
+    }
+
+    const roleDoc = await fetchFirestoreDocWithToken(
+      `roles/${encodeURIComponent(roleId)}`,
+      identity.idToken
+    );
+    if (!roleDoc.exists || !roleDoc.fields) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'No se pudo validar tu rol para subir imágenes.',
+      };
+    }
+    if (roleDoc.fields.isActive?.booleanValue === false) {
+      return {
+        allowed: false,
+        status: 403,
+        error: 'Tu rol se encuentra inactivo.',
+      };
+    }
+
+    const perms = roleDoc.fields.permissions?.mapValue?.fields;
+    if (folder === 'products') {
+      if (roleHasAnyAction(perms, 'productos', ['crear', 'editar'])) {
+        return { allowed: true, status: 200 };
+      }
+      return {
+        allowed: false,
+        status: 403,
+        error: 'No tienes permiso para subir imágenes de productos.',
+      };
+    }
+
+    if (folder === 'logos' || folder === 'login') {
+      if (
+        roleHasAnyAction(perms, 'panel_admin', ['editar']) ||
+        roleHasAnyAction(perms, 'sedes_cajas', ['editar'])
+      ) {
+        return { allowed: true, status: 200 };
+      }
+      return {
+        allowed: false,
+        status: 403,
+        error: 'No tienes permiso para actualizar logos o imágenes de acceso.',
+      };
+    }
+
+    return { allowed: false, status: 403, error: 'Carpeta de destino no autorizada.' };
+  } catch (err) {
+    console.error('Error verificando permisos de subida de imagen:', err);
+    return {
+      allowed: false,
+      status: 503,
+      error: 'No se pudieron verificar tus permisos en este momento. Intenta nuevamente.',
+    };
   }
 }
 
@@ -350,8 +546,8 @@ async function startServer() {
 
   app.post('/api/media/upload', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    const uid = await verifyFirebaseAuthHeader(req.headers.authorization);
-    if (!uid) {
+    const identity = await verifyFirebaseAuthIdentity(req.headers.authorization);
+    if (!identity) {
       res.status(401).json({ ok: false, error: 'Sesión no válida. Vuelve a iniciar sesión para subir imágenes.' });
       return;
     }
@@ -364,6 +560,15 @@ async function startServer() {
     const folder = typeof body.folder === 'string' ? body.folder.trim().toLowerCase() : '';
     if (!ALLOWED_MEDIA_FOLDERS.has(folder)) {
       res.status(400).json({ ok: false, error: 'Carpeta de destino inválida.' });
+      return;
+    }
+
+    const authz = await authorizeMediaUpload(identity, folder);
+    if (!authz.allowed) {
+      res.status(authz.status).json({
+        ok: false,
+        error: authz.error || 'No tienes permisos para subir esta imagen.',
+      });
       return;
     }
 

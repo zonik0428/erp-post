@@ -1979,7 +1979,9 @@ export async function searchPosProductsServer(params: {
   return finalHits;
 }
 
-const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+const ADMIN_CATALOG_DELTA_TTL_MS = 15 * 60 * 1000; // 15 min (solo deltas livianos)
+const CATALOG_FULL_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas (evita descargas masivas constantes)
+const BRANCH_DATA_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas
 
 export async function syncPosCatalogSnapshot(params: {
   isAdminUser: boolean;
@@ -2002,18 +2004,22 @@ export async function syncPosCatalogSnapshot(params: {
     loadPosBranchDataCache(params.branchCode, params.warehouseId),
   ]);
 
+  const effectiveCatalogTtl = params.isAdminUser
+    ? ADMIN_CATALOG_DELTA_TTL_MS
+    : CATALOG_FULL_TTL_MS;
+
   const catalogFresh =
     !params.forceFull &&
     Boolean(cachedCatalog) &&
     cachedCatalog!.complete &&
     cachedCatalog!.products.length > 0 &&
-    now - cachedCatalog!.syncedAtMs < CATALOG_CACHE_TTL_MS &&
+    now - cachedCatalog!.syncedAtMs < effectiveCatalogTtl &&
     cachedCatalog!.syncedAtMs >= staleAt;
 
   const branchFresh =
     !params.forceFull &&
     Boolean(cachedBranch) &&
-    now - cachedBranch!.syncedAtMs < CATALOG_CACHE_TTL_MS &&
+    now - cachedBranch!.syncedAtMs < BRANCH_DATA_TTL_MS &&
     cachedBranch!.syncedAtMs >= staleAt;
 
   let products: Product[] = cachedCatalog?.products ?? [];
@@ -2287,6 +2293,36 @@ export async function searchSalesServer(params: {
       return bm - am;
     })
     .slice(0, maxResults);
+}
+
+export async function fetchSalesBySessionId(params: {
+  sessionId: string;
+  branchCode: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  maxResults?: number;
+}): Promise<SaleRecord[]> {
+  const cleanSessionId = params.sessionId.trim();
+  if (!cleanSessionId) return [];
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  if (!hasGlobal && !params.branchCode) return [];
+
+  const maxResults = params.maxResults ?? 2000;
+  const constraints: QueryConstraint[] = [];
+  if (!hasGlobal) {
+    constraints.push(where('branchCode', '==', params.branchCode));
+  }
+  constraints.push(where('sessionId', '==', cleanSessionId));
+  constraints.push(limit(maxResults));
+
+  const snap = await getDocs(query(collection(db, 'sales'), ...constraints));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SaleRecord, 'id'>) }))
+    .sort((a, b) => {
+      const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return bm - am;
+    });
 }
 
 export async function fetchCustomersPage(params: {

@@ -51,6 +51,7 @@ import {
   exportCustomersExcel,
   fetchAllCustomersForExport,
   fetchCustomersPage,
+  fetchSalesBySessionId,
   fetchSalesPage,
   getCollectionCountScoped,
   importCustomersBatch,
@@ -276,6 +277,10 @@ export function CashControlSalesView({
   const [reportModal, setReportModal] = useState<{
     session: CashSession;
     format: CashReportFormat;
+  } | null>(null);
+  const [reportSessionSales, setReportSessionSales] = useState<{
+    sessionId: string;
+    sales: SaleRecord[];
   } | null>(null);
 
   // Filtros de ventas
@@ -1592,18 +1597,49 @@ export function CashControlSalesView({
     );
   };
 
+  useEffect(() => {
+    if (!reportModal || !profile) {
+      setReportSessionSales(null);
+      return;
+    }
+    const targetSession = reportModal.session;
+    let cancelled = false;
+    void fetchSalesBySessionId({
+      sessionId: targetSession.id,
+      branchCode: targetSession.branchCode,
+      isAdminUser: isAdmin,
+      branchScope: profile.branchScope,
+    })
+      .then((rows) => {
+        if (!cancelled) {
+          setReportSessionSales({ sessionId: targetSession.id, sales: rows });
+        }
+      })
+      .catch(() => {
+        // Mantiene las ventas en memoria si ocurre un error de red temporal
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reportModal?.session.id, reportModal?.session.branchCode, profile?.uid, isAdmin, profile?.branchScope]);
+
   const activeReportData = useMemo(() => {
     if (!reportModal) return null;
     const branchObj = branches.find((b) => b.id === reportModal.session.branchId) ?? null;
+    const mergedMap = new Map<string, SaleRecord>();
+    allSales.forEach((s) => mergedMap.set(s.id, s));
+    if (reportSessionSales?.sessionId === reportModal.session.id) {
+      reportSessionSales.sales.forEach((s) => mergedMap.set(s.id, s));
+    }
     return buildCashSessionReportData({
       session: reportModal.session,
-      sales: allSales,
+      sales: Array.from(mergedMap.values()),
       movements: cashMovements,
       sunatDocuments,
       branch: branchObj,
       company: companySettings,
     });
-  }, [reportModal, branches, allSales, cashMovements, sunatDocuments, companySettings]);
+  }, [reportModal, reportSessionSales, branches, allSales, cashMovements, sunatDocuments, companySettings]);
 
   const handleOpenSessionReport = (session: CashSession, format: CashReportFormat) => {
     setReportMenuAnchor(null);
@@ -1613,9 +1649,24 @@ export function CashControlSalesView({
   const handleExportSessionExcel = async (session: CashSession) => {
     setReportMenuAnchor(null);
     const branchObj = branches.find((b) => b.id === session.branchId) ?? null;
+    const mergedMap = new Map<string, SaleRecord>();
+    allSales.forEach((s) => mergedMap.set(s.id, s));
+    if (profile) {
+      try {
+        const fetched = await fetchSalesBySessionId({
+          sessionId: session.id,
+          branchCode: session.branchCode,
+          isAdminUser: isAdmin,
+          branchScope: profile.branchScope,
+        });
+        fetched.forEach((s) => mergedMap.set(s.id, s));
+      } catch {
+        // Continúa con las ventas disponibles en memoria si falla la consulta completa
+      }
+    }
     const reportData = buildCashSessionReportData({
       session,
-      sales: allSales,
+      sales: Array.from(mergedMap.values()),
       movements: cashMovements,
       sunatDocuments,
       branch: branchObj,
