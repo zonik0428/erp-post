@@ -1122,6 +1122,19 @@ export async function createPosSale(params: {
       const appliedCardSurchargePercent = cardSurcharge > 0 ? configuredSurchargePct : 0;
 
       const total = round2(baseTotal + cardSurcharge);
+      if (params.documentType === 'boleta' && total >= 700) {
+        const cleanDocNum = (params.customer.documentNumber || '').trim();
+        const isUnidentified =
+          params.customer.documentType === 'varios' ||
+          cleanDocNum === '' ||
+          cleanDocNum === '00000000' ||
+          !/^[A-Za-z0-9]{8,12}$/.test(cleanDocNum);
+        if (isUnidentified) {
+          throw new Error(
+            'Por normativa SUNAT, toda Boleta desde S/ 700.00 exige identificar al cliente con DNI, Carnet de Extranjería o RUC (no Clientes Varios).'
+          );
+        }
+      }
       // IGV 18% desglosado conforme a normativa tributaria peruana sobre el 100% del comprobante
       const taxTotal = round2(total - total / 1.18);
 

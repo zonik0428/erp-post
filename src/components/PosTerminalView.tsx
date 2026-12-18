@@ -1816,6 +1816,22 @@ export function PosTerminalView({
       });
       return;
     }
+    if (activeSeries.documentType === 'boleta' && cartTotals.total >= 700) {
+      const cleanDocNum = (selectedCustomer.documentNumber || '').trim();
+      const isAnon =
+        selectedCustomer.id === 'varios' ||
+        selectedCustomer.documentType === 'varios' ||
+        cleanDocNum === '' ||
+        cleanDocNum === '00000000' ||
+        !/^[A-Za-z0-9]{8,12}$/.test(cleanDocNum);
+      if (isAnon) {
+        setFeedback({
+          type: 'error',
+          text: 'Por normativa SUNAT, toda Boleta desde S/ 700.00 exige seleccionar o registrar un cliente con DNI, CE o RUC (no Clientes Varios).',
+        });
+        return;
+      }
+    }
     if (advanceDepositApplied > cartTotals.total + 0.01) {
       setFeedback({
         type: 'error',
@@ -1933,6 +1949,22 @@ export function PosTerminalView({
         text: `Autoriza el descuento (${discountPct.toFixed(1)}% supera ${maxFreeDiscountPct}%) con PIN de supervisor antes de cobrar.`,
       });
       return;
+    }
+    if (activeSeries.documentType === 'boleta' && round2Pos(cartTotals.total + cardSurcharge) >= 700) {
+      const cleanDocNum = (selectedCustomer.documentNumber || '').trim();
+      const isAnon =
+        selectedCustomer.id === 'varios' ||
+        selectedCustomer.documentType === 'varios' ||
+        cleanDocNum === '' ||
+        cleanDocNum === '00000000' ||
+        !/^[A-Za-z0-9]{8,12}$/.test(cleanDocNum);
+      if (isAnon) {
+        setFeedback({
+          type: 'error',
+          text: 'Por normativa SUNAT, esta Boleta supera S/ 700.00 (incluyendo recargo) y exige identificar al cliente con DNI, CE o RUC.',
+        });
+        return;
+      }
     }
     if (processing) return;
 

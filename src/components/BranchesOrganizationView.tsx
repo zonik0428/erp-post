@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, CheckCircle2, Edit3, FileText, Monitor, Plus, Sparkles, Trash2, Warehouse as WarehouseIcon, X } from 'lucide-react';
+import { Building2, CheckCircle2, ChevronDown, ChevronUp, Edit3, FileText, Monitor, Plus, Sparkles, Trash2, Warehouse as WarehouseIcon, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
 import {
@@ -96,10 +96,83 @@ export function BranchesOrganizationView({
   const [editingSeries, setEditingSeries] = useState<DocumentSeries | null>(null);
   const [sBranchId, setSBranchId] = useState('');
   const [sDocType, setSDocType] = useState<DocumentType>('boleta');
+  const [sNoteRefType, setSNoteRefType] = useState<'boleta' | 'factura'>('boleta');
   const [sSeries, setSSeries] = useState('');
   const [sCorrelative, setSCorrelative] = useState(0);
   const [sIsActive, setSIsActive] = useState(true);
   const [confirmDeleteSeries, setConfirmDeleteSeries] = useState(false);
+
+  const getSeriesSpec = (
+    docType: DocumentType,
+    noteRefType: 'boleta' | 'factura' = 'boleta'
+  ): { prefix: string; digits: number } => {
+    switch (docType) {
+      case 'factura':
+        return { prefix: 'F', digits: 3 };
+      case 'nota_credito':
+        return { prefix: noteRefType === 'factura' ? 'FC' : 'BC', digits: 2 };
+      case 'nota_debito':
+        return { prefix: noteRefType === 'factura' ? 'FD' : 'BD', digits: 2 };
+      case 'ticket':
+        return { prefix: 'TK', digits: 2 };
+      case 'boleta':
+      default:
+        return { prefix: 'B', digits: 3 };
+    }
+  };
+
+  const formatSeriesCode = (prefix: string, num: number, digits: number): string => {
+    const safeNum = Math.max(1, Math.floor(num));
+    return `${prefix}${String(safeNum).padStart(digits, '0')}`;
+  };
+
+  const parseSeriesParts = (
+    rawSeries: string,
+    docType: DocumentType,
+    noteRefType: 'boleta' | 'factura'
+  ): { prefix: string; num: number; digits: number } => {
+    const cleaned = rawSeries.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const m = cleaned.match(/^([A-Z]+?)(\d+)$/);
+    if (m) {
+      return {
+        prefix: m[1],
+        num: Math.max(1, parseInt(m[2], 10) || 1),
+        digits: m[2].length,
+      };
+    }
+    const spec = getSeriesSpec(docType, noteRefType);
+    return { prefix: spec.prefix, num: 1, digits: spec.digits };
+  };
+
+  const getNextSuggestedSeriesInfo = (
+    docType: DocumentType,
+    noteRefType: 'boleta' | 'factura',
+    preferredBranchId?: string
+  ): { code: string; basedOnBranchCode: string | null; basedOnSeries: string | null } => {
+    const { prefix, digits } = getSeriesSpec(docType, noteRefType);
+    const regex = new RegExp(`^${prefix}(\\d+)$`);
+
+    let globalMaxNum = 0;
+    let basedOnBranchCode: string | null = null;
+    let basedOnSeries: string | null = null;
+
+    for (const item of seriesList) {
+      const match = item.series.toUpperCase().match(regex);
+      if (!match) continue;
+      const n = parseInt(match[1], 10) || 0;
+      if (n > globalMaxNum || (n === globalMaxNum && item.branchId === preferredBranchId)) {
+        globalMaxNum = n;
+        basedOnBranchCode = item.branchCode;
+        basedOnSeries = item.series.toUpperCase();
+      }
+    }
+
+    return {
+      code: formatSeriesCode(prefix, globalMaxNum + 1, digits),
+      basedOnBranchCode,
+      basedOnSeries,
+    };
+  };
 
   const visibleBranches = useMemo(() => {
     if (!profile) return branches;
@@ -215,13 +288,61 @@ export function BranchesOrganizationView({
 
   const openSeriesModal = (s: DocumentSeries | null) => {
     setEditingSeries(s);
-    setSBranchId(s?.branchId ?? visibleBranches[0]?.id ?? '');
-    setSDocType(s?.documentType ?? 'boleta');
-    setSSeries(s?.series ?? '');
-    setSCorrelative(s?.currentCorrelative ?? 0);
-    setSIsActive(s?.isActive ?? true);
+    if (s) {
+      setSBranchId(s.branchId);
+      setSDocType(s.documentType);
+      setSNoteRefType(s.series.toUpperCase().startsWith('F') ? 'factura' : 'boleta');
+      setSSeries(s.series);
+      setSCorrelative(s.currentCorrelative);
+      setSIsActive(s.isActive);
+    } else {
+      const defaultBranchId =
+        branchFilter !== 'all' && visibleBranches.some((b) => b.id === branchFilter)
+          ? branchFilter
+          : visibleBranches[0]?.id ?? '';
+      const defaultDocType: DocumentType = 'boleta';
+      const defaultNoteRef: 'boleta' | 'factura' = 'boleta';
+      const suggested = getNextSuggestedSeriesInfo(defaultDocType, defaultNoteRef, defaultBranchId);
+      setSBranchId(defaultBranchId);
+      setSDocType(defaultDocType);
+      setSNoteRefType(defaultNoteRef);
+      setSSeries(suggested.code);
+      setSCorrelative(0);
+      setSIsActive(true);
+    }
     setConfirmDeleteSeries(false);
     setSeriesModalOpen(true);
+  };
+
+  const handleNewSeriesBranchChange = (nextBranchId: string) => {
+    setSBranchId(nextBranchId);
+    if (!editingSeries) {
+      const suggested = getNextSuggestedSeriesInfo(sDocType, sNoteRefType, nextBranchId);
+      setSSeries(suggested.code);
+    }
+  };
+
+  const handleNewSeriesDocTypeChange = (nextDocType: DocumentType) => {
+    setSDocType(nextDocType);
+    if (!editingSeries) {
+      const suggested = getNextSuggestedSeriesInfo(nextDocType, sNoteRefType, sBranchId);
+      setSSeries(suggested.code);
+    }
+  };
+
+  const handleNewSeriesNoteRefChange = (nextRef: 'boleta' | 'factura') => {
+    setSNoteRefType(nextRef);
+    if (!editingSeries) {
+      const suggested = getNextSuggestedSeriesInfo(sDocType, nextRef, sBranchId);
+      setSSeries(suggested.code);
+    }
+  };
+
+  const stepSeriesNumber = (delta: 1 | -1) => {
+    if (editingSeries) return;
+    const { prefix, num, digits } = parseSeriesParts(sSeries, sDocType, sNoteRefType);
+    const nextNum = Math.max(1, num + delta);
+    setSSeries(formatSeriesCode(prefix, nextNum, digits));
   };
 
   // Guardado de entidades
@@ -1293,7 +1414,7 @@ export function BranchesOrganizationView({
                   <select
                     disabled={Boolean(editingSeries)}
                     value={sBranchId}
-                    onChange={(e) => setSBranchId(e.target.value)}
+                    onChange={(e) => handleNewSeriesBranchChange(e.target.value)}
                     className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
                   >
                     {visibleBranches.map((b) => (
@@ -1308,7 +1429,7 @@ export function BranchesOrganizationView({
                   <select
                     disabled={Boolean(editingSeries)}
                     value={sDocType}
-                    onChange={(e) => setSDocType(e.target.value as DocumentType)}
+                    onChange={(e) => handleNewSeriesDocTypeChange(e.target.value as DocumentType)}
                     className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg disabled:bg-slate-50"
                   >
                     {Object.entries(DOCUMENT_TYPE_LABELS).map(([k, label]) => (
@@ -1319,18 +1440,102 @@ export function BranchesOrganizationView({
                   </select>
                 </div>
               </div>
+              {!editingSeries && (sDocType === 'nota_credito' || sDocType === 'nota_debito') && (
+                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
+                  <span className="text-xs font-medium text-slate-700">
+                    {sDocType === 'nota_credito' ? 'Aplica a comprobante:' : 'Nota de débito para:'}
+                  </span>
+                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => handleNewSeriesNoteRefChange('boleta')}
+                      className={`px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                        sNoteRefType === 'boleta'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Boleta ({sDocType === 'nota_credito' ? 'BC' : 'BD'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNewSeriesNoteRefChange('factura')}
+                      className={`px-2.5 py-1 text-xs font-semibold border-l border-slate-300 cursor-pointer transition-colors ${
+                        sNoteRefType === 'factura'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Factura ({sDocType === 'nota_credito' ? 'FC' : 'FD'})
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Serie (SUNAT)</label>
-                  <input
-                    type="text"
-                    required
-                    disabled={Boolean(editingSeries)}
-                    value={sSeries}
-                    onChange={(e) => setSSeries(e.target.value.toUpperCase())}
-                    placeholder="B001 / F001 / BC01"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg disabled:bg-slate-50"
-                  />
+                  <div className="flex items-stretch">
+                    <input
+                      type="text"
+                      required
+                      disabled={Boolean(editingSeries)}
+                      value={sSeries}
+                      onChange={(e) => setSSeries(e.target.value.toUpperCase())}
+                      placeholder="B001 / F001 / BC01"
+                      className={`w-full px-3 py-2 text-sm font-mono border border-slate-300 disabled:bg-slate-50 ${
+                        editingSeries ? 'rounded-lg' : 'rounded-l-lg border-r-0'
+                      }`}
+                    />
+                    {!editingSeries && (
+                      <div className="flex flex-col border border-slate-300 rounded-r-lg overflow-hidden bg-slate-50 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => stepSeriesNumber(1)}
+                          title="Subir número de serie (ej. B001 → B002)"
+                          className="flex-1 px-2 flex items-center justify-center text-slate-700 hover:bg-slate-200 border-b border-slate-300 cursor-pointer transition-colors"
+                        >
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stepSeriesNumber(-1)}
+                          title="Bajar número de serie (ej. B002 → B001)"
+                          className="flex-1 px-2 flex items-center justify-center text-slate-700 hover:bg-slate-200 cursor-pointer transition-colors"
+                        >
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {!editingSeries && (() => {
+                    const info = getNextSuggestedSeriesInfo(sDocType, sNoteRefType, sBranchId);
+                    const normalizedCurrent = sSeries.trim().toUpperCase();
+                    const duplicateInBranch = seriesList.some(
+                      (item) =>
+                        item.branchId === sBranchId &&
+                        item.documentType === sDocType &&
+                        item.series.toUpperCase() === normalizedCurrent
+                    );
+                    if (duplicateInBranch) {
+                      return (
+                        <p className="mt-1 text-[11px] text-amber-700 font-medium">
+                          Esta serie ya existe en la sede seleccionada; usa ▲ para subir.
+                        </p>
+                      );
+                    }
+                    if (info.basedOnSeries && info.basedOnBranchCode) {
+                      return (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Siguiente tras <span className="font-mono font-semibold">{info.basedOnSeries}</span> ({info.basedOnBranchCode}) · puedes subir/bajar o editar.
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Usa ▲ / ▼ para cambiar el número o escríbelo directo.
+                      </p>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Correlativo inicial / actual</label>
@@ -1342,6 +1547,11 @@ export function BranchesOrganizationView({
                     onChange={(e) => setSCorrelative(Number(e.target.value))}
                     className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    {sCorrelative <= 0
+                      ? 'Próximo comprobante: #00000001'
+                      : `Próximo comprobante: #${String(Math.floor(sCorrelative) + 1).padStart(8, '0')}`}
+                  </p>
                 </div>
               </div>
               <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
