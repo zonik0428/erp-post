@@ -27,6 +27,13 @@ import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import { isSafeStoredMediaPath } from '../lib/imageUtils.ts';
+import { markPosCatalogCacheStale } from '../lib/posCatalogCache.ts';
+import {
+  matchesProductTokens,
+  normalizeSearchText,
+  scoreProductMatch,
+  tokenizeSearchQuery,
+} from '../lib/productSearch.ts';
 import type {
   Branch,
   BranchProductConfig,
@@ -1007,6 +1014,8 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
       result: 'success',
       summary: `${params.existing ? 'Edición' : 'Alta'} de producto ${codeLabel}${effectiveCode ? ` — ${cleanName}` : ''}.`,
     });
+
+    markPosCatalogCacheStale();
 
     return {
       id: productId,
@@ -2301,6 +2310,7 @@ export async function importProductsBatch(params: {
       summary: `Importación masiva Excel: ${createdCount} productos nuevos y ${updatedCount} actualizados.`,
     });
 
+    markPosCatalogCacheStale();
     return { createdCount, updatedCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'products');
@@ -3455,9 +3465,12 @@ export async function searchProductsServer(params: {
 }): Promise<Product[]> {
   const raw = params.term.trim();
   if (!raw) return [];
-  const lower = raw.toLowerCase();
+  const normQuery = normalizeSearchText(raw);
+  const tokens = tokenizeSearchQuery(raw);
+  const lowerPrefix = tokens[0] || normQuery || raw.toLowerCase();
   const upperSku = raw.toUpperCase();
   const maxResults = params.maxResults ?? 40;
+  const fetchLimit = tokens.length > 1 ? Math.min(90, Math.max(maxResults * 3, 60)) : maxResults;
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
 
@@ -3477,10 +3490,10 @@ export async function searchProductsServer(params: {
       getDocs(
         query(
           collection(db, 'products'),
-          where('nameLower', '>=', lower),
-          where('nameLower', '<=', `${lower}\uf8ff`),
+          where('nameLower', '>=', lowerPrefix),
+          where('nameLower', '<=', `${lowerPrefix}\uf8ff`),
           orderBy('nameLower', 'asc'),
-          limit(maxResults)
+          limit(fetchLimit)
         )
       ),
     ]);
@@ -3509,10 +3522,10 @@ export async function searchProductsServer(params: {
         query(
           collection(db, 'products'),
           where('isGlobal', '==', true),
-          where('nameLower', '>=', lower),
-          where('nameLower', '<=', `${lower}\uf8ff`),
+          where('nameLower', '>=', lowerPrefix),
+          where('nameLower', '<=', `${lowerPrefix}\uf8ff`),
           orderBy('nameLower', 'asc'),
-          limit(maxResults)
+          limit(fetchLimit)
         )
       ).then((s) => addSnap(s.docs)),
     ];
@@ -3542,10 +3555,10 @@ export async function searchProductsServer(params: {
             query(
               collection(db, 'products'),
               where('exclusiveBranchCode', '==', scopes[0]),
-              where('nameLower', '>=', lower),
-              where('nameLower', '<=', `${lower}\uf8ff`),
+              where('nameLower', '>=', lowerPrefix),
+              where('nameLower', '<=', `${lowerPrefix}\uf8ff`),
               orderBy('nameLower', 'asc'),
-              limit(20)
+              limit(fetchLimit)
             )
           ).then((s) => addSnap(s.docs))
         );
@@ -3555,7 +3568,142 @@ export async function searchProductsServer(params: {
     await Promise.all(queries);
   }
 
-  return Array.from(byId.values()).slice(0, maxResults);
+  const allDocs = Array.from(byId.values());
+  const filtered = tokens.length > 1
+    ? allDocs.filter((p) => matchesProductTokens(p, tokens))
+    : allDocs;
+
+  filtered.sort((a, b) => {
+    const sa = scoreProductMatch(a, normQuery, tokens, 0);
+    const sb = scoreProductMatch(b, normQuery, tokens, 0);
+    if (sb !== sa) return sb - sa;
+    return compareProductNames(a, b);
+  });
+
+  return filtered.slice(0, maxResults);
+}
+
+export async function fetchAllScopeProductsForCache(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  maxProducts?: number;
+}): Promise<{ products: Product[]; complete: boolean }> {
+  const maxProducts = params.maxProducts ?? 15000;
+  const pageSize = 1000;
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const byId = new Map<string, Product>();
+
+  const paginateQuery = async (baseConstraints: QueryConstraint[]): Promise<boolean> => {
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (byId.size < maxProducts) {
+      const constraints: QueryConstraint[] = [...baseConstraints];
+      if (cursor) constraints.push(startAfter(cursor));
+      constraints.push(limit(pageSize));
+      const snap = await getDocs(query(collection(db, 'products'), ...constraints));
+      snap.docs.forEach((d) => {
+        if (!byId.has(d.id)) {
+          byId.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+        }
+      });
+      if (snap.docs.length < pageSize) return true;
+      cursor = snap.docs[snap.docs.length - 1];
+      await yieldToMainThread();
+    }
+    return false;
+  };
+
+  let complete = true;
+  if (hasGlobal) {
+    complete = await paginateQuery([orderBy('nameLower', 'asc')]);
+  } else {
+    const globalDone = await paginateQuery([
+      where('isGlobal', '==', true),
+      orderBy('nameLower', 'asc'),
+    ]);
+    let branchDone = true;
+    for (const branchCode of scopes) {
+      const ok = await paginateQuery([
+        where('exclusiveBranchCode', '==', branchCode),
+        orderBy('nameLower', 'asc'),
+      ]);
+      if (!ok) branchDone = false;
+    }
+    complete = globalDone && branchDone;
+  }
+
+  const list = Array.from(byId.values());
+  list.sort(compareProductNames);
+  return { products: list, complete };
+}
+
+export async function fetchProductDeltasSince(sinceMs: number): Promise<Product[]> {
+  if (!Number.isFinite(sinceMs) || sinceMs <= 0) return [];
+  const safeSince = Timestamp.fromMillis(Math.max(0, sinceMs - 60_000));
+  const snap = await getDocs(
+    query(
+      collection(db, 'products'),
+      where('updatedAt', '>', safeSince),
+      orderBy('updatedAt', 'asc'),
+      limit(500)
+    )
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+}
+
+export async function fetchAllBranchBalancesForCache(params: {
+  branchCode: string;
+  maxDocs?: number;
+}): Promise<InventoryBalance[]> {
+  if (!params.branchCode) return [];
+  const maxDocs = params.maxDocs ?? 15000;
+  const pageSize = 1000;
+  const results: InventoryBalance[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  while (results.length < maxDocs) {
+    const constraints: QueryConstraint[] = [
+      where('branchCode', '==', params.branchCode),
+      orderBy('productName', 'asc'),
+    ];
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(limit(pageSize));
+    const snap = await getDocs(query(collection(db, 'inventory_balances'), ...constraints));
+    snap.docs.forEach((d) => {
+      results.push({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) });
+    });
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+    await yieldToMainThread();
+  }
+  return results;
+}
+
+export async function fetchAllBranchConfigsForCache(params: {
+  branchCode: string;
+  maxDocs?: number;
+}): Promise<BranchProductConfig[]> {
+  if (!params.branchCode) return [];
+  const maxDocs = params.maxDocs ?? 15000;
+  const pageSize = 1000;
+  const results: BranchProductConfig[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  while (results.length < maxDocs) {
+    const constraints: QueryConstraint[] = [
+      where('branchCode', '==', params.branchCode),
+    ];
+    if (cursor) constraints.push(startAfter(cursor));
+    constraints.push(limit(pageSize));
+    const snap = await getDocs(query(collection(db, 'branch_product_configs'), ...constraints));
+    snap.docs.forEach((d) => {
+      results.push({ id: d.id, ...(d.data() as Omit<BranchProductConfig, 'id'>) });
+    });
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+    await yieldToMainThread();
+  }
+  return results;
 }
 
 export async function fetchInventoryBalancesPage(params: {
@@ -4461,6 +4609,8 @@ export async function importProductsChunked(params: {
     });
     await yieldToMainThread();
   }
+
+  markPosCatalogCacheStale();
 
   await recordAuditLog({
     actorUid: params.actorUid,

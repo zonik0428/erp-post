@@ -288,9 +288,9 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                 <table className="w-full border-collapse border border-black text-[10.5px] text-black">
                   <thead>
                     <tr className="thermal-inverted-band bg-black text-white">
-                      <th className="border border-black px-1 py-1 text-left">#</th>
-                      <th className="border border-black px-1.5 py-1 text-left">Descripción</th>
-                      <th className="border border-black px-1.5 py-1 text-right">Suma S/</th>
+                      <th className="bg-black text-white border border-black px-1 py-1 text-left">#</th>
+                      <th className="bg-black text-white border border-black px-1.5 py-1 text-left">Descripción</th>
+                      <th className="bg-black text-white border border-black px-1.5 py-1 text-right">Suma S/</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -325,10 +325,10 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                 <table className="w-full border-collapse border border-black text-[10px] text-black">
                   <thead>
                     <tr className="thermal-inverted-band bg-black text-white">
-                      <th className="border border-black px-1 py-1">#</th>
-                      <th className="border border-black px-1 py-1 text-left">Est.</th>
-                      <th className="border border-black px-1 py-1 text-left">Documento</th>
-                      <th className="border border-black px-1 py-1 text-right">Total S/</th>
+                      <th className="bg-black text-white border border-black px-1 py-1">#</th>
+                      <th className="bg-black text-white border border-black px-1 py-1 text-left">Est.</th>
+                      <th className="bg-black text-white border border-black px-1 py-1 text-left">Documento</th>
+                      <th className="bg-black text-white border border-black px-1 py-1 text-right">Total S/</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -368,9 +368,9 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                   <table className="w-full border-collapse border border-black text-[10px] text-black">
                     <thead>
                       <tr className="thermal-inverted-band bg-black text-white">
-                        <th className="border border-black px-1 py-0.5 text-left">Tipo</th>
-                        <th className="border border-black px-1 py-0.5 text-left">Motivo</th>
-                        <th className="border border-black px-1 py-0.5 text-right">Monto</th>
+                        <th className="bg-black text-white border border-black px-1 py-0.5 text-left">Tipo</th>
+                        <th className="bg-black text-white border border-black px-1 py-0.5 text-left">Motivo</th>
+                        <th className="bg-black text-white border border-black px-1 py-0.5 text-right">Monto</th>
                       </tr>
                     </thead>
                     <tbody>

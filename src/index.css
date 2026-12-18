@@ -281,7 +281,7 @@ html.dark textarea::placeholder {
 }
 
 html.dark thead.bg-slate-50,
-html.dark thead tr {
+html.dark thead tr:not(.thermal-inverted-band) {
   background-color: #111c32 !important;
 }
 
@@ -480,6 +480,21 @@ html[data-erp-sidebar="glass_blur"] .erp-header-bar {
   z-index: 4;
   background-color: var(--erp-surface-subtle);
   box-shadow: inset 0 -1px 0 var(--erp-border-subtle);
+}
+
+/* En tickets térmicos las cabeceras no deben ser sticky ni heredar el gris claro del ERP */
+.thermal-receipt-sheet table thead th {
+  position: static;
+  box-shadow: none;
+  background-color: transparent;
+}
+
+.thermal-receipt-sheet .thermal-inverted-band,
+.thermal-receipt-sheet .thermal-inverted-band *,
+.thermal-receipt-sheet .thermal-inverted-band th,
+.thermal-receipt-sheet .thermal-inverted-band td {
+  background-color: #000000 !important;
+  color: #ffffff !important;
 }
 
 table td,
@@ -827,13 +842,18 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
     -webkit-font-smoothing: none !important;
   }
 
-  .thermal-receipt-sheet .thermal-inverted-band {
+  .thermal-receipt-sheet .thermal-inverted-band,
+  .thermal-receipt-sheet .thermal-inverted-band *,
+  .thermal-receipt-sheet .thermal-inverted-band th,
+  .thermal-receipt-sheet .thermal-inverted-band td,
+  html.dark .thermal-receipt-sheet .thermal-inverted-band,
+  html.dark .thermal-receipt-sheet .thermal-inverted-band *,
+  html.dark .thermal-receipt-sheet .thermal-inverted-band th,
+  html.dark .thermal-receipt-sheet .thermal-inverted-band td {
     background-color: #000000 !important;
     color: #ffffff !important;
-  }
-
-  .thermal-receipt-sheet .thermal-inverted-band * {
-    color: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .thermal-receipt-sheet .thermal-voided-banner {

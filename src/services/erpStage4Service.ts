@@ -58,8 +58,24 @@ import {
   type SunatDocumentRecord,
   type Warehouse,
 } from '../types/erp.ts';
+import {
+  buildCatalogScopeKey,
+  getPosCatalogStaleAtMs,
+  loadPosBranchDataCache,
+  loadPosCatalogCache,
+  savePosBranchDataCache,
+  savePosCatalogCache,
+} from '../lib/posCatalogCache.ts';
+import { normalizeSearchText } from '../lib/productSearch.ts';
 import { recordAuditLog } from './erpStage1Service.ts';
-import { searchProductsServer, type CursorPageResult } from './erpStage3Service.ts';
+import {
+  fetchAllBranchBalancesForCache,
+  fetchAllBranchConfigsForCache,
+  fetchAllScopeProductsForCache,
+  fetchProductDeltasSince,
+  searchProductsServer,
+  type CursorPageResult,
+} from './erpStage3Service.ts';
 
 function sanitizeDocId(raw: string): string {
   return raw
@@ -1866,18 +1882,40 @@ export interface PosSearchProductHit {
   reservedStock: number;
 }
 
+const POS_SEARCH_CACHE_TTL_MS = 45_000;
+const posSearchMemoryCache = new Map<string, { ts: number; hits: PosSearchProductHit[] }>();
+
 export async function searchPosProductsServer(params: {
   term: string;
   branchCode: string;
   warehouseId: string;
   isAdminUser: boolean;
   branchScope: string[];
+  localConfigs?: Map<string, BranchProductConfig>;
+  localStocks?: Map<string, number>;
+  localReservedStocks?: Map<string, number>;
 }): Promise<PosSearchProductHit[]> {
+  const normTerm = normalizeSearchText(params.term);
+  if (!normTerm) return [];
+  const cacheKey = `${params.branchCode}__${params.warehouseId}__${normTerm}`;
+  const cached = posSearchMemoryCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < POS_SEARCH_CACHE_TTL_MS) {
+    return cached.hits.map((h) => {
+      const hasStock = params.localStocks?.has(h.product.id);
+      const hasRes = params.localReservedStocks?.has(h.product.id);
+      return {
+        ...h,
+        stock: hasStock ? params.localStocks!.get(h.product.id)! : h.stock,
+        reservedStock: hasRes ? params.localReservedStocks!.get(h.product.id)! : h.reservedStock,
+      };
+    });
+  }
+
   const matches = await searchProductsServer({
     term: params.term,
     isAdminUser: params.isAdminUser,
     branchScope: params.branchScope,
-    maxResults: 30,
+    maxResults: 40,
   });
 
   const eligible = matches.filter(
@@ -1886,23 +1924,41 @@ export async function searchPosProductsServer(params: {
 
   const enriched = await Promise.all(
     eligible.map(async (product): Promise<PosSearchProductHit | null> => {
+      const localCfg = params.localConfigs?.get(product.id);
+      const hasLocalStock = params.localStocks?.has(product.id) ?? false;
+
       const cfgId = sanitizeDocId(`${params.branchCode}_${product.id}`);
       const balId = sanitizeDocId(`${params.warehouseId}_${product.id}`);
+
       const [cfgSnap, balSnap] = await Promise.all([
-        getDoc(doc(db, 'branch_product_configs', cfgId)).catch(() => null),
-        getDoc(doc(db, 'inventory_balances', balId)).catch(() => null),
+        localCfg
+          ? Promise.resolve(null)
+          : getDoc(doc(db, 'branch_product_configs', cfgId)).catch(() => null),
+        hasLocalStock
+          ? Promise.resolve(null)
+          : getDoc(doc(db, 'inventory_balances', balId)).catch(() => null),
       ]);
 
-      const cfg = cfgSnap && cfgSnap.exists() ? (cfgSnap.data() as Omit<BranchProductConfig, 'id'>) : null;
+      const cfg =
+        localCfg ??
+        (cfgSnap && cfgSnap.exists() ? (cfgSnap.data() as Omit<BranchProductConfig, 'id'>) : null);
       if (cfg && !cfg.isEnabled) {
         return null;
       }
 
       const effSalePrice = cfg && cfg.salePrice > 0 ? cfg.salePrice : product.salePrice;
       const effWholesale = cfg && cfg.wholesalePrice > 0 ? cfg.wholesalePrice : product.wholesalePrice;
-      const balData = balSnap && balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
-      const reservedStock = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
-      const stock = balData ? round3(balData.quantity - reservedStock) : 0;
+
+      let reservedStock = 0;
+      let stock = 0;
+      if (hasLocalStock) {
+        stock = params.localStocks!.get(product.id)!;
+        reservedStock = params.localReservedStocks?.get(product.id) ?? 0;
+      } else {
+        const balData = balSnap && balSnap.exists() ? (balSnap.data() as InventoryBalance) : null;
+        reservedStock = balData ? Math.max(0, Number(balData.reservedQuantity ?? 0)) : 0;
+        stock = balData ? round3(balData.quantity - reservedStock) : 0;
+      }
 
       return {
         product,
@@ -1914,7 +1970,115 @@ export async function searchPosProductsServer(params: {
     })
   );
 
-  return enriched.filter((x): x is PosSearchProductHit => x !== null);
+  const finalHits = enriched.filter((x): x is PosSearchProductHit => x !== null);
+  if (posSearchMemoryCache.size > 60) {
+    const oldestKey = posSearchMemoryCache.keys().next().value;
+    if (oldestKey) posSearchMemoryCache.delete(oldestKey);
+  }
+  posSearchMemoryCache.set(cacheKey, { ts: Date.now(), hits: finalHits });
+  return finalHits;
+}
+
+const CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas
+
+export async function syncPosCatalogSnapshot(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchCode: string;
+  warehouseId: string;
+  forceFull?: boolean;
+}): Promise<{
+  products: Product[];
+  balances: InventoryBalance[];
+  branchConfigs: BranchProductConfig[];
+  complete: boolean;
+}> {
+  const scopeKey = buildCatalogScopeKey(params.isAdminUser, params.branchScope);
+  const now = Date.now();
+  const staleAt = getPosCatalogStaleAtMs();
+
+  const [cachedCatalog, cachedBranch] = await Promise.all([
+    loadPosCatalogCache(scopeKey),
+    loadPosBranchDataCache(params.branchCode, params.warehouseId),
+  ]);
+
+  const catalogFresh =
+    !params.forceFull &&
+    Boolean(cachedCatalog) &&
+    cachedCatalog!.complete &&
+    cachedCatalog!.products.length > 0 &&
+    now - cachedCatalog!.syncedAtMs < CATALOG_CACHE_TTL_MS &&
+    cachedCatalog!.syncedAtMs >= staleAt;
+
+  const branchFresh =
+    !params.forceFull &&
+    Boolean(cachedBranch) &&
+    now - cachedBranch!.syncedAtMs < CATALOG_CACHE_TTL_MS &&
+    cachedBranch!.syncedAtMs >= staleAt;
+
+  let products: Product[] = cachedCatalog?.products ?? [];
+  let complete = cachedCatalog?.complete ?? false;
+
+  if (!catalogFresh) {
+    const canDeltaSync =
+      !params.forceFull &&
+      params.isAdminUser &&
+      Boolean(cachedCatalog) &&
+      cachedCatalog!.complete &&
+      cachedCatalog!.products.length > 0 &&
+      now - cachedCatalog!.syncedAtMs < 24 * 60 * 60 * 1000;
+
+    if (canDeltaSync) {
+      const deltas = await fetchProductDeltasSince(cachedCatalog!.syncedAtMs);
+      if (deltas.length < 450) {
+        const mergedMap = new Map<string, Product>();
+        cachedCatalog!.products.forEach((p) => mergedMap.set(p.id, p));
+        deltas.forEach((d) => mergedMap.set(d.id, d));
+        products = Array.from(mergedMap.values());
+        complete = true;
+      } else {
+        const full = await fetchAllScopeProductsForCache({
+          isAdminUser: params.isAdminUser,
+          branchScope: params.branchScope,
+        });
+        products = full.products;
+        complete = full.complete;
+      }
+    } else {
+      const full = await fetchAllScopeProductsForCache({
+        isAdminUser: params.isAdminUser,
+        branchScope: params.branchScope,
+      });
+      products = full.products;
+      complete = full.complete;
+    }
+
+    await savePosCatalogCache({
+      scopeKey,
+      syncedAtMs: Date.now(),
+      complete,
+      products,
+    });
+  }
+
+  let balances: InventoryBalance[] = cachedBranch?.balances ?? [];
+  let branchConfigs: BranchProductConfig[] = cachedBranch?.branchConfigs ?? [];
+
+  if (!branchFresh && params.branchCode && params.warehouseId) {
+    const [allBranchBalances, allConfigs] = await Promise.all([
+      fetchAllBranchBalancesForCache({ branchCode: params.branchCode }),
+      fetchAllBranchConfigsForCache({ branchCode: params.branchCode }),
+    ]);
+    balances = allBranchBalances.filter((b) => b.warehouseId === params.warehouseId);
+    branchConfigs = allConfigs;
+    await savePosBranchDataCache(params.branchCode, params.warehouseId, {
+      syncedAtMs: Date.now(),
+      balances,
+      branchConfigs,
+    });
+  }
+
+  return { products, balances, branchConfigs, complete };
 }
 
 export async function getCollectionCountScoped(params: {

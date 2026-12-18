@@ -19,6 +19,7 @@ import {
   PauseCircle,
   Plus,
   Printer,
+  RefreshCw,
   Search,
   ShoppingCart,
   Star,
@@ -36,6 +37,17 @@ import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/fire
 import { isDisplayableProductImage } from '../lib/imageUtils.ts';
 import { buildFallbackSunatQrString } from '../lib/sunatDownloads.ts';
 import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
+import {
+  buildCatalogScopeKey,
+  loadPosBranchDataCache,
+  loadPosCatalogCache,
+  savePosBranchDataCache,
+} from '../lib/posCatalogCache.ts';
+import {
+  filterAndRankProducts,
+  normalizeSearchText,
+  tokenizeSearchQuery,
+} from '../lib/productSearch.ts';
 import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
 import {
@@ -50,6 +62,7 @@ import {
   saveCustomer,
   searchCustomersServer,
   searchPosProductsServer,
+  syncPosCatalogSnapshot,
   toggleProductPosFavorite,
   updateRegisterHeartbeat,
   type CartPackSaleLineInput,
@@ -359,6 +372,11 @@ export function PosTerminalView({
   const [searchQuery, setSearchQuery] = useState('');
   const [serverHits, setServerHits] = useState<PosSearchProductHit[]>([]);
   const [searchingServer, setSearchingServer] = useState(false);
+  const [cachedCatalogProducts, setCachedCatalogProducts] = useState<Product[]>([]);
+  const [cachedBranchBalances, setCachedBranchBalances] = useState<InventoryBalance[]>([]);
+  const [cachedBranchConfigs, setCachedBranchConfigs] = useState<BranchProductConfig[]>([]);
+  const [fullCatalogSynced, setFullCatalogSynced] = useState(false);
+  const [syncingFullCatalog, setSyncingFullCatalog] = useState(false);
   const [selectedCategoryId, setSelectedCategoryId] = useState('all');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [cartPacks, setCartPacks] = useState<CartPackLine[]>([]);
@@ -616,15 +634,119 @@ export function PosTerminalView({
     };
   }, [profile?.uid]);
 
+  // Fusión inmediata de caché local completa (IndexedDB) + suscripción en vivo (vivo siempre tiene prioridad)
+  const mergedProducts = useMemo(() => {
+    if (cachedCatalogProducts.length === 0) return products;
+    const map = new Map<string, Product>();
+    cachedCatalogProducts.forEach((p) => map.set(p.id, p));
+    products.forEach((p) => map.set(p.id, p));
+    return Array.from(map.values());
+  }, [cachedCatalogProducts, products]);
+
+  const mergedBranchConfigs = useMemo(() => {
+    if (cachedBranchConfigs.length === 0) return branchConfigs;
+    const map = new Map<string, BranchProductConfig>();
+    cachedBranchConfigs.forEach((c) => map.set(c.id, c));
+    branchConfigs.forEach((c) => map.set(c.id, c));
+    return Array.from(map.values());
+  }, [cachedBranchConfigs, branchConfigs]);
+
+  const mergedBalances = useMemo(() => {
+    if (cachedBranchBalances.length === 0) return balances;
+    const map = new Map<string, InventoryBalance>();
+    cachedBranchBalances.forEach((b) => map.set(b.id, b));
+    balances.forEach((b) => map.set(b.id, b));
+    return Array.from(map.values());
+  }, [cachedBranchBalances, balances]);
+
+  // Hidratación instantánea desde IndexedDB y sincronización incremental/completa en segundo plano
+  const catalogScopeKey = buildCatalogScopeKey(isAdmin, profile?.branchScope ?? []);
+
+  useEffect(() => {
+    if (!activeBranch || !activeWarehouse) return;
+    let cancelled = false;
+
+    void Promise.all([
+      loadPosCatalogCache(catalogScopeKey),
+      loadPosBranchDataCache(activeBranch.code, activeWarehouse.id),
+    ]).then(([catSnap, branchSnap]) => {
+      if (cancelled) return;
+      if (catSnap && catSnap.products.length > 0) {
+        setCachedCatalogProducts(catSnap.products);
+        setFullCatalogSynced(catSnap.complete);
+      }
+      if (branchSnap) {
+        setCachedBranchBalances(branchSnap.balances);
+        setCachedBranchConfigs(branchSnap.branchConfigs);
+      }
+    });
+
+    if (!isOnline) return;
+    setSyncingFullCatalog(true);
+    void syncPosCatalogSnapshot({
+      isAdminUser: isAdmin,
+      branchScope: profile?.branchScope ?? [],
+      branchCode: activeBranch.code,
+      warehouseId: activeWarehouse.id,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        if (res.products.length > 0) {
+          setCachedCatalogProducts(res.products);
+        }
+        setCachedBranchBalances(res.balances);
+        setCachedBranchConfigs(res.branchConfigs);
+        setFullCatalogSynced(res.complete);
+      })
+      .catch(() => {
+        // Fallback silencioso: sigue operando con suscripción en vivo y búsqueda en servidor
+      })
+      .finally(() => {
+        if (!cancelled) setSyncingFullCatalog(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogScopeKey, isAdmin, profile?.branchScope, activeBranch?.code, activeWarehouse?.id, isOnline]);
+
+  const handleForceRefreshCatalog = () => {
+    if (!isOnline || !activeBranch || !activeWarehouse || syncingFullCatalog) return;
+    setSyncingFullCatalog(true);
+    void syncPosCatalogSnapshot({
+      isAdminUser: isAdmin,
+      branchScope: profile?.branchScope ?? [],
+      branchCode: activeBranch.code,
+      warehouseId: activeWarehouse.id,
+      forceFull: true,
+    })
+      .then((res) => {
+        if (res.products.length > 0) setCachedCatalogProducts(res.products);
+        setCachedBranchBalances(res.balances);
+        setCachedBranchConfigs(res.branchConfigs);
+        setFullCatalogSynced(res.complete);
+        setFeedback({
+          type: 'success',
+          text: `Catálogo sincronizado (${res.products.length.toLocaleString('es-PE')} productos en caché local).`,
+        });
+      })
+      .catch((err) => {
+        setFeedback({ type: 'error', text: extractReadableError(err) });
+      })
+      .finally(() => {
+        setSyncingFullCatalog(false);
+      });
+  };
+
   // Mapas rápidos de tarifas por sede y stock del almacén activo
   const branchConfigByProdId = useMemo(() => {
     const map = new Map<string, BranchProductConfig>();
     if (!activeBranch) return map;
-    branchConfigs
+    mergedBranchConfigs
       .filter((c) => c.branchCode === activeBranch.code)
       .forEach((c) => map.set(c.productId, c));
     return map;
-  }, [branchConfigs, activeBranch]);
+  }, [mergedBranchConfigs, activeBranch]);
 
   const activeLoadedHeldOrder = useMemo(() => {
     if (!activeHeldOrderId) return null;
@@ -661,16 +783,16 @@ export function PosTerminalView({
   const reservedStockByProdId = useMemo(() => {
     const map = new Map<string, number>();
     if (!activeWarehouse) return map;
-    balances
+    mergedBalances
       .filter((b) => b.warehouseId === activeWarehouse.id)
       .forEach((b) => map.set(b.productId, Math.max(0, Number(b.reservedQuantity ?? 0))));
     return map;
-  }, [balances, activeWarehouse]);
+  }, [mergedBalances, activeWarehouse]);
 
   const stockByProdId = useMemo(() => {
     const map = new Map<string, number>();
     if (!activeWarehouse) return map;
-    balances
+    mergedBalances
       .filter((b) => b.warehouseId === activeWarehouse.id)
       .forEach((b) => {
         const physical = Number(b.quantity) || 0;
@@ -680,7 +802,7 @@ export function PosTerminalView({
         map.set(b.productId, round3Pos(physical - otherReserved));
       });
     return map;
-  }, [balances, activeWarehouse, reservedByActiveOrderMap]);
+  }, [mergedBalances, activeWarehouse, reservedByActiveOrderMap]);
 
   const branchSeries = useMemo(() => {
     if (!activeBranch) return [];
@@ -903,7 +1025,7 @@ export function PosTerminalView({
 
   const branchProducts = useMemo(() => {
     if (!activeBranch) return [];
-    return products
+    return mergedProducts
       .filter((p) => {
         if (!p.isActive) return false;
         if (!p.isGlobal && p.exclusiveBranchCode !== activeBranch.code) return false;
@@ -919,7 +1041,7 @@ export function PosTerminalView({
         const reserved = reservedStockByProdId.get(p.id) ?? 0;
         return { product: p, effSalePrice, effWholesale, stock, reserved };
       });
-  }, [products, activeBranch, branchConfigByProdId, stockByProdId, reservedStockByProdId]);
+  }, [mergedProducts, activeBranch, branchConfigByProdId, stockByProdId, reservedStockByProdId]);
 
   const branchFavoriteProducts = useMemo(() => {
     return branchProducts
@@ -931,10 +1053,25 @@ export function PosTerminalView({
       .slice(0, 15);
   }, [branchProducts, favoriteOverrides]);
 
-  // Búsqueda en servidor (Firestore) para catálogos de 8,000–15,000 SKUs
+  const localCatalogHits = useMemo(() => {
+    if (selectedCategoryId === '__packs__') return [];
+    return filterAndRankProducts(branchProducts, searchQuery, {
+      categoryId: selectedCategoryId,
+      limit: 60,
+    });
+  }, [branchProducts, searchQuery, selectedCategoryId]);
+
+  // Respaldo en servidor únicamente cuando falta sincronizar catálogo completo o no hay coincidencias locales
   useEffect(() => {
     const term = searchQuery.trim();
-    if (term.length < 2 || !activeBranch || !activeWarehouse || !isOnline) {
+    const shouldQueryServer =
+      term.length >= 2 &&
+      Boolean(activeBranch) &&
+      Boolean(activeWarehouse) &&
+      isOnline &&
+      (!fullCatalogSynced || localCatalogHits.length === 0);
+
+    if (!shouldQueryServer || !activeBranch || !activeWarehouse) {
       setServerHits([]);
       setSearchingServer(false);
       return;
@@ -948,6 +1085,9 @@ export function PosTerminalView({
         warehouseId: activeWarehouse.id,
         isAdminUser: isAdmin,
         branchScope: profile?.branchScope ?? [],
+        localConfigs: branchConfigByProdId,
+        localStocks: stockByProdId,
+        localReservedStocks: reservedStockByProdId,
       })
         .then((hits) => {
           if (!cancelled) setServerHits(hits);
@@ -958,17 +1098,29 @@ export function PosTerminalView({
         .finally(() => {
           if (!cancelled) setSearchingServer(false);
         });
-    }, 250);
+    }, 110);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchQuery, activeBranch?.code, activeWarehouse?.id, isAdmin, profile?.branchScope, isOnline]);
+  }, [
+    searchQuery,
+    activeBranch?.code,
+    activeWarehouse?.id,
+    isAdmin,
+    profile?.branchScope,
+    isOnline,
+    fullCatalogSynced,
+    localCatalogHits.length,
+    branchConfigByProdId,
+    stockByProdId,
+    reservedStockByProdId,
+  ]);
 
   const branchPacks = useMemo(() => {
     if (!activeBranch) return [];
-    const prodMap = new Map(products.map((p) => [p.id, p]));
+    const prodMap = new Map(mergedProducts.map((p) => [p.id, p]));
     return productPacks
       .filter((pk) => {
         if (!pk.isActive) return false;
@@ -991,33 +1143,24 @@ export function PosTerminalView({
               );
         return { pack: pk, availableStock };
       });
-  }, [productPacks, products, activeBranch, stockByProdId]);
+  }, [productPacks, mergedProducts, activeBranch, stockByProdId]);
 
   const filteredPacks = useMemo(() => {
     if (selectedCategoryId !== 'all' && selectedCategoryId !== '__packs__') return [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return branchPacks;
-    return branchPacks.filter(
-      ({ pack }) =>
-        pack.name.toLowerCase().includes(q) || pack.code.toLowerCase().includes(q)
-    );
+    const tokens = tokenizeSearchQuery(searchQuery);
+    if (tokens.length === 0) return branchPacks;
+    return branchPacks.filter(({ pack }) => {
+      const hay = normalizeSearchText(`${pack.name} ${pack.code}`);
+      return tokens.every((t) => hay.includes(t));
+    });
   }, [branchPacks, selectedCategoryId, searchQuery]);
 
   const filteredCatalog = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
-    const q = searchQuery.trim().toLowerCase();
-    const localHits = branchProducts.filter(({ product }) => {
-      if (selectedCategoryId !== 'all' && product.categoryId !== selectedCategoryId) return false;
-      if (!q) return true;
-      return (
-        product.nameLower.includes(q) ||
-        product.internalCode.toLowerCase().includes(q) ||
-        product.barcode.toLowerCase().includes(q)
-      );
-    });
+    if (serverHits.length === 0) return localCatalogHits;
 
-    const seen = new Set(localHits.map((h) => h.product.id));
-    const merged = [...localHits];
+    const seen = new Set(localCatalogHits.map((h) => h.product.id));
+    const merged = [...localCatalogHits];
     for (const hit of serverHits) {
       if (!hit.product.isActive) continue;
       if (seen.has(hit.product.id)) continue;
@@ -1031,8 +1174,11 @@ export function PosTerminalView({
         : (hit.reservedStock ?? 0);
       merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
-    return merged.slice(0, 60);
-  }, [branchProducts, serverHits, searchQuery, selectedCategoryId]);
+    return filterAndRankProducts(merged, searchQuery, {
+      categoryId: selectedCategoryId,
+      limit: 60,
+    });
+  }, [localCatalogHits, serverHits, searchQuery, selectedCategoryId, stockByProdId, reservedStockByProdId]);
 
   const branchPendingOrders = useMemo(() => {
     if (!activeBranch) return [];
@@ -1046,8 +1192,8 @@ export function PosTerminalView({
 
   // Sincronización en tiempo real de productos editados o inhabilitados dentro del carrito
   useEffect(() => {
-    if (products.length === 0) return;
-    const prodMap = new Map(products.map((p) => [p.id, p]));
+    if (mergedProducts.length === 0) return;
+    const prodMap = new Map(mergedProducts.map((p) => [p.id, p]));
     const removedNames: string[] = [];
     setCart((prev) => {
       let changed = false;
@@ -1320,6 +1466,9 @@ export function PosTerminalView({
           warehouseId: activeWarehouse.id,
           isAdminUser: isAdmin,
           branchScope: profile?.branchScope ?? [],
+          localConfigs: branchConfigByProdId,
+          localStocks: stockByProdId,
+          localReservedStocks: reservedStockByProdId,
         });
         const remoteExact = hits.find(
           ({ product }) =>
@@ -2019,6 +2168,34 @@ export function PosTerminalView({
         heldOrderId: activeHeldOrderId,
       });
 
+      if (!res.alreadyExisted && Array.isArray(res.sale.items) && res.sale.items.length > 0) {
+        const deductedByProdId = new Map<string, number>();
+        for (const soldItem of res.sale.items) {
+          if (soldItem.productId && soldItem.quantity > 0) {
+            deductedByProdId.set(
+              soldItem.productId,
+              round3Pos((deductedByProdId.get(soldItem.productId) || 0) + soldItem.quantity)
+            );
+          }
+        }
+        if (deductedByProdId.size > 0) {
+          setCachedBranchBalances((prev) => {
+            if (prev.length === 0) return prev;
+            const next = prev.map((b) => {
+              const delta = deductedByProdId.get(b.productId);
+              if (!delta || b.warehouseId !== activeWarehouse.id) return b;
+              return { ...b, quantity: round3Pos(b.quantity - delta) };
+            });
+            void savePosBranchDataCache(activeBranch.code, activeWarehouse.id, {
+              syncedAtMs: Date.now(),
+              balances: next,
+              branchConfigs: cachedBranchConfigs,
+            });
+            return next;
+          });
+        }
+      }
+
       const isFiscal = !res.alreadyExisted && res.sale.documentType !== 'ticket';
       const fiscalCompanySnapshot = { ...activeFiscalCompany, updatedByUid: profile.uid };
       const fiscalBranchSnapshot = activeBranch;
@@ -2338,32 +2515,43 @@ export function PosTerminalView({
           } space-y-4`}
         >
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-            <div className="relative">
-              <Barcode className="w-4 h-4 text-emerald-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => void handleSearchKeyDown(e)}
-                placeholder="Escanea código de barras o escribe nombre / SKU (Enter agrega rápido)..."
-                className="w-full pl-10 pr-24 py-3 text-sm bg-slate-50 text-slate-900 placeholder-slate-400 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
-              />
-              {searchingServer && (
-                <span className="absolute right-9 top-1/2 -translate-y-1/2 text-[11px] text-emerald-600 font-medium">
-                  Buscando...
-                </span>
-              )}
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+            <div className="relative flex items-center gap-2">
+              <div className="relative flex-1">
+                <Barcode className="w-4 h-4 text-emerald-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  autoFocus
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => void handleSearchKeyDown(e)}
+                  placeholder="Escanea código de barras o escribe palabras (ej: shampoo romero)..."
+                  className="w-full pl-10 pr-24 py-3 text-sm bg-slate-50 text-slate-900 placeholder-slate-400 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
+                />
+                {searchingServer && (
+                  <span className="absolute right-9 top-1/2 -translate-y-1/2 text-[11px] text-emerald-600 font-medium">
+                    Buscando...
+                  </span>
+                )}
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleForceRefreshCatalog}
+                disabled={syncingFullCatalog || !isOnline}
+                title="Actualizar caché completo de productos y stock"
+                className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingFullCatalog ? 'animate-spin text-emerald-600' : ''}`} />
+              </button>
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
