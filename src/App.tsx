@@ -69,6 +69,7 @@ import {
 } from './services/erpStage4Service.ts';
 import {
   ensurePublicLoginBrandingBackfilled,
+  readCachedUiPreferences,
   saveUiPreferences,
   subscribeCompanySettings,
   subscribeProductPacks,
@@ -1298,10 +1299,7 @@ function ErpWorkspace() {
     ...DEFAULT_COMPANY_SETTINGS,
     updatedByUid: '',
   });
-  const [uiPreferences, setUiPreferences] = useState<UiPreferences>({
-    ...DEFAULT_UI_PREFERENCES,
-    updatedByUid: '',
-  });
+  const [uiPreferences, setUiPreferences] = useState<UiPreferences>(() => readCachedUiPreferences());
   const [quickThemeOverride, setQuickThemeOverride] = useState<'light' | 'dark' | null>(() => {
     try {
       const saved = window.localStorage.getItem('erp_quick_theme_mode_v1');
@@ -1363,7 +1361,20 @@ function ErpWorkspace() {
     (roleReady &&
       (can('reportes', 'ver') || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes')));
 
-  // 1. Suscripciones base inmediatas (tema, configuración, sedes/cajas, catálogo, stock y sesiones de caja)
+  // 0. Suscripciones prioritarias de apariencia y configuración (1 KB c/u)
+  // Se adjuntan ANTES del catálogo y saldos masivos para evitar que la cola de Firestore retrase el tema.
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const onErr = (err: unknown) => setSyncError(extractReadableError(err));
+    const uPrefs = subscribeUiPreferences(setUiPreferences, onErr);
+    const uCompany = subscribeCompanySettings(setCompanySettings, onErr);
+    return () => {
+      uPrefs();
+      uCompany();
+    };
+  }, [workspaceReady, profileUid]);
+
+  // 1. Suscripciones base inmediatas (roles, sedes/cajas, categorías, marcas, sesiones de caja y usuarios)
   useEffect(() => {
     if (!workspaceReady) return;
     setSyncError(null);
@@ -1379,11 +1390,7 @@ function ErpWorkspace() {
       subscribeDocumentSeries(isAdminUser, setSeriesList, onErr),
       subscribeCategories(isAdminUser, setCategories, onErr),
       subscribeBrands(isAdminUser, setBrands, onErr),
-      subscribeProducts(isAdminUser, branchScope, setProducts, onErr),
-      subscribeInventoryBalances(isAdminUser, branchScope, setBalances, onErr),
       subscribeCashSessions(isAdminUser, branchScope, setCashSessions, onErr),
-      subscribeCompanySettings(setCompanySettings, onErr),
-      subscribeUiPreferences(setUiPreferences, onErr),
     ];
 
     if (isAdminUser) {
@@ -1392,8 +1399,20 @@ function ErpWorkspace() {
       setUsers([profile]);
     }
 
+    // Deferimos brevemente las dos suscripciones masivas (productos + saldos) para que
+    // ui_preferences y company_settings lleguen primero en el stream en sesiones en frío / incógnito.
+    let heavyUnsubs: Array<() => void> = [];
+    const heavyTimer = window.setTimeout(() => {
+      heavyUnsubs = [
+        subscribeProducts(isAdminUser, branchScope, setProducts, onErr),
+        subscribeInventoryBalances(isAdminUser, branchScope, setBalances, onErr),
+      ];
+    }, 80);
+
     return () => {
+      window.clearTimeout(heavyTimer);
       unsubs.forEach((u) => u());
+      heavyUnsubs.forEach((u) => u());
     };
   }, [workspaceReady, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
 

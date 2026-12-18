@@ -574,14 +574,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         actorName: profile.fullName,
         prefs: uiForm,
       });
+      const fullySynced = result.cloudSyncedAll && result.publicLoginSynced;
       setFeedback({
-        type: 'ok',
-        text:
-          result.cloudSyncedAll && result.publicLoginSynced
-            ? 'Personalización visual y pantalla de inicio de sesión guardadas en la nube para todas las computadoras y sedes.'
+        type: fullySynced ? 'ok' : 'err',
+        text: fullySynced
+          ? 'Personalización visual y pantalla de inicio de sesión guardadas en la nube para todas las computadoras, celulares y pestañas de incógnito.'
+          : !result.cloudSyncedAll && !result.publicLoginSynced
+            ? 'No se pudo guardar en la nube (solo quedó en este navegador). Publica firestore.rules actualizado en Firebase Console para que la barra, colores y pantalla de inicio de sesión se sincronicen en todas las computadoras y pestañas de incógnito.'
             : !result.publicLoginSynced
-              ? 'Apariencia guardada en este navegador. Para que las imágenes y diseño del Login se reflejen en otras computadoras antes de iniciar sesión, publica firestore.rules en Firebase Console.'
-              : 'Apariencia guardada. Los colores personalizados se aplicaron en este navegador; cuando publiques firestore.rules en Firebase también se sincronizarán en todas las sedes.',
+              ? 'La interfaz se guardó, pero NO se pudo actualizar la pantalla pública de Login (solo quedó en este navegador). Publica firestore.rules en Firebase Console para habilitar public_branding/login.'
+              : 'No se pudieron guardar los estilos personalizados en la nube (solo quedaron en este navegador). Publica firestore.rules en Firebase Console para sincronizarlos en todas las sedes.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });

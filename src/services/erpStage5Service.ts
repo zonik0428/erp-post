@@ -20,11 +20,13 @@ import {
   type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { sha256Hex } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   extractLoginAppearance,
+  LOGIN_APPEARANCE_CACHE_KEY,
   normalizeLoginDesign,
   normalizeLoginWelcomeAnimation,
   sanitizeLoginImageUrl,
@@ -552,11 +554,44 @@ export function subscribeCompanySettings(
 }
 
 const UI_PREFS_LOCAL_OVERRIDE_KEY = 'erp_ui_prefs_local_override_v1';
+const UI_PREFS_REMOTE_CACHE_KEY = 'erp_ui_prefs_remote_cache_v1';
 const UI_PREFS_LOCAL_EVENT = 'erp-ui-prefs-local-updated';
 
 interface LocalUiPrefsOverride {
   savedAtMs: number;
   fields: Partial<Omit<UiPreferences, 'updatedByUid' | 'updatedAt'>>;
+}
+
+export function readCachedUiPreferences(): UiPreferences {
+  const base: UiPreferences = { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' };
+  if (typeof window === 'undefined' || !window.localStorage) return base;
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_REMOTE_CACHE_KEY);
+    if (!raw) return base;
+    const parsed = JSON.parse(raw) as Partial<Omit<UiPreferences, 'updatedAt'>>;
+    if (!parsed || typeof parsed !== 'object') return base;
+    return {
+      ...base,
+      ...parsed,
+      updatedByUid: typeof parsed.updatedByUid === 'string' ? parsed.updatedByUid : '',
+      updatedAt: undefined,
+    };
+  } catch {
+    return base;
+  }
+}
+
+function writeCachedUiPreferences(prefs: UiPreferences): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const { updatedAt: _ignoreUpdatedAt, ...serializable } = prefs;
+    void _ignoreUpdatedAt;
+    const serialized = JSON.stringify(serializable);
+    if (window.localStorage.getItem(UI_PREFS_REMOTE_CACHE_KEY) === serialized) return;
+    window.localStorage.setItem(UI_PREFS_REMOTE_CACHE_KEY, serialized);
+  } catch {
+    // Ignorar cuotas de almacenamiento local.
+  }
 }
 
 function readLocalUiPrefsOverride(): LocalUiPrefsOverride | null {
@@ -623,12 +658,13 @@ export function subscribeUiPreferences(
   onError: (err: Error) => void
 ): Unsubscribe {
   const ref = doc(db, 'company_settings', 'ui_preferences');
-  let latestRemote: UiPreferences = { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' };
+  let latestRemote: UiPreferences = readCachedUiPreferences();
 
   const emitMerged = () => {
     const localOverride = readLocalUiPrefsOverride();
     if (!localOverride) {
       writeLoginAppearanceCache(latestRemote);
+      writeCachedUiPreferences(latestRemote);
       onData(latestRemote);
       return;
     }
@@ -647,6 +683,7 @@ export function subscribeUiPreferences(
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
       writeLoginAppearanceCache(latestRemote);
+      writeCachedUiPreferences(latestRemote);
       onData(latestRemote);
       return;
     }
@@ -655,6 +692,7 @@ export function subscribeUiPreferences(
       ...localOverride.fields,
     };
     writeLoginAppearanceCache(merged);
+    writeCachedUiPreferences(merged);
     onData(merged);
   };
 
@@ -693,13 +731,82 @@ export function subscribeUiPreferences(
   };
 }
 
+interface FirestoreRestStringValue {
+  stringValue?: string;
+  booleanValue?: boolean;
+}
+
+function parsePublicLoginBrandingRestFields(
+  fields: Record<string, FirestoreRestStringValue> | undefined
+): LoginAppearanceSettings | null {
+  if (!fields || typeof fields !== 'object') return null;
+  return extractLoginAppearance({
+    loginDesign: fields.loginDesign?.stringValue as LoginAppearanceSettings['loginDesign'] | undefined,
+    loginImageGlassUrl: fields.loginImageGlassUrl?.stringValue,
+    loginImageSplitUrl: fields.loginImageSplitUrl?.stringValue,
+    loginImageDarkUrl: fields.loginImageDarkUrl?.stringValue,
+    loginWelcomeEnabled: fields.loginWelcomeEnabled?.booleanValue,
+    loginWelcomeText: fields.loginWelcomeText?.stringValue,
+    loginWelcomeDynamicGreeting: fields.loginWelcomeDynamicGreeting?.booleanValue,
+    loginWelcomeAnimation: fields.loginWelcomeAnimation?.stringValue as
+      | LoginAppearanceSettings['loginWelcomeAnimation']
+      | undefined,
+    loginSupportText: fields.loginSupportText?.stringValue,
+  });
+}
+
 export function subscribePublicLoginBranding(
   onData: (appearance: LoginAppearanceSettings) => void
 ): Unsubscribe {
+  let active = true;
+  let receivedSnapshot = false;
+  const abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+  // En pestaña incógnito o dispositivo nuevo (sin caché local), consulta REST directa en paralelo
+  // para evitar esperar ~2-3s al handshake inicial WebChannel de Firestore.
+  const hasLocalCache = (() => {
+    try {
+      return typeof window !== 'undefined' && Boolean(window.localStorage.getItem(LOGIN_APPEARANCE_CACHE_KEY));
+    } catch {
+      return false;
+    }
+  })();
+
+  if (!hasLocalCache && typeof fetch === 'function' && firebaseConfig.projectId) {
+    const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/${encodeURIComponent(dbId)}/documents/public_branding/login`;
+    const timer =
+      abortController && typeof window !== 'undefined'
+        ? window.setTimeout(() => abortController.abort(), 3500)
+        : null;
+    void fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: abortController?.signal,
+    })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((json: { fields?: Record<string, FirestoreRestStringValue> } | null) => {
+        if (!active || receivedSnapshot || !json?.fields) return;
+        const extracted = parsePublicLoginBrandingRestFields(json.fields);
+        if (!extracted) return;
+        writeLoginAppearanceCache(extracted);
+        onData(extracted);
+      })
+      .catch(() => {
+        // Fallback silencioso: el listener onSnapshot resolverá la carga.
+      })
+      .finally(() => {
+        if (timer !== null && typeof window !== 'undefined') {
+          window.clearTimeout(timer);
+        }
+      });
+  }
+
   const ref = doc(db, 'public_branding', 'login');
-  return onSnapshot(
+  const unsub = onSnapshot(
     ref,
     (snap) => {
+      receivedSnapshot = true;
       if (!snap.exists()) return;
       const extracted = extractLoginAppearance(snap.data() as Partial<LoginAppearanceSettings>);
       writeLoginAppearanceCache(extracted);
@@ -709,6 +816,12 @@ export function subscribePublicLoginBranding(
       // Si public_branding/login aún no está habilitado en Firestore Rules, mantener caché local sin bloquear el login.
     }
   );
+
+  return () => {
+    active = false;
+    abortController?.abort();
+    unsub();
+  };
 }
 
 export async function syncPublicLoginBranding(params: {
@@ -727,6 +840,7 @@ export async function syncPublicLoginBranding(params: {
     return true;
   } catch (err) {
     if (isFirestorePermissionDenied(err)) {
+      console.warn('Firestore rechazó public_branding/login (publica firestore.rules):', err);
       return false;
     }
     throw err;
@@ -3088,6 +3202,7 @@ export async function saveUiPreferences(params: {
       if (!isFirestorePermissionDenied(firstErr)) {
         throw firstErr;
       }
+      console.warn('Firestore rechazó company_settings/ui_preferences (publica firestore.rules):', firstErr);
       cloudSyncedAll = false;
       try {
         await setDoc(ref, legacyPayload);
