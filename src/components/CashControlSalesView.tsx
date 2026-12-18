@@ -34,6 +34,7 @@ import {
   type CashReportFormat,
 } from '../lib/cashSessionReports.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { normalizeSearchText, tokenizeSearchQuery } from '../lib/productSearch.ts';
 import {
   buildFallbackSunatQrString,
   downloadStoredSunatFile,
@@ -57,14 +58,19 @@ import {
   parseCustomersSpreadsheetFile,
   recordCashDrawerMovement,
   saveCustomer,
+  searchCustomersServer,
+  searchSalesServer,
   voidPosSale,
   type CustomerImportProgress,
   type ParsedImportCustomerRow,
 } from '../services/erpStage4Service.ts';
 import {
+  countSunatDocumentsScoped,
   emitSunatDocumentForSale,
+  fetchSunatDocumentsPage,
   issueSunatCreditNote,
   resendSunatDocument,
+  searchSunatDocumentsServer,
 } from '../services/erpStage5Service.ts';
 import {
   PAYMENT_METHOD_OPTIONS,
@@ -104,6 +110,27 @@ function toLimaDateKey(ts?: { toDate?: () => Date } | null): string {
     month: '2-digit',
     day: '2-digit',
   }).format(ts.toDate());
+}
+
+function getLimaTodayDateKey(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function shiftLimaDateKey(baseDateKey: string, deltaDays: number): string {
+  const d = new Date(`${baseDateKey}T12:00:00-05:00`);
+  if (Number.isNaN(d.getTime())) return baseDateKey;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
 }
 
 function isWithinLimaDateRange(
@@ -253,6 +280,7 @@ export function CashControlSalesView({
 
   // Filtros de ventas
   const [saleSearch, setSaleSearch] = useState('');
+  const [showSaleCustomerFilter, setShowSaleCustomerFilter] = useState(false);
   const [saleBranchFilter, setSaleBranchFilter] = useState<string>('ALL');
   const [saleRegisterFilter, setSaleRegisterFilter] = useState<string>('ALL');
   const [saleStatusFilter, setSaleStatusFilter] = useState<'all' | 'completed' | 'voided'>('all');
@@ -260,15 +288,29 @@ export function CashControlSalesView({
   const [saleCorrelativeSearch, setSaleCorrelativeSearch] = useState('');
   const [saleFromDate, setSaleFromDate] = useState('');
   const [saleToDate, setSaleToDate] = useState('');
+  const [saleQuickRange, setSaleQuickRange] = useState<'recent50' | 'today' | 'yesterday' | '7d' | 'custom'>('recent50');
+  const [salesQueryActive, setSalesQueryActive] = useState(false);
+  const [salesQueryResults, setSalesQueryResults] = useState<SaleRecord[]>([]);
+  const [salesQueryCursor, setSalesQueryCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [salesQueryHasMore, setSalesQueryHasMore] = useState(false);
+  const [salesQueryLoading, setSalesQueryLoading] = useState(false);
 
   // Filtros de facturación SUNAT
-  const [sunatCategoryView, setSunatCategoryView] = useState<'all' | 'cpe' | 'notas_credito' | 'anulados'>('all');
+  const [sunatCategoryView, setSunatCategoryView] = useState<'all' | 'cpe' | 'notas_credito' | 'anulados' | 'pendientes'>('all');
+  const [sunatBranchFilter, setSunatBranchFilter] = useState<string>('ALL');
   const [sunatSearch, setSunatSearch] = useState('');
+  const [showSunatCustomerFilter, setShowSunatCustomerFilter] = useState(false);
   const [sunatCorrelativeSearch, setSunatCorrelativeSearch] = useState('');
   const [sunatDocTypeFilter, setSunatDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'nota_credito'>('all');
   const [sunatStatusFilter, setSunatStatusFilter] = useState<string>('all');
   const [sunatFromDate, setSunatFromDate] = useState('');
   const [sunatToDate, setSunatToDate] = useState('');
+  const [sunatQuickRange, setSunatQuickRange] = useState<'recent50' | 'today' | 'yesterday' | '7d' | 'custom'>('recent50');
+  const [sunatQueryActive, setSunatQueryActive] = useState(false);
+  const [sunatQueryResults, setSunatQueryResults] = useState<SunatDocumentRecord[]>([]);
+  const [sunatQueryCursor, setSunatQueryCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [sunatQueryHasMore, setSunatQueryHasMore] = useState(false);
+  const [sunatQueryLoading, setSunatQueryLoading] = useState(false);
 
   // Filtros de movimientos
   const [movSearch, setMovSearch] = useState('');
@@ -325,22 +367,36 @@ export function CashControlSalesView({
   const [custImportProgress, setCustImportProgress] = useState<CustomerImportProgress | null>(null);
   const [custImportErrorMsg, setCustImportErrorMsg] = useState<string | null>(null);
 
-  // Paginación por cursor y conteo servidor (Paso 3)
+  // Paginación por cursor, conteo servidor y búsqueda en servidor (Ventas, SUNAT, Clientes)
   const [serverSalesCount, setServerSalesCount] = useState<number | null>(null);
+  const [serverSunatCount, setServerSunatCount] = useState<number | null>(null);
   const [serverCustomersCount, setServerCustomersCount] = useState<number | null>(null);
+
   const [extraSales, setExtraSales] = useState<SaleRecord[]>([]);
   const [salesCursor, setSalesCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreSales, setHasMoreSales] = useState(true);
   const [loadingMoreSales, setLoadingMoreSales] = useState(false);
+  const [serverSalesHits, setServerSalesHits] = useState<SaleRecord[]>([]);
+  const [searchingServerSales, setSearchingServerSales] = useState(false);
+
+  const [extraSunatDocs, setExtraSunatDocs] = useState<SunatDocumentRecord[]>([]);
+  const [sunatCursor, setSunatCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreSunat, setHasMoreSunat] = useState(true);
+  const [loadingMoreSunat, setLoadingMoreSunat] = useState(false);
+  const [serverSunatHits, setServerSunatHits] = useState<SunatDocumentRecord[]>([]);
+  const [searchingServerSunat, setSearchingServerSunat] = useState(false);
 
   const [extraCustomers, setExtraCustomers] = useState<Customer[]>([]);
   const [custCursor, setCustCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMoreCust, setHasMoreCust] = useState(true);
   const [loadingMoreCust, setLoadingMoreCust] = useState(false);
+  const [serverCustomerHits, setServerCustomerHits] = useState<Customer[]>([]);
+  const [searchingServerCustomers, setSearchingServerCustomers] = useState(false);
 
   useEffect(() => {
     if (!profile || !canViewAllCash) {
       setServerSalesCount(null);
+      setServerSunatCount(null);
       setServerCustomersCount(null);
       return;
     }
@@ -351,6 +407,12 @@ export function CashControlSalesView({
         isAdminUser: isAdmin,
         branchScope: profile.branchScope,
       }),
+      canViewSunatTab
+        ? countSunatDocumentsScoped({
+            isAdminUser: isAdmin,
+            branchScope: profile.branchScope,
+          })
+        : Promise.resolve(null),
       canViewCustomersTab
         ? getCollectionCountScoped({
             collectionName: 'customers',
@@ -359,9 +421,10 @@ export function CashControlSalesView({
           })
         : Promise.resolve(null),
     ])
-      .then(([sCount, cCount]) => {
+      .then(([sCount, sunCount, cCount]) => {
         if (active) {
           setServerSalesCount(sCount);
+          setServerSunatCount(sunCount);
           setServerCustomersCount(cCount);
         }
       })
@@ -369,16 +432,325 @@ export function CashControlSalesView({
     return () => {
       active = false;
     };
-  }, [profile?.uid, isAdmin, profile?.branchScope, canViewAllCash, canViewCustomersTab, sales.length, customers.length]);
+  }, [
+    profile?.uid,
+    isAdmin,
+    profile?.branchScope,
+    canViewAllCash,
+    canViewSunatTab,
+    canViewCustomersTab,
+    sales.length,
+    sunatDocuments.length,
+    customers.length,
+  ]);
+
+  // Búsqueda en servidor: Ventas POS (correlativo o RUC/DNI/cliente opcional)
+  useEffect(() => {
+    if (!profile || subTab !== 'ventas') return;
+    const rawTerm = saleCorrelativeSearch.trim() || saleSearch.trim();
+    if (rawTerm.length < (saleCorrelativeSearch.trim() ? 1 : 2)) {
+      setServerSalesHits([]);
+      setSearchingServerSales(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingServerSales(true);
+    const timer = window.setTimeout(() => {
+      const queries = Array.from(
+        new Set([saleCorrelativeSearch.trim(), saleSearch.trim()].filter((v) => v.length >= 1))
+      );
+      void Promise.all(
+        queries.map((t) =>
+          searchSalesServer({
+            term: t,
+            isAdminUser: isAdmin,
+            branchScope: profile.branchScope,
+            branchFilter: saleBranchFilter,
+            maxResults: 60,
+          })
+        )
+      )
+        .then((batches) => {
+          if (cancelled) return;
+          const map = new Map<string, SaleRecord>();
+          batches.flat().forEach((s) => map.set(s.id, s));
+          setServerSalesHits(Array.from(map.values()));
+        })
+        .catch(() => {
+          if (!cancelled) setServerSalesHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingServerSales(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [subTab, saleSearch, saleCorrelativeSearch, saleBranchFilter, profile?.uid, isAdmin, profile?.branchScope]);
+
+  // Búsqueda en servidor: Facturación SUNAT (correlativo o RUC/DNI/cliente opcional)
+  useEffect(() => {
+    if (!profile || subTab !== 'sunat') return;
+    const rawTerm = sunatCorrelativeSearch.trim() || sunatSearch.trim();
+    if (rawTerm.length < (sunatCorrelativeSearch.trim() ? 1 : 2)) {
+      setServerSunatHits([]);
+      setSearchingServerSunat(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingServerSunat(true);
+    const timer = window.setTimeout(() => {
+      const queries = Array.from(
+        new Set([sunatCorrelativeSearch.trim(), sunatSearch.trim()].filter((v) => v.length >= 1))
+      );
+      void Promise.all(
+        queries.map((t) =>
+          searchSunatDocumentsServer({
+            term: t,
+            isAdminUser: isAdmin,
+            branchScope: profile.branchScope,
+            branchFilter: sunatBranchFilter,
+            maxResults: 60,
+          })
+        )
+      )
+        .then((batches) => {
+          if (cancelled) return;
+          const map = new Map<string, SunatDocumentRecord>();
+          batches.flat().forEach((d) => map.set(d.id, d));
+          setServerSunatHits(Array.from(map.values()));
+        })
+        .catch(() => {
+          if (!cancelled) setServerSunatHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingServerSunat(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [subTab, sunatSearch, sunatCorrelativeSearch, sunatBranchFilter, profile?.uid, isAdmin, profile?.branchScope]);
+
+  // Búsqueda en servidor: Directorio de Clientes
+  useEffect(() => {
+    if (!profile || subTab !== 'clientes') return;
+    const term = customerSearch.trim();
+    if (term.length < 2) {
+      setServerCustomerHits([]);
+      setSearchingServerCustomers(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingServerCustomers(true);
+    const timer = window.setTimeout(() => {
+      void searchCustomersServer({
+        term,
+        isAdminUser: isAdmin,
+        maxResults: 40,
+      })
+        .then((hits) => {
+          if (!cancelled) setServerCustomerHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setServerCustomerHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingServerCustomers(false);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [subTab, customerSearch, profile?.uid, isAdmin]);
+
+  const runSalesServerSearch = async (overrides?: {
+    branch?: string;
+    from?: string;
+    to?: string;
+    correlative?: string;
+    customer?: string;
+    loadMore?: boolean;
+  }) => {
+    if (!profile || salesQueryLoading) return;
+    const branch = overrides?.branch ?? saleBranchFilter;
+    const from = overrides?.from ?? saleFromDate;
+    const to = overrides?.to ?? saleToDate;
+    const corr = (overrides?.correlative ?? saleCorrelativeSearch).trim();
+    const cust = (overrides?.customer ?? saleSearch).trim();
+    const isLoadMore = Boolean(overrides?.loadMore);
+
+    setSalesQueryLoading(true);
+    try {
+      const page = await fetchSalesPage({
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+        branchFilter: branch,
+        fromDate: from || undefined,
+        toDate: to || undefined,
+        pageSize: 100,
+        cursor: isLoadMore ? salesQueryCursor : null,
+      });
+
+      const directTerms = Array.from(new Set([corr, cust].filter((v) => v.length >= 1)));
+      const directHits =
+        !isLoadMore && directTerms.length > 0
+          ? (
+              await Promise.all(
+                directTerms.map((t) =>
+                  searchSalesServer({
+                    term: t,
+                    isAdminUser: isAdmin,
+                    branchScope: profile.branchScope,
+                    branchFilter: branch,
+                    maxResults: 60,
+                  })
+                )
+              )
+            ).flat()
+          : [];
+
+      const map = new Map<string, SaleRecord>();
+      if (isLoadMore) {
+        salesQueryResults.forEach((s) => map.set(s.id, s));
+      }
+      page.items.forEach((s) => map.set(s.id, s));
+      directHits.forEach((s) => {
+        if (!map.has(s.id)) map.set(s.id, s);
+      });
+
+      setSalesQueryResults(Array.from(map.values()));
+      setSalesQueryCursor(page.nextCursor);
+      setSalesQueryHasMore(page.hasMore);
+      setSalesQueryActive(true);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setSalesQueryLoading(false);
+    }
+  };
+
+  const applySaleQuickRange = (range: 'recent50' | 'today' | 'yesterday' | '7d') => {
+    setSaleQuickRange(range);
+    if (range === 'recent50') {
+      setSaleFromDate('');
+      setSaleToDate('');
+      setSalesQueryActive(false);
+      setSalesQueryResults([]);
+      setSalesQueryCursor(null);
+      setSalesQueryHasMore(false);
+      return;
+    }
+    const today = getLimaTodayDateKey();
+    const from =
+      range === 'today' ? today : range === 'yesterday' ? shiftLimaDateKey(today, -1) : shiftLimaDateKey(today, -6);
+    const to = range === 'yesterday' ? from : today;
+    setSaleFromDate(from);
+    setSaleToDate(to);
+    void runSalesServerSearch({ from, to });
+  };
+
+  const runSunatServerSearch = async (overrides?: {
+    branch?: string;
+    from?: string;
+    to?: string;
+    correlative?: string;
+    customer?: string;
+    loadMore?: boolean;
+  }) => {
+    if (!profile || sunatQueryLoading) return;
+    const branch = overrides?.branch ?? sunatBranchFilter;
+    const from = overrides?.from ?? sunatFromDate;
+    const to = overrides?.to ?? sunatToDate;
+    const corr = (overrides?.correlative ?? sunatCorrelativeSearch).trim();
+    const cust = (overrides?.customer ?? sunatSearch).trim();
+    const isLoadMore = Boolean(overrides?.loadMore);
+
+    setSunatQueryLoading(true);
+    try {
+      const page = await fetchSunatDocumentsPage({
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+        branchFilter: branch,
+        fromDate: from || undefined,
+        toDate: to || undefined,
+        pageSize: 100,
+        cursor: isLoadMore ? sunatQueryCursor : null,
+      });
+
+      const directTerms = Array.from(new Set([corr, cust].filter((v) => v.length >= 1)));
+      const directHits =
+        !isLoadMore && directTerms.length > 0
+          ? (
+              await Promise.all(
+                directTerms.map((t) =>
+                  searchSunatDocumentsServer({
+                    term: t,
+                    isAdminUser: isAdmin,
+                    branchScope: profile.branchScope,
+                    branchFilter: branch,
+                    maxResults: 60,
+                  })
+                )
+              )
+            ).flat()
+          : [];
+
+      const map = new Map<string, SunatDocumentRecord>();
+      if (isLoadMore) {
+        sunatQueryResults.forEach((d) => map.set(d.id, d));
+      }
+      page.items.forEach((d) => map.set(d.id, d));
+      directHits.forEach((d) => {
+        if (!map.has(d.id)) map.set(d.id, d);
+      });
+
+      setSunatQueryResults(Array.from(map.values()));
+      setSunatQueryCursor(page.nextCursor);
+      setSunatQueryHasMore(page.hasMore);
+      setSunatQueryActive(true);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setSunatQueryLoading(false);
+    }
+  };
+
+  const applySunatQuickRange = (range: 'recent50' | 'today' | 'yesterday' | '7d') => {
+    setSunatQuickRange(range);
+    if (range === 'recent50') {
+      setSunatFromDate('');
+      setSunatToDate('');
+      setSunatQueryActive(false);
+      setSunatQueryResults([]);
+      setSunatQueryCursor(null);
+      setSunatQueryHasMore(false);
+      return;
+    }
+    const today = getLimaTodayDateKey();
+    const from =
+      range === 'today' ? today : range === 'yesterday' ? shiftLimaDateKey(today, -1) : shiftLimaDateKey(today, -6);
+    const to = range === 'yesterday' ? from : today;
+    setSunatFromDate(from);
+    setSunatToDate(to);
+    void runSunatServerSearch({ from, to });
+  };
 
   const handleLoadMoreSales = async () => {
     if (!profile || loadingMoreSales) return;
+    if (salesQueryActive) {
+      await runSalesServerSearch({ loadMore: true });
+      return;
+    }
     setLoadingMoreSales(true);
     try {
       const page = await fetchSalesPage({
         isAdminUser: isAdmin,
         branchScope: profile.branchScope,
-        pageSize: 100,
+        pageSize: 50,
         cursor: salesCursor,
       });
       setExtraSales((prev) => {
@@ -392,6 +764,34 @@ export function CashControlSalesView({
       setFeedback({ type: 'err', text: extractReadableError(error) });
     } finally {
       setLoadingMoreSales(false);
+    }
+  };
+
+  const handleLoadMoreSunatDocs = async () => {
+    if (!profile || loadingMoreSunat) return;
+    if (sunatQueryActive) {
+      await runSunatServerSearch({ loadMore: true });
+      return;
+    }
+    setLoadingMoreSunat(true);
+    try {
+      const page = await fetchSunatDocumentsPage({
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+        pageSize: 50,
+        cursor: sunatCursor,
+      });
+      setExtraSunatDocs((prev) => {
+        const map = new Map(prev.map((d) => [d.id, d]));
+        page.items.forEach((d) => map.set(d.id, d));
+        return Array.from(map.values());
+      });
+      setSunatCursor(page.nextCursor);
+      setHasMoreSunat(page.hasMore);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setLoadingMoreSunat(false);
     }
   };
 
@@ -424,8 +824,43 @@ export function CashControlSalesView({
     extraSales.forEach((s) => {
       if (!map.has(s.id)) map.set(s.id, s);
     });
-    return Array.from(map.values());
-  }, [sales, extraSales]);
+    salesQueryResults.forEach((s) => {
+      if (!map.has(s.id)) map.set(s.id, s);
+    });
+    serverSalesHits.forEach((s) => {
+      if (!map.has(s.id)) map.set(s.id, s);
+    });
+    return Array.from(map.values()).sort((a, b) => {
+      const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return bm - am;
+    });
+  }, [sales, extraSales, salesQueryResults, serverSalesHits]);
+
+  const salesById = useMemo(() => {
+    const map = new Map<string, SaleRecord>();
+    allSales.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [allSales]);
+
+  const allSunatDocuments = useMemo(() => {
+    const map = new Map<string, SunatDocumentRecord>();
+    sunatDocuments.forEach((d) => map.set(d.id, d));
+    extraSunatDocs.forEach((d) => {
+      if (!map.has(d.id)) map.set(d.id, d);
+    });
+    sunatQueryResults.forEach((d) => {
+      if (!map.has(d.id)) map.set(d.id, d);
+    });
+    serverSunatHits.forEach((d) => {
+      if (!map.has(d.id)) map.set(d.id, d);
+    });
+    return Array.from(map.values()).sort((a, b) => {
+      const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return bm - am;
+    });
+  }, [sunatDocuments, extraSunatDocs, sunatQueryResults, serverSunatHits]);
 
   const allCustomers = useMemo(() => {
     const map = new Map<string, Customer>();
@@ -433,8 +868,11 @@ export function CashControlSalesView({
     extraCustomers.forEach((c) => {
       if (!map.has(c.id)) map.set(c.id, c);
     });
+    serverCustomerHits.forEach((c) => {
+      if (!map.has(c.id)) map.set(c.id, c);
+    });
     return Array.from(map.values());
-  }, [customers, extraCustomers]);
+  }, [customers, extraCustomers, serverCustomerHits]);
 
   const authorizedBranches = useMemo(() => {
     const scope = profile?.branchScope ?? [];
@@ -612,10 +1050,21 @@ export function CashControlSalesView({
     return { openCount, totalSales, netDiff };
   }, [filteredSessions]);
 
+  const hasActiveSaleFilters =
+    Boolean(saleSearch.trim()) ||
+    Boolean(saleCorrelativeSearch.trim()) ||
+    Boolean(saleFromDate) ||
+    Boolean(saleToDate) ||
+    saleBranchFilter !== 'ALL' ||
+    saleRegisterFilter !== 'ALL' ||
+    saleStatusFilter !== 'all' ||
+    saleDocTypeFilter !== 'all' ||
+    salesQueryActive;
+
   // Ventas filtradas
   const filteredSales = useMemo(() => {
-    const q = saleSearch.trim().toLowerCase();
-    return scopedSales.filter((s) => {
+    const tokens = tokenizeSearchQuery(saleSearch);
+    const list = scopedSales.filter((s) => {
       if (saleBranchFilter !== 'ALL' && s.branchCode !== saleBranchFilter) return false;
       if (saleRegisterFilter !== 'ALL' && s.registerCode !== saleRegisterFilter) return false;
       if (saleStatusFilter !== 'all' && s.status !== saleStatusFilter) return false;
@@ -627,16 +1076,16 @@ export function CashControlSalesView({
       ) {
         return false;
       }
-      if (!q) return true;
-      return (
-        s.fullNumber.toLowerCase().includes(q) ||
-        s.customerName.toLowerCase().includes(q) ||
-        s.customerDocNumber.toLowerCase().includes(q) ||
-        s.cashierName.toLowerCase().includes(q) ||
-        s.sellerName.toLowerCase().includes(q) ||
-        (s.notes || '').toLowerCase().includes(q)
+      if (tokens.length === 0) return true;
+      const hay = normalizeSearchText(
+        `${s.fullNumber} ${s.customerName} ${s.customerDocNumber} ${s.cashierName} ${s.sellerName} ${s.notes || ''}`
       );
+      return tokens.every((t) => hay.includes(t));
     });
+    if (!hasActiveSaleFilters && saleQuickRange === 'recent50' && extraSales.length === 0) {
+      return list.slice(0, 50);
+    }
+    return list;
   }, [
     scopedSales,
     saleSearch,
@@ -647,49 +1096,81 @@ export function CashControlSalesView({
     saleFromDate,
     saleToDate,
     saleCorrelativeSearch,
+    hasActiveSaleFilters,
+    saleQuickRange,
+    extraSales.length,
   ]);
 
   const scopedSunatDocuments = useMemo(() => {
-    if (canViewAllCash) return sunatDocuments;
+    if (canViewAllCash) return allSunatDocuments;
     const uid = profile?.uid;
     if (!uid) return [];
     const mySaleIdSet = new Set(scopedSales.map((s) => s.id));
-    return sunatDocuments.filter((d) => mySaleIdSet.has(d.saleId));
-  }, [sunatDocuments, canViewAllCash, profile?.uid, scopedSales]);
+    return allSunatDocuments.filter((d) => mySaleIdSet.has(d.saleId));
+  }, [allSunatDocuments, canViewAllCash, profile?.uid, scopedSales]);
+
+  const hasActiveSunatFilters =
+    sunatCategoryView !== 'all' ||
+    sunatBranchFilter !== 'ALL' ||
+    Boolean(sunatSearch.trim()) ||
+    Boolean(sunatCorrelativeSearch.trim()) ||
+    sunatDocTypeFilter !== 'all' ||
+    sunatStatusFilter !== 'all' ||
+    Boolean(sunatFromDate) ||
+    Boolean(sunatToDate) ||
+    sunatQueryActive;
 
   const filteredSunatDocuments = useMemo(() => {
-    const q = sunatSearch.trim().toLowerCase();
-    return scopedSunatDocuments.filter((d) => {
+    const tokens = tokenizeSearchQuery(sunatSearch);
+    const list = scopedSunatDocuments.filter((d) => {
       if (sunatCategoryView === 'cpe' && d.documentType === 'nota_credito') return false;
       if (sunatCategoryView === 'notas_credito' && d.documentType !== 'nota_credito') return false;
       if (sunatCategoryView === 'anulados' && d.pseStatus !== 'voided_communicated') return false;
+      if (
+        sunatCategoryView === 'pendientes' &&
+        d.pseStatus !== 'pending_send' &&
+        d.pseStatus !== 'observed' &&
+        d.pseStatus !== 'rejected'
+      ) {
+        return false;
+      }
+      if (sunatBranchFilter !== 'ALL' && d.branchCode !== sunatBranchFilter) return false;
       if (sunatDocTypeFilter !== 'all' && d.documentType !== sunatDocTypeFilter) return false;
       if (sunatStatusFilter !== 'all' && d.pseStatus !== sunatStatusFilter) return false;
       if (!isWithinLimaDateRange(d.createdAt, sunatFromDate, sunatToDate)) return false;
       if (
         sunatCorrelativeSearch.trim() &&
-        !matchesCorrelativeFilter(d.fullNumber, d.series, d.correlative, sunatCorrelativeSearch)
+        !matchesCorrelativeFilter(d.fullNumber, d.series, d.correlative, sunatCorrelativeSearch) &&
+        !(
+          d.relatedFullNumber &&
+          matchesCorrelativeFilter(d.relatedFullNumber, d.series, d.correlative, sunatCorrelativeSearch)
+        )
       ) {
         return false;
       }
-      if (!q) return true;
-      return (
-        d.fullNumber.toLowerCase().includes(q) ||
-        d.customerName.toLowerCase().includes(q) ||
-        d.customerDocNumber.toLowerCase().includes(q) ||
-        d.branchCode.toLowerCase().includes(q) ||
-        (d.relatedFullNumber || '').toLowerCase().includes(q)
+      if (tokens.length === 0) return true;
+      const hay = normalizeSearchText(
+        `${d.fullNumber} ${d.customerName} ${d.customerDocNumber} ${d.branchCode} ${d.relatedFullNumber || ''} ${d.emitterRuc || ''}`
       );
+      return tokens.every((t) => hay.includes(t));
     });
+    if (!hasActiveSunatFilters && sunatQuickRange === 'recent50' && extraSunatDocs.length === 0) {
+      return list.slice(0, 50);
+    }
+    return list;
   }, [
     scopedSunatDocuments,
     sunatCategoryView,
+    sunatBranchFilter,
     sunatSearch,
     sunatCorrelativeSearch,
     sunatDocTypeFilter,
     sunatStatusFilter,
     sunatFromDate,
     sunatToDate,
+    hasActiveSunatFilters,
+    sunatQuickRange,
+    extraSunatDocs.length,
   ]);
 
   const salesMetrics = useMemo(() => {
@@ -733,14 +1214,11 @@ export function CashControlSalesView({
 
   // Clientes filtrados
   const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
+    const tokens = tokenizeSearchQuery(customerSearch);
     return allCustomers.filter((c) => {
-      if (!q) return true;
-      return (
-        c.documentNumber.toLowerCase().includes(q) ||
-        c.fullName.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q)
-      );
+      if (tokens.length === 0) return true;
+      const hay = normalizeSearchText(`${c.documentNumber} ${c.fullName} ${c.phone || ''} ${c.email || ''}`);
+      return tokens.every((t) => hay.includes(t));
     });
   }, [allCustomers, customerSearch]);
 
@@ -1169,7 +1647,12 @@ export function CashControlSalesView({
             ]
           : []),
         ...(canViewSunatTab
-          ? [{ id: 'sunat' as SubTab, label: `Facturación SUNAT (${scopedSunatDocuments.length})` }]
+          ? [
+              {
+                id: 'sunat' as SubTab,
+                label: `Facturación SUNAT (${canViewAllCash ? (serverSunatCount ?? allSunatDocuments.length) : scopedSunatDocuments.length})`,
+              },
+            ]
           : []),
         ...(canViewMovementsTab
           ? [{ id: 'movimientos' as SubTab, label: `Movimientos de Efectivo (${scopedMovements.length})` }]
@@ -1189,6 +1672,8 @@ export function CashControlSalesView({
       serverSalesCount,
       allSales.length,
       scopedSales.length,
+      serverSunatCount,
+      allSunatDocuments.length,
       scopedSunatDocuments.length,
       scopedMovements.length,
       serverCustomersCount,
@@ -1700,79 +2185,113 @@ export function CashControlSalesView({
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2 flex-1">
-                <div className="relative flex-1 min-w-[200px] max-w-xs">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={saleSearch}
-                    onChange={(e) => setSaleSearch(e.target.value)}
-                    placeholder={
-                      canViewAllCash
-                        ? 'Buscar cliente, RUC/DNI, cajero o ref...'
-                        : 'Buscar cliente, RUC/DNI o comprobante...'
-                    }
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-                  />
-                </div>
-                <select
-                  value={saleBranchFilter}
-                  onChange={(e) => setSaleBranchFilter(e.target.value)}
-                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
-                >
-                  <option value="ALL">Todas las sedes</option>
-                  {authorizedBranches.map((b) => (
-                    <option key={b.id} value={b.code}>
-                      {b.code}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={saleRegisterFilter}
-                  onChange={(e) => setSaleRegisterFilter(e.target.value)}
-                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
-                >
-                  <option value="ALL">Todas las cajas</option>
-                  {authorizedRegisters.map((r) => (
-                    <option key={r.id} value={r.code}>
-                      {r.code}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={saleStatusFilter}
-                  onChange={(e) => setSaleStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
-                  className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
-                >
-                  <option value="all">Estado: Todos</option>
-                  <option value="completed">Completadas</option>
-                  <option value="voided">Anuladas</option>
-                </select>
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs">
+            {/* Atajos de fecha + acciones */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 mr-1">Vista rápida:</span>
+                {(
+                  [
+                    { id: 'recent50', label: 'Últimas 50' },
+                    { id: 'today', label: 'Hoy' },
+                    { id: 'yesterday', label: 'Ayer' },
+                    { id: '7d', label: 'Últimos 7 días' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => applySaleQuickRange(chip.id)}
+                    className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
+                      saleQuickRange === chip.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
-
-              {canExport && (
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleExportSalesExcel()}
-                  disabled={filteredSales.length === 0}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  onClick={() => setShowSaleCustomerFilter((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-md border font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    showSaleCustomerFilter || saleSearch
+                      ? 'bg-slate-100 text-slate-900 border-slate-400'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                  }`}
                 >
-                  <Download className="w-4 h-4" />
-                  Exportar Excel
+                  {showSaleCustomerFilter || saleSearch ? 'Ocultar cliente / RUC' : '+ Cliente / RUC / DNI'}
                 </button>
-              )}
+                {canExport && (
+                  <button
+                    type="button"
+                    onClick={() => void handleExportSalesExcel()}
+                    disabled={filteredSales.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Exportar Excel
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+            {/* Filtros principales: Sede / Comprobante / Correlativo / Fecha / Buscar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSaleQuickRange(saleFromDate || saleToDate ? 'custom' : 'recent50');
+                void runSalesServerSearch();
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <select
+                value={saleBranchFilter}
+                onChange={(e) => setSaleBranchFilter(e.target.value)}
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="ALL">Todas las sedes</option>
+                {authorizedBranches.map((b) => (
+                  <option key={b.id} value={b.code}>
+                    {b.code}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={saleDocTypeFilter}
+                onChange={(e) => setSaleDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'ticket')}
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Comprobante: Todos</option>
+                <option value="boleta">Boleta</option>
+                <option value="factura">Factura</option>
+                <option value="ticket">Ticket de venta</option>
+              </select>
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={saleCorrelativeSearch}
+                  onChange={(e) => setSaleCorrelativeSearch(e.target.value)}
+                  placeholder="Correlativo (ej. B001-5 o 12)"
+                  className="w-full pl-8 pr-8 py-2 font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+                {(searchingServerSales || salesQueryLoading) && (
+                  <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                )}
+              </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-500">Desde:</span>
                 <input
                   type="date"
                   value={saleFromDate}
-                  onChange={(e) => setSaleFromDate(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                  onChange={(e) => {
+                    setSaleFromDate(e.target.value);
+                    setSaleQuickRange('custom');
+                  }}
+                  className="px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
                 />
               </div>
               <div className="flex items-center gap-1.5">
@@ -1780,53 +2299,87 @@ export function CashControlSalesView({
                 <input
                   type="date"
                   value={saleToDate}
-                  onChange={(e) => setSaleToDate(e.target.value)}
-                  className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                  onChange={(e) => {
+                    setSaleToDate(e.target.value);
+                    setSaleQuickRange('custom');
+                  }}
+                  className="px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
                 />
               </div>
               <select
-                value={saleDocTypeFilter}
-                onChange={(e) => setSaleDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'ticket')}
-                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800"
+                value={saleRegisterFilter}
+                onChange={(e) => setSaleRegisterFilter(e.target.value)}
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
               >
-                <option value="all">Comprobante: Todos</option>
-                <option value="factura">Factura</option>
-                <option value="boleta">Boleta</option>
-                <option value="ticket">Ticket de venta</option>
+                <option value="ALL">Todas las cajas</option>
+                {authorizedRegisters.map((r) => (
+                  <option key={r.id} value={r.code}>
+                    {r.code}
+                  </option>
+                ))}
               </select>
-              <input
-                type="text"
-                value={saleCorrelativeSearch}
-                onChange={(e) => setSaleCorrelativeSearch(e.target.value)}
-                placeholder="Código / Correlativo (ej. F001-5 o 00000012)"
-                className="px-3 py-1.5 min-w-[240px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
-              />
-              {(saleSearch ||
-                saleBranchFilter !== 'ALL' ||
-                saleRegisterFilter !== 'ALL' ||
-                saleStatusFilter !== 'all' ||
-                saleDocTypeFilter !== 'all' ||
-                saleCorrelativeSearch ||
-                saleFromDate ||
-                saleToDate) && (
+              <select
+                value={saleStatusFilter}
+                onChange={(e) => setSaleStatusFilter(e.target.value as 'all' | 'completed' | 'voided')}
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="all">Estado: Todos</option>
+                <option value="completed">Completadas</option>
+                <option value="voided">Anuladas</option>
+              </select>
+              <button
+                type="submit"
+                disabled={salesQueryLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {salesQueryLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                Buscar
+              </button>
+              {hasActiveSaleFilters && (
                 <button
                   type="button"
                   onClick={() => {
                     setSaleSearch('');
+                    setShowSaleCustomerFilter(false);
                     setSaleBranchFilter('ALL');
                     setSaleRegisterFilter('ALL');
                     setSaleStatusFilter('all');
                     setSaleDocTypeFilter('all');
                     setSaleCorrelativeSearch('');
-                    setSaleFromDate('');
-                    setSaleToDate('');
+                    applySaleQuickRange('recent50');
                   }}
-                  className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                  className="px-2.5 py-2 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                 >
                   Limpiar
                 </button>
               )}
-            </div>
+            </form>
+
+            {/* Filtro secundario opcional: Cliente / RUC / DNI / Cajero */}
+            {(showSaleCustomerFilter || saleSearch) && (
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={saleSearch}
+                    onChange={(e) => setSaleSearch(e.target.value)}
+                    placeholder={
+                      canViewAllCash
+                        ? 'Opcional: RUC/DNI, nombre de cliente o cajero...'
+                        : 'Opcional: RUC/DNI o nombre de cliente...'
+                    }
+                    className="w-full pl-8 pr-8 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/15"
+                  />
+                  {searchingServerSales && (
+                    <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  )}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Útil para facturas, devoluciones o reimpresiones sin el número de boleta.
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1968,22 +2521,36 @@ export function CashControlSalesView({
                 </tbody>
               </table>
             </div>
-            {canViewAllCash && hasMoreSales && (serverSalesCount === null || allSales.length < serverSalesCount) && (
-              <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-500 tabular-nums">
-                  Mostrando {allSales.length.toLocaleString('es-PE')}
-                  {serverSalesCount !== null ? ` de ${serverSalesCount.toLocaleString('es-PE')} ventas` : ''}
-                </span>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 tabular-nums">
+                {!hasActiveSaleFilters && saleQuickRange === 'recent50' && extraSales.length === 0
+                  ? `Mostrando las últimas ${filteredSales.length} ventas${
+                      serverSalesCount !== null ? ` de ${serverSalesCount.toLocaleString('es-PE')} en total` : ''
+                    }`
+                  : `Mostrando ${filteredSales.length.toLocaleString('es-PE')} ventas${
+                      salesQueryActive
+                        ? ' (consulta en servidor)'
+                        : serverSalesCount !== null
+                          ? ` · ${serverSalesCount.toLocaleString('es-PE')} en total`
+                          : ''
+                    }`}
+              </span>
+              {((salesQueryActive && salesQueryHasMore) ||
+                (!salesQueryActive && canViewAllCash && hasMoreSales && (serverSalesCount === null || allSales.length < serverSalesCount))) && (
                 <button
                   type="button"
-                  disabled={loadingMoreSales}
+                  disabled={loadingMoreSales || salesQueryLoading}
                   onClick={() => void handleLoadMoreSales()}
                   className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
                 >
-                  {loadingMoreSales ? 'Cargando...' : 'Cargar más ventas (+100)'}
+                  {loadingMoreSales || salesQueryLoading
+                    ? 'Cargando...'
+                    : salesQueryActive
+                      ? 'Cargar más del rango (+100)'
+                      : 'Cargar más ventas (+50)'}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2367,6 +2934,14 @@ export function CashControlSalesView({
                 count: scopedSunatDocuments.filter((d) => d.pseStatus === 'voided_communicated').length,
                 activeClass: 'bg-red-700 text-white border-red-700',
               },
+              {
+                id: 'pendientes' as const,
+                label: 'Pendientes / Error',
+                count: scopedSunatDocuments.filter(
+                  (d) => d.pseStatus === 'pending_send' || d.pseStatus === 'observed' || d.pseStatus === 'rejected'
+                ).length,
+                activeClass: 'bg-amber-600 text-white border-amber-600',
+              },
             ].map((cat) => (
               <button
                 key={cat.id}
@@ -2390,41 +2965,96 @@ export function CashControlSalesView({
             ))}
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[200px] max-w-xs">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={sunatSearch}
-                  onChange={(e) => setSunatSearch(e.target.value)}
-                  placeholder="Buscar cliente, RUC/DNI o sede..."
-                  className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-                />
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs">
+            {/* Atajos de fecha + toggle cliente/RUC */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 mr-1">Vista rápida:</span>
+                {(
+                  [
+                    { id: 'recent50', label: 'Últimos 50' },
+                    { id: 'today', label: 'Hoy' },
+                    { id: 'yesterday', label: 'Ayer' },
+                    { id: '7d', label: 'Últimos 7 días' },
+                  ] as const
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => applySunatQuickRange(chip.id)}
+                    className={`px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer ${
+                      sunatQuickRange === chip.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
-              <input
-                type="text"
-                value={sunatCorrelativeSearch}
-                onChange={(e) => setSunatCorrelativeSearch(e.target.value)}
-                placeholder="Correlativo / código (ej. F001-2 o 12)"
-                className="px-3 py-2 min-w-[220px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
-              />
+              <button
+                type="button"
+                onClick={() => setShowSunatCustomerFilter((v) => !v)}
+                className={`px-2.5 py-1.5 rounded-md border font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  showSunatCustomerFilter || sunatSearch
+                    ? 'bg-slate-100 text-slate-900 border-slate-400'
+                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {showSunatCustomerFilter || sunatSearch ? 'Ocultar cliente / RUC' : '+ Cliente / RUC / DNI'}
+              </button>
+            </div>
+
+            {/* Filtros principales: Sede / Tipo / Correlativo / Estado / Fecha / Buscar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSunatQuickRange(sunatFromDate || sunatToDate ? 'custom' : 'recent50');
+                void runSunatServerSearch();
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <select
+                value={sunatBranchFilter}
+                onChange={(e) => setSunatBranchFilter(e.target.value)}
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+              >
+                <option value="ALL">Todas las sedes</option>
+                {authorizedBranches.map((b) => (
+                  <option key={b.id} value={b.code}>
+                    {b.code}
+                  </option>
+                ))}
+              </select>
               <select
                 value={sunatDocTypeFilter}
                 onChange={(e) =>
                   setSunatDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'nota_credito')
                 }
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
               >
-                <option value="all">Tipo comprobante: Todos</option>
-                <option value="factura">Factura</option>
+                <option value="all">Tipo: Todos</option>
                 <option value="boleta">Boleta</option>
+                <option value="factura">Factura</option>
                 <option value="nota_credito">Nota de Crédito</option>
               </select>
+              <div className="relative flex-1 min-w-[200px] max-w-xs">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={sunatCorrelativeSearch}
+                  onChange={(e) => setSunatCorrelativeSearch(e.target.value)}
+                  placeholder="Correlativo (ej. F001-2 o 12)"
+                  className="w-full pl-8 pr-8 py-2 font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                />
+                {(searchingServerSunat || sunatQueryLoading) && (
+                  <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                )}
+              </div>
               <select
                 value={sunatStatusFilter}
                 onChange={(e) => setSunatStatusFilter(e.target.value)}
-                className="px-3 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
+                className="px-2.5 py-2 bg-white border border-slate-300 rounded-lg text-slate-800"
               >
                 <option value="all">Estado PSE: Todos</option>
                 <option value="sent_accepted">Aceptado PSE</option>
@@ -2433,55 +3063,79 @@ export function CashControlSalesView({
                 <option value="rejected">Rechazado</option>
                 <option value="voided_communicated">Anulado con NC</option>
               </select>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Desde:</span>
-                  <input
-                    type="date"
-                    value={sunatFromDate}
-                    onChange={(e) => setSunatFromDate(e.target.value)}
-                    className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
-                  />
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">Hasta:</span>
-                  <input
-                    type="date"
-                    value={sunatToDate}
-                    onChange={(e) => setSunatToDate(e.target.value)}
-                    className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
-                  />
-                </div>
-                {(sunatCategoryView !== 'all' ||
-                  sunatSearch ||
-                  sunatCorrelativeSearch ||
-                  sunatDocTypeFilter !== 'all' ||
-                  sunatStatusFilter !== 'all' ||
-                  sunatFromDate ||
-                  sunatToDate) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSunatCategoryView('all');
-                      setSunatSearch('');
-                      setSunatCorrelativeSearch('');
-                      setSunatDocTypeFilter('all');
-                      setSunatStatusFilter('all');
-                      setSunatFromDate('');
-                      setSunatToDate('');
-                    }}
-                    className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
-                  >
-                    Limpiar
-                  </button>
-                )}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Desde:</span>
+                <input
+                  type="date"
+                  value={sunatFromDate}
+                  onChange={(e) => {
+                    setSunatFromDate(e.target.value);
+                    setSunatQuickRange('custom');
+                  }}
+                  className="px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                />
               </div>
-              <span className="font-mono text-[11px] text-slate-500">
-                Mostrando {filteredSunatDocuments.length} de {sunatDocuments.length} comprobantes
-              </span>
-            </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Hasta:</span>
+                <input
+                  type="date"
+                  value={sunatToDate}
+                  onChange={(e) => {
+                    setSunatToDate(e.target.value);
+                    setSunatQuickRange('custom');
+                  }}
+                  className="px-2 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={sunatQueryLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {sunatQueryLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                Buscar
+              </button>
+              {hasActiveSunatFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSunatCategoryView('all');
+                    setSunatBranchFilter('ALL');
+                    setSunatSearch('');
+                    setShowSunatCustomerFilter(false);
+                    setSunatCorrelativeSearch('');
+                    setSunatDocTypeFilter('all');
+                    setSunatStatusFilter('all');
+                    applySunatQuickRange('recent50');
+                  }}
+                  className="px-2.5 py-2 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  Limpiar
+                </button>
+              )}
+            </form>
+
+            {/* Filtro secundario opcional: Cliente / RUC / DNI */}
+            {(showSunatCustomerFilter || sunatSearch) && (
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={sunatSearch}
+                    onChange={(e) => setSunatSearch(e.target.value)}
+                    placeholder="Opcional: RUC/DNI o nombre de cliente..."
+                    className="w-full pl-8 pr-8 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-slate-800 focus:outline-none focus:bg-white focus:ring-2 focus:ring-slate-900/15"
+                  />
+                  {searchingServerSunat && (
+                    <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin absolute right-2.5 top-1/2 -translate-y-1/2" />
+                  )}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  Útil para ubicar facturas por RUC o reenviar comprobantes de un cliente específico.
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -2501,14 +3155,14 @@ export function CashControlSalesView({
                   {filteredSunatDocuments.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                        {sunatDocuments.length === 0
+                        {allSunatDocuments.length === 0
                           ? 'Las boletas, facturas y notas de crédito emitidas desde POS aparecerán aquí automáticamente.'
                           : 'No se encontraron comprobantes SUNAT con los filtros seleccionados.'}
                       </td>
                     </tr>
                   ) : (
                     filteredSunatDocuments.map((d) => {
-                      const relatedSale = allSales.find((s) => s.id === d.saleId) || null;
+                      const relatedSale = salesById.get(d.saleId) || null;
                       const resolvedDoc = resolveCompanyForBranch(d.branchId, d.branchCode);
                       const effectiveDocRuc = d.emitterRuc || resolvedDoc.company.ruc;
                       const isCreditNote = d.documentType === 'nota_credito';
@@ -2769,6 +3423,39 @@ export function CashControlSalesView({
                 </tbody>
               </table>
             </div>
+            <div className="px-4 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 tabular-nums">
+                {!hasActiveSunatFilters && sunatQuickRange === 'recent50' && extraSunatDocs.length === 0
+                  ? `Mostrando los últimos ${filteredSunatDocuments.length} comprobantes${
+                      serverSunatCount !== null ? ` de ${serverSunatCount.toLocaleString('es-PE')} en total` : ''
+                    }`
+                  : `Mostrando ${filteredSunatDocuments.length.toLocaleString('es-PE')} comprobantes${
+                      sunatQueryActive
+                        ? ' (consulta en servidor)'
+                        : serverSunatCount !== null
+                          ? ` · ${serverSunatCount.toLocaleString('es-PE')} en total`
+                          : ''
+                    }`}
+              </span>
+              {((sunatQueryActive && sunatQueryHasMore) ||
+                (!sunatQueryActive &&
+                  canViewAllCash &&
+                  hasMoreSunat &&
+                  (serverSunatCount === null || allSunatDocuments.length < serverSunatCount))) && (
+                <button
+                  type="button"
+                  disabled={loadingMoreSunat || sunatQueryLoading}
+                  onClick={() => void handleLoadMoreSunatDocs()}
+                  className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {loadingMoreSunat || sunatQueryLoading
+                    ? 'Cargando...'
+                    : sunatQueryActive
+                      ? 'Cargar más del rango (+100)'
+                      : 'Cargar más comprobantes (+50)'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -2784,8 +3471,11 @@ export function CashControlSalesView({
                 value={customerSearch}
                 onChange={(e) => setCustomerSearch(e.target.value)}
                 placeholder="Buscar cliente por DNI, RUC, nombre o teléfono..."
-                className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
               />
+              {searchingServerCustomers && (
+                <Loader2 className="w-4 h-4 text-slate-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {canExport && (

@@ -2107,24 +2107,52 @@ export async function getCollectionCountScoped(params: {
   return snap.data().count;
 }
 
+function limaDayStartTimestamp(dateStr: string): Timestamp | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const d = new Date(`${dateStr}T00:00:00-05:00`);
+  return Number.isNaN(d.getTime()) ? null : Timestamp.fromDate(d);
+}
+
+function limaDayEndTimestamp(dateStr: string): Timestamp | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const d = new Date(`${dateStr}T23:59:59.999-05:00`);
+  return Number.isNaN(d.getTime()) ? null : Timestamp.fromDate(d);
+}
+
 export async function fetchSalesPage(params: {
   isAdminUser: boolean;
   branchScope: string[];
+  branchFilter?: string;
+  fromDate?: string;
+  toDate?: string;
   pageSize?: number;
   cursor?: QueryDocumentSnapshot<DocumentData> | null;
 }): Promise<CursorPageResult<SaleRecord>> {
   const pageSize = params.pageSize ?? 50;
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const selectedBranch =
+    params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
 
   if (!hasGlobal && scopes.length === 0) {
     return { items: [], nextCursor: null, hasMore: false };
   }
+  if (selectedBranch && !hasGlobal && !scopes.includes(selectedBranch)) {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
 
   const constraints: QueryConstraint[] = [];
-  if (!hasGlobal) {
+  if (selectedBranch) {
+    constraints.push(where('branchCode', '==', selectedBranch));
+  } else if (!hasGlobal) {
     constraints.push(where('branchCode', 'in', scopes));
   }
+
+  const startTs = params.fromDate ? limaDayStartTimestamp(params.fromDate) : null;
+  const endTs = params.toDate ? limaDayEndTimestamp(params.toDate) : null;
+  if (startTs) constraints.push(where('createdAt', '>=', startTs));
+  if (endTs) constraints.push(where('createdAt', '<=', endTs));
+
   constraints.push(orderBy('createdAt', 'desc'));
   if (params.cursor) constraints.push(startAfter(params.cursor));
   constraints.push(limit(pageSize));
@@ -2135,6 +2163,130 @@ export async function fetchSalesPage(params: {
     nextCursor: snap.docs[snap.docs.length - 1] ?? null,
     hasMore: snap.docs.length === pageSize,
   };
+}
+
+export async function searchSalesServer(params: {
+  term: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter?: string;
+  maxResults?: number;
+}): Promise<SaleRecord[]> {
+  const cleanTerm = params.term.trim();
+  if (!cleanTerm) return [];
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const selectedBranch =
+    params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
+
+  if (!hasGlobal && scopes.length === 0) return [];
+  if (selectedBranch && !hasGlobal && !scopes.includes(selectedBranch)) return [];
+
+  const maxResults = params.maxResults ?? 60;
+  const upper = cleanTerm.toUpperCase().replace(/\s+/g, '');
+  const cleanDigits = cleanTerm.replace(/\s+/g, '');
+  const byId = new Map<string, SaleRecord>();
+
+  const addDocs = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
+    docs.forEach((d) => {
+      if (byId.has(d.id)) return;
+      const data = { id: d.id, ...(d.data() as Omit<SaleRecord, 'id'>) };
+      if (selectedBranch && data.branchCode !== selectedBranch) return;
+      byId.set(d.id, data);
+    });
+  };
+
+  const withScope = (extra: QueryConstraint[]): QueryConstraint[] => {
+    if (selectedBranch) return [where('branchCode', '==', selectedBranch), ...extra];
+    return hasGlobal ? extra : [where('branchCode', 'in', scopes), ...extra];
+  };
+
+  const tasks: Promise<void>[] = [];
+
+  // 1. Código Serie-Correlativo (ej. B001-5, B001-00000005, F001-12)
+  const docMatch = upper.match(/^([A-Z0-9]{3,5})-(\d{1,8})$/);
+  if (docMatch) {
+    const [, ser, numStr] = docMatch;
+    const numVal = parseInt(numStr, 10);
+    const padded = `${ser}-${String(numVal).padStart(8, '0')}`;
+    const rawNum = `${ser}-${numVal}`;
+    const candidates = Array.from(new Set([padded, rawNum, upper]));
+    for (const candidate of candidates) {
+      tasks.push(
+        getDocs(query(collection(db, 'sales'), ...withScope([where('fullNumber', '==', candidate), limit(10)])))
+          .then((s) => addDocs(s.docs))
+          .catch(() => undefined)
+      );
+    }
+  } else if (/^[A-Z]{1,2}\d{2,3}-?$/.test(upper) && hasGlobal) {
+    // Prefijo de serie (solo admin para evitar índice compuesto)
+    tasks.push(
+      getDocs(
+        query(
+          collection(db, 'sales'),
+          where('fullNumber', '>=', upper),
+          where('fullNumber', '<=', `${upper}\uf8ff`),
+          limit(maxResults)
+        )
+      )
+        .then((s) => addDocs(s.docs))
+        .catch(() => undefined)
+    );
+  }
+
+  // 2. Número correlativo puro (ej. 5, 12, 00000012)
+  if (/^\d{1,8}$/.test(cleanDigits)) {
+    const numVal = parseInt(cleanDigits, 10);
+    if (Number.isFinite(numVal) && numVal > 0) {
+      tasks.push(
+        getDocs(query(collection(db, 'sales'), ...withScope([where('correlative', '==', numVal), limit(maxResults)])))
+          .then((s) => addDocs(s.docs))
+          .catch(() => undefined)
+      );
+    }
+  }
+
+  // 3. DNI / RUC / CE exacto
+  if (/^\d{6,12}$/.test(cleanDigits)) {
+    tasks.push(
+      getDocs(
+        query(collection(db, 'sales'), ...withScope([where('customerDocNumber', '==', cleanDigits), limit(maxResults)]))
+      )
+        .then((s) => addDocs(s.docs))
+        .catch(() => undefined)
+    );
+  }
+
+  // 4. Prefijo de nombre de cliente (admin / alcance global)
+  if (hasGlobal && !docMatch && /[a-zA-ZáéíóúñÁÉÍÓÚÑ]/.test(cleanTerm) && cleanTerm.length >= 2) {
+    const upperName = cleanTerm.toUpperCase();
+    const titleName = cleanTerm.charAt(0).toUpperCase() + cleanTerm.slice(1);
+    const prefixes = Array.from(new Set([upperName, titleName]));
+    for (const prefix of prefixes) {
+      tasks.push(
+        getDocs(
+          query(
+            collection(db, 'sales'),
+            where('customerName', '>=', prefix),
+            where('customerName', '<=', `${prefix}\uf8ff`),
+            limit(maxResults)
+          )
+        )
+          .then((s) => addDocs(s.docs))
+          .catch(() => undefined)
+      );
+    }
+  }
+
+  await Promise.all(tasks);
+
+  return Array.from(byId.values())
+    .sort((a, b) => {
+      const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return bm - am;
+    })
+    .slice(0, maxResults);
 }
 
 export async function fetchCustomersPage(params: {

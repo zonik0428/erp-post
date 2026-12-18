@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   Calculator,
   ClipboardList,
   ImagePlus,
+  Loader2,
   Package,
   PackageCheck,
   Plus,
@@ -20,8 +21,11 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
+import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
+import { filterAndRankProducts } from '../lib/productSearch.ts';
 import {
   saveProduct,
+  searchProductsServer,
 } from '../services/erpStage3Service.ts';
 import {
   computePurchaseProration,
@@ -127,6 +131,11 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     { label: 'Flete / Transporte', amountPen: 0 },
   ]);
   const [productSearch, setProductSearch] = useState('');
+  const [cachedCatalog, setCachedCatalog] = useState<Product[]>([]);
+  const [purchaseServerHits, setPurchaseServerHits] = useState<Product[]>([]);
+  const [searchingPurchaseProd, setSearchingPurchaseProd] = useState(false);
+  const [poServerHits, setPoServerHits] = useState<Product[]>([]);
+  const [searchingPoProd, setSearchingPoProd] = useState(false);
   const [lines, setLines] = useState<ProrationLineInput[]>([]);
   const [detailPurchase, setDetailPurchase] = useState<PurchaseRecord | null>(null);
   const [voidTarget, setVoidTarget] = useState<PurchaseRecord | null>(null);
@@ -175,19 +184,81 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     [lines, prorationMethod, extraCosts]
   );
 
+  const isAdminUser = Boolean(profile?.isSuperAdmin);
+  const catalogScopeKey = buildCatalogScopeKey(isAdminUser, profile?.branchScope ?? []);
+
+  useEffect(() => {
+    let active = true;
+    void loadPosCatalogCache(catalogScopeKey).then((snap) => {
+      if (active && snap && snap.products.length > 0) {
+        setCachedCatalog(snap.products);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [catalogScopeKey]);
+
+  const mergedProducts = useMemo(() => {
+    if (
+      cachedCatalog.length === 0 &&
+      purchaseServerHits.length === 0 &&
+      poServerHits.length === 0
+    ) {
+      return products;
+    }
+    const map = new Map<string, Product>();
+    cachedCatalog.forEach((p) => map.set(p.id, p));
+    products.forEach((p) => map.set(p.id, p));
+    purchaseServerHits.forEach((p) => {
+      if (!map.has(p.id)) map.set(p.id, p);
+    });
+    poServerHits.forEach((p) => {
+      if (!map.has(p.id)) map.set(p.id, p);
+    });
+    return Array.from(map.values());
+  }, [cachedCatalog, products, purchaseServerHits, poServerHits]);
+
+  useEffect(() => {
+    const term = productSearch.trim();
+    if (!profile || term.length < 2) {
+      setPurchaseServerHits([]);
+      setSearchingPurchaseProd(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPurchaseProd(true);
+    const timer = window.setTimeout(() => {
+      void searchProductsServer({
+        term,
+        isAdminUser,
+        branchScope: profile.branchScope ?? [],
+        maxResults: 40,
+      })
+        .then((hits) => {
+          if (!cancelled) setPurchaseServerHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setPurchaseServerHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingPurchaseProd(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [productSearch, profile?.uid, isAdminUser, profile?.branchScope]);
+
   const filteredProducts = useMemo(() => {
-    const t = productSearch.trim().toLowerCase();
-    if (!t) return products.filter((p) => p.isActive).slice(0, 12);
-    return products
-      .filter(
-        (p) =>
-          p.isActive &&
-          (p.name.toLowerCase().includes(t) ||
-            p.internalCode.toLowerCase().includes(t) ||
-            p.barcode.toLowerCase().includes(t))
-      )
-      .slice(0, 18);
-  }, [products, productSearch]);
+    const activeItems = mergedProducts
+      .filter((p) => p.isActive)
+      .map((product) => ({ product }));
+    return filterAndRankProducts(activeItems, productSearch, {
+      limit: productSearch.trim() ? 24 : 12,
+    }).map((x) => x.product);
+  }, [mergedProducts, productSearch]);
 
   const addProductLine = (prod: Product) => {
     setLines((prev) => {
@@ -439,19 +510,46 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     [warehouses, poBranchId, allowedBranches]
   );
 
+  useEffect(() => {
+    const term = poSearch.trim();
+    if (!profile || term.length < 2) {
+      setPoServerHits([]);
+      setSearchingPoProd(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPoProd(true);
+    const timer = window.setTimeout(() => {
+      void searchProductsServer({
+        term,
+        isAdminUser,
+        branchScope: profile.branchScope ?? [],
+        maxResults: 40,
+      })
+        .then((hits) => {
+          if (!cancelled) setPoServerHits(hits);
+        })
+        .catch(() => {
+          if (!cancelled) setPoServerHits([]);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingPoProd(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [poSearch, profile?.uid, isAdminUser, profile?.branchScope]);
+
   const poFilteredProducts = useMemo(() => {
-    const t = poSearch.trim().toLowerCase();
-    if (!t) return products.filter((p) => p.isActive).slice(0, 10);
-    return products
-      .filter(
-        (p) =>
-          p.isActive &&
-          (p.name.toLowerCase().includes(t) ||
-            p.internalCode.toLowerCase().includes(t) ||
-            p.barcode.toLowerCase().includes(t))
-      )
-      .slice(0, 15);
-  }, [products, poSearch]);
+    const activeItems = mergedProducts
+      .filter((p) => p.isActive)
+      .map((product) => ({ product }));
+    return filterAndRankProducts(activeItems, poSearch, {
+      limit: poSearch.trim() ? 20 : 10,
+    }).map((x) => x.product);
+  }, [mergedProducts, poSearch]);
 
   const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -873,9 +971,12 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     <input
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
-                      placeholder="Código o nombre de producto..."
-                      className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-3 text-xs"
+                      placeholder="Código o palabras (ej: shampoo romero)..."
+                      className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-8 text-xs"
                     />
+                    {searchingPurchaseProd && (
+                      <Loader2 className="h-3.5 w-3.5 text-slate-400 animate-spin absolute right-2.5 top-2.5" />
+                    )}
                   </div>
                   <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 rounded-lg border border-slate-200">
                     {filteredProducts.map((p) => (
@@ -1219,12 +1320,17 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
               <div className="grid gap-4 lg:grid-cols-12">
                 <div className="lg:col-span-5 space-y-2">
                   <div className="flex items-center gap-2">
-                    <input
-                      value={poSearch}
-                      onChange={(e) => setPoSearch(e.target.value)}
-                      placeholder="Buscar producto para la orden..."
-                      className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
-                    />
+                    <div className="relative flex-1">
+                      <input
+                        value={poSearch}
+                        onChange={(e) => setPoSearch(e.target.value)}
+                        placeholder="Buscar producto (ej: shampoo romero)..."
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 pr-8 text-xs"
+                      />
+                      {searchingPoProd && (
+                        <Loader2 className="h-3.5 w-3.5 text-slate-400 animate-spin absolute right-2.5 top-2.5" />
+                      )}
+                    </div>
                     {canCreateProduct && (
                       <button
                         type="button"

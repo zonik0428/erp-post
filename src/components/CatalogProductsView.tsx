@@ -38,6 +38,7 @@ import {
 } from '../lib/barcodeLabels.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
+import { matchesProductTokens, tokenizeSearchQuery } from '../lib/productSearch.ts';
 import {
   batchDeleteUnusedProducts,
   batchSetProductsActive,
@@ -543,7 +544,7 @@ export function CatalogProductsView({
   }, [products, extraPagedProducts, serverSearchHits, serverFilterHits]);
 
   const filteredProducts = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
+    const tokens = tokenizeSearchQuery(searchTerm);
     return mergedProducts.filter((p) => {
       if (statusFilter === 'active' && !p.isActive) return false;
       if (statusFilter === 'inactive' && p.isActive) return false;
@@ -553,14 +554,8 @@ export function CatalogProductsView({
       if (scopeFilter !== 'all' && scopeFilter !== 'global') {
         if (p.isGlobal || p.exclusiveBranchCode !== scopeFilter) return false;
       }
-      if (q) {
-        const matches =
-          (p.nameLower || p.name.toLowerCase()).includes(q) ||
-          p.internalCode.toLowerCase().includes(q) ||
-          p.barcode.toLowerCase().includes(q) ||
-          p.categoryName.toLowerCase().includes(q) ||
-          p.brandName.toLowerCase().includes(q);
-        if (!matches) return false;
+      if (tokens.length > 0 && !matchesProductTokens(p, tokens)) {
+        return false;
       }
       return true;
     });
