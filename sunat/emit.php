@@ -122,7 +122,7 @@ function generateBetaTestPem(): string {
     return $keyOut . "\n" . $certOut;
 }
 
-function convertPfxToPemWithOpenSslCli(string $pfxBinary, string $password): string {
+function convertPfxToPemWithOpenSslCli(string $pfxBinary, string $password, string $rucEmisor): string {
     $tmpFile = tempnam(sys_get_temp_dir(), 'sunat_pfx_');
     if ($tmpFile === false) {
         throw new RuntimeException('No se pudo crear archivo temporal para leer el CDT.');
@@ -130,6 +130,8 @@ function convertPfxToPemWithOpenSslCli(string $pfxBinary, string $password): str
     @chmod($tmpFile, 0600);
     file_put_contents($tmpFile, $pfxBinary);
 
+    $lastErr = '';
+    $openedWithoutKey = false;
     try {
         foreach (['-legacy', ''] as $legacyFlag) {
             $cmd = 'openssl pkcs12 ' . ($legacyFlag !== '' ? $legacyFlag . ' ' : '')
@@ -148,27 +150,76 @@ function convertPfxToPemWithOpenSslCli(string $pfxBinary, string $password): str
             fclose($pipes[1]);
             fclose($pipes[2]);
             $exit = proc_close($proc);
-            if ($exit === 0 && str_contains($stdout, 'BEGIN CERTIFICATE') && str_contains($stdout, 'PRIVATE KEY')) {
-                return $stdout;
+            if ($exit === 0) {
+                $hasCert = str_contains($stdout, 'BEGIN CERTIFICATE');
+                $hasKey = str_contains($stdout, 'PRIVATE KEY');
+                if ($hasCert && $hasKey) {
+                    return $stdout;
+                }
+                if ($hasCert && !$hasKey) {
+                    $openedWithoutKey = true;
+                }
             }
-            $lastErr = $stderr;
+            if (trim($stderr) !== '') {
+                $lastErr = $stderr;
+            }
         }
-        throw new RuntimeException('No se pudo abrir el certificado .pfx/.p12. Verifica SUNAT_CERT_PFX_B64 y SUNAT_CERT_PASSWORD.');
+
+        if ($openedWithoutKey) {
+            throw new RuntimeException(
+                "El archivo .pfx/.p12 del RUC {$rucEmisor} se abrió, pero NO contiene la clave privada. Exporta el certificado marcando 'Exportar la clave privada' o usa el .pfx/.p12 original del CDT."
+            );
+        }
+
+        $errLower = strtolower($lastErr);
+        if (
+            str_contains($errLower, 'mac verify error') ||
+            str_contains($errLower, 'invalid password') ||
+            str_contains($errLower, 'bad decrypt')
+        ) {
+            throw new RuntimeException(
+                "Contraseña incorrecta del certificado .pfx/.p12 para el RUC {$rucEmisor}. Revisa SUNAT_CERT_PASSWORD_{$rucEmisor} en Railway (distingue mayúsculas/minúsculas y no confundir con la Clave SOL o clave del ZIP)."
+            );
+        }
+        if (
+            str_contains($errLower, 'wrong tag') ||
+            str_contains($errLower, 'expecting') ||
+            str_contains($errLower, 'nested asn1') ||
+            str_contains($errLower, 'not enough data')
+        ) {
+            throw new RuntimeException(
+                "El contenido de SUNAT_CERT_PFX_B64_{$rucEmisor} está incompleto o no es un .pfx/.p12 válido (verifica que copiaste todo el Base64 hasta el final)."
+            );
+        }
+        $cleanDetail = trim(preg_replace('/\s+/', ' ', str_replace($tmpFile, 'cert.pfx', $lastErr)) ?? '');
+        if (strlen($cleanDetail) > 180) {
+            $cleanDetail = substr($cleanDetail, 0, 180) . '...';
+        }
+        $detailSuffix = $cleanDetail !== '' ? " Detalle OpenSSL: {$cleanDetail}" : '';
+        throw new RuntimeException(
+            "No se pudo abrir el certificado .pfx/.p12 del RUC {$rucEmisor}. Verifica SUNAT_CERT_PFX_B64_{$rucEmisor} y SUNAT_CERT_PASSWORD_{$rucEmisor}.{$detailSuffix}"
+        );
     } finally {
         @unlink($tmpFile);
     }
 }
 
-function resolveEnvForRuc(string $baseKey, string $rucEmisor): string {
+function resolveEnvForRuc(string $baseKey, string $rucEmisor, bool $rawValue = false): string {
     if (preg_match('/^\d{11}$/', $rucEmisor) === 1) {
-        $specific = trim((string) (getenv($baseKey . '_' . $rucEmisor) ?: ''));
-        if ($specific !== '') {
-            return $specific;
+        $val = getenv($baseKey . '_' . $rucEmisor);
+        if ($val !== false) {
+            $resolved = $rawValue ? (string) $val : trim((string) $val);
+            if ($resolved !== '') {
+                return $resolved;
+            }
         }
     }
     $globalRuc = preg_replace('/\D/', '', (string) (getenv('SUNAT_RUC') ?: ''));
     if ($globalRuc === '' || $globalRuc === $rucEmisor) {
-        return trim((string) (getenv($baseKey) ?: ''));
+        $val = getenv($baseKey);
+        if ($val !== false) {
+            return $rawValue ? (string) $val : trim((string) $val);
+        }
     }
     return '';
 }
@@ -176,25 +227,45 @@ function resolveEnvForRuc(string $baseKey, string $rucEmisor): string {
 function resolveCertificatePem(bool $isBeta, string $rucEmisor): string {
     $pemB64 = resolveEnvForRuc('SUNAT_CERT_PEM_B64', $rucEmisor);
     if ($pemB64 !== '') {
-        $decoded = base64_decode($pemB64, true);
+        $cleanPemB64 = preg_replace('/\s+/', '', preg_replace('/^data:[^;]+;base64,/i', '', $pemB64) ?? '') ?? '';
+        $decoded = base64_decode($cleanPemB64, true);
         if ($decoded !== false && str_contains($decoded, 'BEGIN CERTIFICATE') && str_contains($decoded, 'PRIVATE KEY')) {
             return $decoded;
         }
         throw new RuntimeException("El certificado PEM para el RUC {$rucEmisor} no es válido.");
     }
 
+    $hasSpecificPfx = trim((string) (getenv('SUNAT_CERT_PFX_B64_' . $rucEmisor) ?: '')) !== '';
     $pfxB64 = resolveEnvForRuc('SUNAT_CERT_PFX_B64', $rucEmisor);
-    $pfxPass = resolveEnvForRuc('SUNAT_CERT_PASSWORD', $rucEmisor);
+    $specificPassRaw = getenv('SUNAT_CERT_PASSWORD_' . $rucEmisor);
+    $pfxPass = $hasSpecificPfx
+        ? ($specificPassRaw !== false ? trim((string) $specificPassRaw) : '')
+        : resolveEnvForRuc('SUNAT_CERT_PASSWORD', $rucEmisor);
+
     if ($pfxB64 !== '') {
-        $pfxBin = base64_decode($pfxB64, true);
+        $cleanPfxB64 = preg_replace('/\s+/', '', preg_replace('/^data:[^;]+;base64,/i', '', $pfxB64) ?? '') ?? '';
+        $pfxBin = base64_decode($cleanPfxB64, true);
         if ($pfxBin === false || $pfxBin === '') {
             throw new RuntimeException("El certificado PFX/P12 (Base64) para el RUC {$rucEmisor} no es válido.");
+        }
+        if (str_starts_with($pfxBin, "PK\x03\x04")) {
+            throw new RuntimeException(
+                "El archivo en SUNAT_CERT_PFX_B64_{$rucEmisor} es un .ZIP. Descomprímelo primero y sube en Base64 el archivo .pfx o .p12 que viene dentro."
+            );
+        }
+        if (str_contains($pfxBin, 'BEGIN CERTIFICATE') && str_contains($pfxBin, 'PRIVATE KEY')) {
+            return $pfxBin;
+        }
+        if ($hasSpecificPfx && $pfxPass === '') {
+            throw new RuntimeException(
+                "Falta configurar SUNAT_CERT_PASSWORD_{$rucEmisor} en Railway para abrir el certificado del RUC {$rucEmisor}."
+            );
         }
         try {
             $cert = new X509Certificate($pfxBin, $pfxPass);
             return $cert->getPrivateKey() . "\n" . $cert->getPublicKey();
         } catch (Throwable $e) {
-            return convertPfxToPemWithOpenSslCli($pfxBin, $pfxPass);
+            return convertPfxToPemWithOpenSslCli($pfxBin, $pfxPass, $rucEmisor);
         }
     }
 

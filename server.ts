@@ -710,7 +710,8 @@ async function startServer() {
     const vendorReady = fs.existsSync(path.resolve(__dirname, 'sunat', 'vendor', 'autoload.php'));
     const envRuc = (process.env.SUNAT_RUC || '').replace(/\D/g, '');
     const globalHasCert = Boolean(
-      (process.env.SUNAT_CERT_PFX_B64 || '').trim() ||
+      ((process.env.SUNAT_CERT_PFX_B64 || '').trim() &&
+        (process.env.SUNAT_CERT_PASSWORD || '').trim()) ||
         (process.env.SUNAT_CERT_PEM_B64 || '').trim()
     );
     const globalHasSolCreds = Boolean(
@@ -732,7 +733,8 @@ async function startServer() {
       if (!m) continue;
       const ruc = m[1];
       const hasCert = Boolean(
-        (process.env[`SUNAT_CERT_PFX_B64_${ruc}`] || '').trim() ||
+        ((process.env[`SUNAT_CERT_PFX_B64_${ruc}`] || '').trim() &&
+          (process.env[`SUNAT_CERT_PASSWORD_${ruc}`] || '').trim()) ||
           (process.env[`SUNAT_CERT_PEM_B64_${ruc}`] || '').trim()
       );
       const hasSolCreds = Boolean(
