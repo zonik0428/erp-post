@@ -1491,12 +1491,25 @@ export function PosTerminalView({
     setTotalPulseTick(tick);
   };
 
+  const refocusSearchWithSelection = () => {
+    if (typeof window === 'undefined') return;
+    if (!searchQuery.trim()) return;
+    if (!window.matchMedia('(pointer: fine)').matches) return;
+    window.requestAnimationFrame(() => {
+      const el = searchInputRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.select();
+    });
+  };
+
   const addProductToCart = (
     product: Product,
     effSalePrice: number,
     stock: number,
     effWholesalePrice?: number,
-    selectedTier?: 'normal' | 'offer' | 'wholesale'
+    selectedTier?: 'normal' | 'offer' | 'wholesale',
+    options?: { fromCatalog?: boolean }
   ) => {
     if (!product.isActive) {
       setFeedback({
@@ -1580,9 +1593,17 @@ export function PosTerminalView({
         },
       ];
     });
+
+    if (options?.fromCatalog) {
+      refocusSearchWithSelection();
+    }
   };
 
-  const addPackToCart = (pack: ProductPack, availableStock: number) => {
+  const addPackToCart = (
+    pack: ProductPack,
+    availableStock: number,
+    options?: { fromCatalog?: boolean }
+  ) => {
     const allowNegative = Boolean(companySettings.allowNegativeStock);
     if (availableStock <= 0 && !allowNegative) {
       setFeedback({
@@ -1631,10 +1652,19 @@ export function PosTerminalView({
         },
       ];
     });
+
+    if (options?.fromCatalog) {
+      refocusSearchWithSelection();
+    }
   };
 
   // Escaneo instantáneo por Enter en buscador (local + respaldo en servidor)
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && searchQuery) {
+      e.preventDefault();
+      setSearchQuery('');
+      return;
+    }
     if (e.key !== 'Enter') return;
     const rawText = searchQuery.trim();
     const raw = rawText.toLowerCase();
@@ -3037,7 +3067,7 @@ export function PosTerminalView({
                   <button
                     key={`pack_${pack.id}`}
                     type="button"
-                    onClick={() => addPackToCart(pack, availableStock)}
+                    onClick={() => addPackToCart(pack, availableStock, { fromCatalog: true })}
                     className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-60 hover:border-slate-300'
@@ -3137,11 +3167,17 @@ export function PosTerminalView({
                     key={product.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => addProductToCart(product, effSalePrice, stock, effWholesale)}
+                    onClick={() =>
+                      addProductToCart(product, effSalePrice, stock, effWholesale, undefined, {
+                        fromCatalog: true,
+                      })
+                    }
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        addProductToCart(product, effSalePrice, stock, effWholesale);
+                        addProductToCart(product, effSalePrice, stock, effWholesale, undefined, {
+                          fromCatalog: true,
+                        });
                       }
                     }}
                     className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
@@ -5579,7 +5615,8 @@ export function PosTerminalView({
                       pending.retailRate,
                       pending.stock,
                       pending.wholesaleRate,
-                      'normal'
+                      'normal',
+                      { fromCatalog: true }
                     );
                   }}
                   className="p-4 rounded-xl border-2 border-slate-200 hover:border-slate-900 bg-white text-left transition-colors cursor-pointer space-y-1"
@@ -5603,7 +5640,8 @@ export function PosTerminalView({
                       pending.retailRate,
                       pending.stock,
                       pending.wholesaleRate,
-                      'offer'
+                      'offer',
+                      { fromCatalog: true }
                     );
                   }}
                   className="p-4 rounded-xl border-2 border-rose-300 hover:border-rose-600 bg-rose-50/60 text-left transition-colors cursor-pointer space-y-1"
@@ -5635,7 +5673,8 @@ export function PosTerminalView({
                         pending.retailRate,
                         pending.stock,
                         pending.wholesaleRate,
-                        'wholesale'
+                        'wholesale',
+                        { fromCatalog: true }
                       );
                     }}
                     className="w-full px-4 py-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 flex items-center justify-between cursor-pointer"
