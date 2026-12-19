@@ -193,7 +193,8 @@ html.dark .erp-custom-badge {
   color: var(--erp-preview-sidebar-hover-fg) !important;
 }
 
-/* Modo Oscuro Total en toda la aplicación (fondos, tarjetas, tablas, inputs y modales) */
+/* Modo Oscuro Total en toda la aplicación (solo pantalla para no manchar impresiones) */
+@media screen {
 html.dark body {
   background-color: #090e1a;
   color: #e2e8f0;
@@ -453,6 +454,7 @@ html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-2x
 html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
   background-color: color-mix(in srgb, var(--erp-accent-hex) 14%, #0f172a) !important;
   border-color: color-mix(in srgb, var(--erp-accent-hex) 34%, #1e293b) !important;
+}
 }
 
 /* ============================================================
@@ -950,30 +952,82 @@ html.dark .pos-cart-row-flash {
 @media print {
   * {
     box-sizing: border-box !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
+    text-shadow: none !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    animation: none !important;
+    transition: none !important;
+    -webkit-print-color-adjust: economy !important;
+    print-color-adjust: economy !important;
   }
 
   html,
-  body {
+  html.dark,
+  body,
+  html.dark body,
+  #root {
+    color-scheme: light !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
     color: #000000 !important;
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .erp-panel-enter,
+  .erp-workspace-enter {
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+
+  /* Evitar que overlays o tarjetas de modal (modo claro u oscuro) impriman franjas negras/grises */
+  [class*="bg-slate-950/"],
+  .print-modal-card {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    filter: none !important;
   }
 
   .thermal-receipt-sheet {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    filter: none !important;
+    opacity: 1 !important;
     overflow-wrap: anywhere;
   }
 
-  .thermal-receipt-sheet,
-  .thermal-receipt-sheet * {
+  .thermal-receipt-sheet *:not(.thermal-inverted-band):not(.thermal-inverted-band *) {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
     color: #000000 !important;
     border-color: #000000 !important;
     text-shadow: none !important;
     box-shadow: none !important;
+    filter: none !important;
+    opacity: 1 !important;
     -webkit-font-smoothing: none !important;
+  }
+
+  .thermal-receipt-sheet table thead th:not(.thermal-inverted-band *) {
+    position: static !important;
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    box-shadow: none !important;
   }
 
   .thermal-receipt-sheet .thermal-inverted-band,
@@ -984,6 +1038,7 @@ html.dark .pos-cart-row-flash {
   html.dark .thermal-receipt-sheet .thermal-inverted-band *,
   html.dark .thermal-receipt-sheet .thermal-inverted-band th,
   html.dark .thermal-receipt-sheet .thermal-inverted-band td {
+    background: #000000 !important;
     background-color: #000000 !important;
     color: #ffffff !important;
     -webkit-print-color-adjust: exact !important;
@@ -994,5 +1049,6 @@ html.dark .pos-cart-row-flash {
     color: #000000 !important;
     border-color: #000000 !important;
     background: #ffffff !important;
+    background-color: #ffffff !important;
   }
 }

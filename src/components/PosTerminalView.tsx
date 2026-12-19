@@ -546,7 +546,7 @@ export function PosTerminalView({
         }
         if (
           typeof parsed.selectedCategoryId === 'string' &&
-          ['all', '__favorites__', '__unassigned__', '__packs__'].includes(parsed.selectedCategoryId)
+          ['all', '__favorites__', '__offers__', '__unassigned__', '__packs__'].includes(parsed.selectedCategoryId)
         ) {
           setSelectedCategoryId(parsed.selectedCategoryId);
         }
@@ -1134,6 +1134,13 @@ export function PosTerminalView({
     );
   }, [branchProducts, favoriteOverrides]);
 
+  const branchOfferProducts = useMemo(() => {
+    return branchProducts.filter(({ product, effSalePrice }) => {
+      const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
+      return Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== effSalePrice;
+    });
+  }, [branchProducts]);
+
   const branchUnassignedProducts = useMemo(() => {
     return branchProducts.filter(({ product }) => {
       const catId = (product.categoryId || '').trim();
@@ -1162,16 +1169,22 @@ export function PosTerminalView({
     const sourcePool =
       selectedCategoryId === '__favorites__'
         ? branchFavoriteProducts
-        : selectedCategoryId === '__unassigned__'
-          ? branchUnassignedProducts
-          : branchProducts;
+        : selectedCategoryId === '__offers__'
+          ? branchOfferProducts
+          : selectedCategoryId === '__unassigned__'
+            ? branchUnassignedProducts
+            : branchProducts;
     return filterAndRankProducts(sourcePool, deferredSearchQuery, {
       categoryId: 'all',
-      limit: selectedCategoryId === '__favorites__' ? Math.max(60, sourcePool.length) : 60,
+      limit:
+        selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
+          ? Math.max(60, sourcePool.length)
+          : 60,
     });
   }, [
     branchProducts,
     branchFavoriteProducts,
+    branchOfferProducts,
     branchUnassignedProducts,
     deferredSearchQuery,
     selectedCategoryId,
@@ -1285,6 +1298,10 @@ export function PosTerminalView({
           ? Boolean(favoriteOverrides[hit.product.id])
           : Boolean(hit.product.isPosFavorite);
         if (!isFav) continue;
+      } else if (selectedCategoryId === '__offers__') {
+        const rawOffer = hit.product.extraPrices ? Number(hit.product.extraPrices.oferta) : 0;
+        const hasOffer = Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== hit.effSalePrice;
+        if (!hasOffer) continue;
       } else if (selectedCategoryId === '__unassigned__') {
         const catId = (hit.product.categoryId || '').trim();
         if (catId && activeCategoryIdSet.has(catId)) continue;
@@ -1300,7 +1317,10 @@ export function PosTerminalView({
     }
     return filterAndRankProducts(merged, deferredSearchQuery, {
       categoryId: 'all',
-      limit: selectedCategoryId === '__favorites__' ? Math.max(60, merged.length) : 60,
+      limit:
+        selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
+          ? Math.max(60, merged.length)
+          : 60,
     });
   }, [
     localCatalogHits,
@@ -2889,6 +2909,22 @@ export function PosTerminalView({
               </button>
               <button
                 type="button"
+                onClick={() => setSelectedCategoryId('__offers__')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  selectedCategoryId === '__offers__'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100'
+                }`}
+              >
+                <Tag
+                  className={`w-3.5 h-3.5 ${
+                    selectedCategoryId === '__offers__' ? 'text-white' : 'text-rose-600'
+                  }`}
+                />
+                Ofertas ({branchOfferProducts.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setSelectedCategoryId('__unassigned__')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedCategoryId === '__unassigned__'
@@ -2926,6 +2962,18 @@ export function PosTerminalView({
                   </p>
                   <p className="text-xs text-slate-500">
                     Toca la estrella ★ en cualquier producto del catálogo para enviarlo aquí y venderlo más rápido.
+                  </p>
+                </>
+              ) : selectedCategoryId === '__offers__' ? (
+                <>
+                  <Tag className="w-8 h-8 text-rose-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-700">
+                    {deferredSearchQuery.trim()
+                      ? 'No hay ofertas que coincidan con tu búsqueda'
+                      : 'No hay productos con precio de oferta'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Aquí aparecerán automáticamente todos los productos activos que tengan un precio de oferta configurado.
                   </p>
                 </>
               ) : selectedCategoryId === '__unassigned__' ? (
@@ -5020,7 +5068,7 @@ export function PosTerminalView({
       {/* MODAL PREVISUALIZACIÓN E IMPRESIÓN DE PROFORMA / NOTA DE PEDIDO CON ADELANTO */}
       {previewHeldOrder && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-indigo-700 inline-flex items-center gap-1.5">
                 <FileText className="w-4 h-4" />
@@ -5175,7 +5223,7 @@ export function PosTerminalView({
       {/* MODAL COMPROBANTE / TICKET IMPRIMIBLE */}
       {receiptSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />

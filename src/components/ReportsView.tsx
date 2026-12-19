@@ -4550,7 +4550,7 @@ export function ReportsView({
       {/* MODAL / INFORME PDF A4 DE RANKING DE CAJEROS */}
       {rankingPdfOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-6 print:border-0 print:rounded-none print:max-h-none print:max-w-none print:p-0">
+          <div className="print-modal-card bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 sm:p-8 space-y-6 print:bg-white print:border-0 print:shadow-none print:rounded-none print:max-h-none print:max-w-none print:p-0">
             <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200 print:hidden">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Users className="w-4 h-4 text-slate-700" />

@@ -4174,7 +4174,7 @@ export function CashControlSalesView({
       {/* MODAL: VISTA E IMPRESIÓN DE TICKET */}
       {previewSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[90vh] overflow-y-auto print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="flex items-center justify-between print:hidden">
               <h3 className="text-sm font-semibold text-slate-900">Vista de Comprobante</h3>
               <button
@@ -4369,7 +4369,7 @@ export function CashControlSalesView({
       {/* MODAL: REPRESENTACIÓN IMPRESA / PDF CON QR SUNAT */}
       {previewSunatDoc && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[92vh] overflow-y-auto print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white rounded-xl border border-slate-200 max-w-lg w-full p-5 space-y-4 max-h-[92vh] overflow-y-auto print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="flex items-center justify-between print:hidden">
               <h3 className="text-sm font-semibold text-slate-900">
                 Representación Impresa SUNAT · {previewSunatDoc.fullNumber}

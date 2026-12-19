@@ -81,7 +81,7 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-3 sm:p-5 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
       <div
-        className={`bg-white rounded-xl border border-slate-200 w-full flex flex-col max-h-[92vh] shadow-2xl print:block print:w-full print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none print:overflow-visible ${
+        className={`print-modal-card bg-white rounded-xl border border-slate-200 w-full flex flex-col max-h-[92vh] shadow-2xl print:block print:bg-white print:w-full print:max-w-none print:max-h-none print:border-0 print:shadow-none print:rounded-none print:overflow-visible ${
           isTicket ? 'max-w-lg' : 'max-w-4xl'
         }`}
       >
