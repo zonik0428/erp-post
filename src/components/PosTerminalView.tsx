@@ -56,6 +56,7 @@ import {
   createHeldOrder,
   createPosSale,
   fetchCustomerById,
+  fetchProductById,
   openCashSession,
   reconnectCashRegister,
   recordCashDrawerMovement,
@@ -470,6 +471,11 @@ export function PosTerminalView({
 
   // Modal Pedidos en Espera / Proformas / Pedidos con Adelanto
   const [heldModalOpen, setHeldModalOpen] = useState(false);
+  const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
+  const [heldModalError, setHeldModalError] = useState<string | null>(null);
+  const [editingQtyKey, setEditingQtyKey] = useState<string | null>(null);
+  const [editingQtyValue, setEditingQtyValue] = useState('');
+  const qtyCancelRef = useRef(false);
   const [heldListTab, setHeldListTab] = useState<'all' | HeldOrderKind>('all');
   const [holdNameModalOpen, setHoldNameModalOpen] = useState(false);
   const [holdOrderKind, setHoldOrderKind] = useState<HeldOrderKind>('espera');
@@ -1897,7 +1903,7 @@ export function PosTerminalView({
             ? Math.round((packRate / Math.max(1, pl.pack.items.reduce((a, b) => a + b.quantity, 0))) * 100) / 100
             : packRate;
         for (const comp of pl.pack.items) {
-          const prod = products.find((p) => p.id === comp.productId);
+          const prod = mergedProducts.find((p) => p.id === comp.productId);
           holdItems.push({
             productId: comp.productId,
             productCode: comp.productCode,
@@ -1973,74 +1979,184 @@ export function PosTerminalView({
     }
   };
 
-  const handleClaimHeldOrder = (order: HeldOrder) => {
-    const ownResMap = new Map<string, number>();
-    if (order.reserveStock && Array.isArray(order.reservedItems)) {
-      for (const ri of order.reservedItems) {
-        ownResMap.set(ri.productId, (ownResMap.get(ri.productId) || 0) + ri.quantity);
+  const handleClaimHeldOrder = async (order: HeldOrder) => {
+    setHeldModalError(null);
+    setClaimingOrderId(order.id);
+    try {
+      const ownResMap = new Map<string, number>();
+      if (order.reserveStock && Array.isArray(order.reservedItems)) {
+        for (const ri of order.reservedItems) {
+          ownResMap.set(ri.productId, (ownResMap.get(ri.productId) || 0) + ri.quantity);
+        }
       }
+
+      const prodMap = new Map(mergedProducts.map((p) => [p.id, p]));
+      const missingIds = Array.from(
+        new Set(
+          order.items
+            .map((it) => it.productId)
+            .filter((pid) => Boolean(pid) && !prodMap.has(pid))
+        )
+      );
+
+      if (missingIds.length > 0) {
+        const fetched = await Promise.all(missingIds.map((pid) => fetchProductById(pid)));
+        for (const fp of fetched) {
+          if (fp) prodMap.set(fp.id, fp);
+        }
+      }
+
+      const newLines: CartLine[] = [];
+      const lowStockNames: string[] = [];
+      const inactiveSkipped: string[] = [];
+      const missingSkipped: string[] = [];
+
+      for (const item of order.items) {
+        const prod = prodMap.get(item.productId);
+        if (!prod) {
+          missingSkipped.push(item.productName || item.productCode || item.productId);
+          continue;
+        }
+        if (!prod.isActive) {
+          inactiveSkipped.push(prod.name);
+          continue;
+        }
+        const baseStock = stockByProdId.get(prod.id) ?? 0;
+        const stockWithOwnReserve = round3Pos(baseStock + (ownResMap.get(prod.id) || 0));
+        if (stockWithOwnReserve < item.quantity && !companySettings.allowNegativeStock) {
+          lowStockNames.push(`${prod.internalCode || prod.name} (disp. ${stockWithOwnReserve})`);
+        }
+        const rawOffer = prod.extraPrices ? Number(prod.extraPrices.oferta) : 0;
+        const matchesOffer =
+          Number.isFinite(rawOffer) && rawOffer > 0 && Math.abs(item.unitPrice - rawOffer) < 0.01;
+        newLines.push({
+          product: prod,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          useWholesale: false,
+          useOffer: matchesOffer,
+          discountAmount: item.discountAmount,
+          availableStock: stockWithOwnReserve,
+        });
+      }
+
+      if (newLines.length === 0) {
+        const reasons: string[] = [];
+        if (inactiveSkipped.length > 0) {
+          reasons.push(`inhabilitados: ${inactiveSkipped.join(', ')}`);
+        }
+        if (missingSkipped.length > 0) {
+          reasons.push(`no encontrados en catálogo: ${missingSkipped.join(', ')}`);
+        }
+        setHeldModalError(
+          `No se pudo cargar ningún producto de ${order.code}${reasons.length ? ` (${reasons.join(' · ')})` : ''}.`
+        );
+        return;
+      }
+
+      // Restaurar cliente si existe en el documento (useEffect auto-hidrata si no está en caché local)
+      if (order.customerId && order.customerId !== 'varios') {
+        setSelectedCustomerId(order.customerId);
+      } else if (order.customerDocNumber && order.customerDocNumber !== '00000000') {
+        const matchedCust = allPosCustomers.find((c) => c.documentNumber === order.customerDocNumber);
+        setSelectedCustomerId(matchedCust ? matchedCust.id : 'varios');
+      } else {
+        setSelectedCustomerId('varios');
+      }
+
+      setCart(newLines);
+      setCartPacks([]);
+      setActiveHeldOrderId(order.id);
+      setActiveHeldOrderSnapshot(order);
+      const defaultNoteTokens = ['Pedido en espera desde POS', 'Cotización / Proforma POS', 'Nota de pedido con adelanto'];
+      setSaleNotes(defaultNoteTokens.includes(order.notes) ? '' : order.notes);
+      setHeldModalOpen(false);
+      setHeldModalError(null);
+      setPreviewHeldOrder(null);
+      const warnings: string[] = [];
+      if (lowStockNames.length > 0) warnings.push(`verifica stock: ${lowStockNames.join(', ')}`);
+      if (inactiveSkipped.length > 0) warnings.push(`omitidos por inhabilitación: ${inactiveSkipped.join(', ')}`);
+      if (missingSkipped.length > 0) warnings.push(`no encontrados: ${missingSkipped.join(', ')}`);
+      setFeedback({
+        type: warnings.length > 0 ? 'error' : 'success',
+        text:
+          warnings.length > 0
+            ? `${order.code} cargado (${warnings.join(' · ')}).`
+            : order.orderKind === 'pedido_adelanto'
+              ? `Pedido con adelanto ${order.code} cargado. Seña previa de ${formatPEN(order.depositAmount || 0)} descontada del saldo por cobrar.`
+              : order.orderKind === 'proforma'
+                ? `Proforma ${order.code} convertida a carrito listo para facturar.`
+                : `Pedido ${order.orderName ? `"${order.orderName}" (${order.code})` : order.code} cargado en el carrito de caja.`,
+      });
+    } catch (err) {
+      setHeldModalError(extractReadableError(err));
+    } finally {
+      setClaimingOrderId(null);
     }
-    const newLines: CartLine[] = [];
-    const lowStockNames: string[] = [];
-    const inactiveSkipped: string[] = [];
-    for (const item of order.items) {
-      const prod = products.find((p) => p.id === item.productId);
-      if (!prod) continue;
-      if (!prod.isActive) {
-        inactiveSkipped.push(prod.name);
-        continue;
+  };
+
+  const commitCartProductQuantity = (productId: string, availableStock: number, rawInput: string) => {
+    const cancelled = qtyCancelRef.current;
+    qtyCancelRef.current = false;
+    setEditingQtyKey(null);
+    setEditingQtyValue('');
+    if (cancelled) return;
+    const normalized = rawInput.trim().replace(',', '.');
+    if (!normalized) return;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    let nextQty = round3Pos(parsed);
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (!allowNegative && nextQty > availableStock) {
+      if (availableStock <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'No hay stock disponible para aumentar la cantidad de este producto.',
+        });
+        return;
       }
-      const baseStock = stockByProdId.get(prod.id) ?? 0;
-      const stockWithOwnReserve = round3Pos(baseStock + (ownResMap.get(prod.id) || 0));
-      if (stockWithOwnReserve < item.quantity) {
-        lowStockNames.push(`${prod.internalCode || prod.name} (disp. ${stockWithOwnReserve})`);
-      }
-      const rawOffer = prod.extraPrices ? Number(prod.extraPrices.oferta) : 0;
-      const matchesOffer =
-        Number.isFinite(rawOffer) && rawOffer > 0 && Math.abs(item.unitPrice - rawOffer) < 0.01;
-      newLines.push({
-        product: prod,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        useWholesale: false,
-        useOffer: matchesOffer,
-        discountAmount: item.discountAmount,
-        availableStock: stockWithOwnReserve,
+      nextQty = round3Pos(availableStock);
+      setFeedback({
+        type: 'error',
+        text: `Stock máximo disponible alcanzado (${nextQty} und.).`,
       });
     }
+    setCart((prev) =>
+      prev.map((c) => (c.product.id === productId ? { ...c, quantity: nextQty } : c))
+    );
+    triggerCartFeedback(`p_${productId}`);
+  };
 
-    // Restaurar cliente si existe en el directorio
-    if (order.customerId && order.customerId !== 'varios' && allPosCustomers.some((c) => c.id === order.customerId)) {
-      setSelectedCustomerId(order.customerId);
-    } else if (order.customerDocNumber && order.customerDocNumber !== '00000000') {
-      const matchedCust = allPosCustomers.find((c) => c.documentNumber === order.customerDocNumber);
-      setSelectedCustomerId(matchedCust ? matchedCust.id : 'varios');
-    } else {
-      setSelectedCustomerId('varios');
+  const commitCartPackQuantity = (packId: string, availableStock: number, rawInput: string) => {
+    const cancelled = qtyCancelRef.current;
+    qtyCancelRef.current = false;
+    setEditingQtyKey(null);
+    setEditingQtyValue('');
+    if (cancelled) return;
+    const normalized = rawInput.trim().replace(',', '.');
+    if (!normalized) return;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    let nextQty = Math.max(1, Math.round(parsed));
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (!allowNegative && nextQty > availableStock) {
+      if (availableStock <= 0) {
+        setFeedback({
+          type: 'error',
+          text: 'No hay stock disponible para aumentar la cantidad de este pack.',
+        });
+        return;
+      }
+      nextQty = Math.max(1, Math.floor(availableStock));
+      setFeedback({
+        type: 'error',
+        text: `Stock máximo de packs disponible alcanzado (${nextQty} und.).`,
+      });
     }
-
-    setCart(newLines);
-    setCartPacks([]);
-    setActiveHeldOrderId(order.id);
-    setActiveHeldOrderSnapshot(order);
-    const defaultNoteTokens = ['Pedido en espera desde POS', 'Cotización / Proforma POS', 'Nota de pedido con adelanto'];
-    setSaleNotes(defaultNoteTokens.includes(order.notes) ? '' : order.notes);
-    setHeldModalOpen(false);
-    setPreviewHeldOrder(null);
-    const warnings: string[] = [];
-    if (lowStockNames.length > 0) warnings.push(`verifica stock: ${lowStockNames.join(', ')}`);
-    if (inactiveSkipped.length > 0) warnings.push(`omitidos por inhabilitación: ${inactiveSkipped.join(', ')}`);
-    setFeedback({
-      type: warnings.length > 0 ? 'error' : 'success',
-      text:
-        warnings.length > 0
-          ? `${order.code} cargado (${warnings.join(' · ')}).`
-          : order.orderKind === 'pedido_adelanto'
-            ? `Pedido con adelanto ${order.code} cargado. Seña previa de ${formatPEN(order.depositAmount || 0)} descontada del saldo por cobrar.`
-            : order.orderKind === 'proforma'
-              ? `Proforma ${order.code} convertida a carrito listo para facturar.`
-              : `Pedido ${order.orderName ? `"${order.orderName}" (${order.code})` : order.code} cargado en el carrito de caja.`,
-    });
+    setCartPacks((prev) =>
+      prev.map((c) => (c.pack.id === packId ? { ...c, quantity: nextQty } : c))
+    );
+    triggerCartFeedback(`pk_${packId}`);
   };
 
   const openPinAuthModal = () => {
@@ -2519,7 +2635,10 @@ export function PosTerminalView({
 
           <button
             type="button"
-            onClick={() => setHeldModalOpen(true)}
+            onClick={() => {
+              setHeldModalError(null);
+              setHeldModalOpen(true);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
           >
             <Clock className="w-4 h-4 text-amber-600" />
@@ -3369,9 +3488,41 @@ export function PosTerminalView({
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="px-3 font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                          {pl.quantity}
-                        </span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label={`Cantidad de pack ${pl.pack.name}`}
+                          value={
+                            editingQtyKey === `pk_${pl.pack.id}`
+                              ? editingQtyValue
+                              : String(pl.quantity)
+                          }
+                          onFocus={(e) => {
+                            setEditingQtyKey(`pk_${pl.pack.id}`);
+                            setEditingQtyValue(String(pl.quantity));
+                            e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            if (/^\d*$/.test(e.target.value)) {
+                              setEditingQtyValue(e.target.value);
+                            }
+                          }}
+                          onBlur={(e) =>
+                            commitCartPackQuantity(pl.pack.id, pl.availableStock, e.target.value)
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              qtyCancelRef.current = true;
+                              setEditingQtyKey(null);
+                              setEditingQtyValue('');
+                              e.currentTarget.blur();
+                            }
+                          }}
+                          title="Haz clic para escribir la cantidad manualmente"
+                          className="w-14 h-9 px-1 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                        />
                         <button
                           type="button"
                           onClick={() => addPackToCart(pl.pack, pl.availableStock)}
@@ -3505,9 +3656,45 @@ export function PosTerminalView({
                         >
                           <Minus className="w-3.5 h-3.5" />
                         </button>
-                        <span className="px-3 font-mono text-xs font-semibold text-slate-900 tabular-nums">
-                          {line.quantity}
-                        </span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label={`Cantidad de ${line.product.name}`}
+                          value={
+                            editingQtyKey === `p_${line.product.id}`
+                              ? editingQtyValue
+                              : String(line.quantity)
+                          }
+                          onFocus={(e) => {
+                            setEditingQtyKey(`p_${line.product.id}`);
+                            setEditingQtyValue(String(line.quantity));
+                            e.currentTarget.select();
+                          }}
+                          onChange={(e) => {
+                            if (/^\d*[.,]?\d{0,3}$/.test(e.target.value)) {
+                              setEditingQtyValue(e.target.value);
+                            }
+                          }}
+                          onBlur={(e) =>
+                            commitCartProductQuantity(
+                              line.product.id,
+                              line.availableStock,
+                              e.target.value
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                            } else if (e.key === 'Escape') {
+                              qtyCancelRef.current = true;
+                              setEditingQtyKey(null);
+                              setEditingQtyValue('');
+                              e.currentTarget.blur();
+                            }
+                          }}
+                          title="Haz clic para escribir la cantidad manualmente"
+                          className="w-14 h-9 px-1 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
+                        />
                         <button
                           type="button"
                           onClick={() => addProductToCart(line.product, line.unitPrice, line.availableStock)}
@@ -4656,6 +4843,18 @@ export function PosTerminalView({
               ))}
             </div>
             <div className="p-6 space-y-3 overflow-y-auto text-xs">
+              {heldModalError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-start justify-between gap-2">
+                  <span>{heldModalError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setHeldModalError(null)}
+                    className="text-red-500 hover:text-red-800 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
               {filteredHeldOrders.length === 0 ? (
                 <p className="text-center text-slate-500 py-6">No hay documentos pendientes en esta categoría.</p>
               ) : (
@@ -4744,7 +4943,12 @@ export function PosTerminalView({
                               return;
                             }
                             if (profile) {
-                              void cancelHeldOrder({ actorUid: profile.uid, actorName: profile.fullName, order });
+                              setHeldModalError(null);
+                              void cancelHeldOrder({
+                                actorUid: profile.uid,
+                                actorName: profile.fullName,
+                                order,
+                              }).catch((err) => setHeldModalError(extractReadableError(err)));
                             }
                           }}
                           className="px-2.5 py-1 text-red-600 border border-red-200 rounded hover:bg-red-50 cursor-pointer"
@@ -4753,14 +4957,17 @@ export function PosTerminalView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleClaimHeldOrder(order)}
-                          className="px-3 py-1 font-medium text-white bg-emerald-600 rounded hover:bg-emerald-700 cursor-pointer"
+                          disabled={claimingOrderId === order.id}
+                          onClick={() => void handleClaimHeldOrder(order)}
+                          className="px-3 py-1 font-medium text-white bg-emerald-600 rounded hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
                         >
-                          {kind === 'pedido_adelanto'
-                            ? 'Cobrar saldo y facturar'
-                            : kind === 'proforma'
-                              ? 'Convertir a venta'
-                              : 'Cargar en caja'}
+                          {claimingOrderId === order.id
+                            ? 'Cargando...'
+                            : kind === 'pedido_adelanto'
+                              ? 'Cobrar saldo y facturar'
+                              : kind === 'proforma'
+                                ? 'Convertir a venta'
+                                : 'Cargar en caja'}
                         </button>
                       </div>
                     </div>

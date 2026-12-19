@@ -3245,6 +3245,18 @@ export async function fetchCustomerById(customerId: string): Promise<Customer | 
   }
 }
 
+export async function fetchProductById(productId: string): Promise<Product | null> {
+  const cleanId = (productId || '').trim();
+  if (!cleanId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'products', cleanId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<Product, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
 export async function searchCustomersServer(params: {
   term: string;
   isAdminUser: boolean;
