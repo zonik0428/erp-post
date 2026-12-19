@@ -389,7 +389,7 @@ export function PosTerminalView({
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
 
-  // Favoritos fijados arriba en POS (sincronizados + caché local inmediata)
+  // Favoritos fijados en pestaña Favoritos del POS (sincronizados + caché local inmediata)
   const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>(() => {
     try {
       const raw = window.localStorage.getItem('erp_pos_fav_overrides_v1');
@@ -398,6 +398,25 @@ export function PosTerminalView({
       return {};
     }
   });
+
+  // Estados de micro-animaciones ligeras (solo transform/opacity, 0 consumo de datos)
+  const [lastAddedCard, setLastAddedCard] = useState<{ key: string; tick: number } | null>(null);
+  const [cartFlash, setCartFlash] = useState<{ key: string; tick: number } | null>(null);
+  const [totalPulseTick, setTotalPulseTick] = useState(0);
+  const [favTabBumping, setFavTabBumping] = useState(false);
+  const [flyingStars, setFlyingStars] = useState<
+    Array<{ id: number; startX: number; startY: number; dx: number; dy: number }>
+  >([]);
+  const favTabBtnRef = useRef<HTMLButtonElement | null>(null);
+  const animTickRef = useRef(0);
+  const favTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      favTimersRef.current.forEach((t) => window.clearTimeout(t));
+      favTimersRef.current = [];
+    };
+  }, []);
 
   // Autorización de descuento por PIN de supervisor verificado (Paso 2)
   const [verifiedSupervisor, setVerifiedSupervisor] = useState<{ uid: string; name: string } | null>(null);
@@ -518,7 +537,10 @@ export function PosTerminalView({
         if (parsed.activeHeldOrderSnapshot && typeof parsed.activeHeldOrderSnapshot === 'object') {
           setActiveHeldOrderSnapshot(parsed.activeHeldOrderSnapshot);
         }
-        if (typeof parsed.selectedCategoryId === 'string' && parsed.selectedCategoryId) {
+        if (
+          typeof parsed.selectedCategoryId === 'string' &&
+          ['all', '__favorites__', '__unassigned__', '__packs__'].includes(parsed.selectedCategoryId)
+        ) {
           setSelectedCategoryId(parsed.selectedCategoryId);
         }
         if (
@@ -1007,8 +1029,47 @@ export function PosTerminalView({
     return Boolean(product.isPosFavorite);
   };
 
-  const handleToggleFavorite = async (e: React.MouseEvent, product: Product) => {
+  const triggerFavTabBounce = () => {
+    setFavTabBumping(false);
+    const rafTimer = window.setTimeout(() => {
+      setFavTabBumping(true);
+      const resetTimer = window.setTimeout(() => {
+        setFavTabBumping(false);
+        favTimersRef.current = favTimersRef.current.filter((item) => item !== resetTimer);
+      }, 320);
+      favTimersRef.current.push(resetTimer);
+      favTimersRef.current = favTimersRef.current.filter((item) => item !== rafTimer);
+    }, 16);
+    favTimersRef.current.push(rafTimer);
+  };
+
+  const spawnFlyingStarToFavorites = (originEl: HTMLElement | null) => {
+    const destEl = favTabBtnRef.current;
+    if (!originEl || !destEl) {
+      triggerFavTabBounce();
+      return;
+    }
+    const fromRect = originEl.getBoundingClientRect();
+    const toRect = destEl.getBoundingClientRect();
+    const startX = fromRect.left + fromRect.width / 2 - 10;
+    const startY = fromRect.top + fromRect.height / 2 - 10;
+    const dx = toRect.left + toRect.width / 2 - 10 - startX;
+    const dy = toRect.top + toRect.height / 2 - 10 - startY;
+    animTickRef.current += 1;
+    const id = animTickRef.current;
+
+    setFlyingStars((prev) => [...prev.slice(-5), { id, startX, startY, dx, dy }]);
+    const timer = window.setTimeout(() => {
+      setFlyingStars((prev) => prev.filter((s) => s.id !== id));
+      triggerFavTabBounce();
+      favTimersRef.current = favTimersRef.current.filter((item) => item !== timer);
+    }, 420);
+    favTimersRef.current.push(timer);
+  };
+
+  const handleToggleFavorite = async (e: React.MouseEvent<HTMLButtonElement>, product: Product) => {
     e.stopPropagation();
+    const originEl = e.currentTarget;
     const nextVal = !isProductFavorite(product);
     setFavoriteOverrides((prev) => {
       const updated = { ...prev, [product.id]: nextVal };
@@ -1019,12 +1080,19 @@ export function PosTerminalView({
       }
       return updated;
     });
+    if (nextVal) {
+      spawnFlyingStarToFavorites(originEl);
+    }
     try {
       await toggleProductPosFavorite({ productId: product.id, isFavorite: nextVal });
     } catch {
       // Mantiene favorito local si aún no se despliegan reglas o sin permiso de catálogo
     }
   };
+
+  const activeCategoryIdSet = useMemo(() => {
+    return new Set(categories.filter((c) => c.isActive).map((c) => c.id));
+  }, [categories]);
 
   const branchProducts = useMemo(() => {
     if (!activeBranch) return [];
@@ -1047,22 +1115,55 @@ export function PosTerminalView({
   }, [mergedProducts, activeBranch, branchConfigByProdId, stockByProdId, reservedStockByProdId]);
 
   const branchFavoriteProducts = useMemo(() => {
-    return branchProducts
-      .filter(({ product }) =>
-        Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)
-          ? Boolean(favoriteOverrides[product.id])
-          : Boolean(product.isPosFavorite)
-      )
-      .slice(0, 15);
+    return branchProducts.filter(({ product }) =>
+      Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)
+        ? Boolean(favoriteOverrides[product.id])
+        : Boolean(product.isPosFavorite)
+    );
   }, [branchProducts, favoriteOverrides]);
+
+  const branchUnassignedProducts = useMemo(() => {
+    return branchProducts.filter(({ product }) => {
+      const catId = (product.categoryId || '').trim();
+      return !catId || !activeCategoryIdSet.has(catId);
+    });
+  }, [branchProducts, activeCategoryIdSet]);
+
+  const cartQtyByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of cart) {
+      map.set(line.product.id, (map.get(line.product.id) ?? 0) + line.quantity);
+    }
+    return map;
+  }, [cart]);
+
+  const cartQtyByPackId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of cartPacks) {
+      map.set(line.pack.id, (map.get(line.pack.id) ?? 0) + line.quantity);
+    }
+    return map;
+  }, [cartPacks]);
 
   const localCatalogHits = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
-    return filterAndRankProducts(branchProducts, deferredSearchQuery, {
-      categoryId: selectedCategoryId,
-      limit: 60,
+    const sourcePool =
+      selectedCategoryId === '__favorites__'
+        ? branchFavoriteProducts
+        : selectedCategoryId === '__unassigned__'
+          ? branchUnassignedProducts
+          : branchProducts;
+    return filterAndRankProducts(sourcePool, deferredSearchQuery, {
+      categoryId: 'all',
+      limit: selectedCategoryId === '__favorites__' ? Math.max(60, sourcePool.length) : 60,
     });
-  }, [branchProducts, deferredSearchQuery, selectedCategoryId]);
+  }, [
+    branchProducts,
+    branchFavoriteProducts,
+    branchUnassignedProducts,
+    deferredSearchQuery,
+    selectedCategoryId,
+  ]);
 
   // Respaldo en servidor únicamente cuando falta sincronizar catálogo completo o no hay coincidencias locales
   useEffect(() => {
@@ -1167,7 +1268,15 @@ export function PosTerminalView({
     for (const hit of serverHits) {
       if (!hit.product.isActive) continue;
       if (seen.has(hit.product.id)) continue;
-      if (selectedCategoryId !== 'all' && hit.product.categoryId !== selectedCategoryId) continue;
+      if (selectedCategoryId === '__favorites__') {
+        const isFav = Object.prototype.hasOwnProperty.call(favoriteOverrides, hit.product.id)
+          ? Boolean(favoriteOverrides[hit.product.id])
+          : Boolean(hit.product.isPosFavorite);
+        if (!isFav) continue;
+      } else if (selectedCategoryId === '__unassigned__') {
+        const catId = (hit.product.categoryId || '').trim();
+        if (catId && activeCategoryIdSet.has(catId)) continue;
+      }
       seen.add(hit.product.id);
       const liveStock = stockByProdId.has(hit.product.id)
         ? stockByProdId.get(hit.product.id)!
@@ -1178,10 +1287,19 @@ export function PosTerminalView({
       merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
     return filterAndRankProducts(merged, deferredSearchQuery, {
-      categoryId: selectedCategoryId,
-      limit: 60,
+      categoryId: 'all',
+      limit: selectedCategoryId === '__favorites__' ? Math.max(60, merged.length) : 60,
     });
-  }, [localCatalogHits, serverHits, deferredSearchQuery, selectedCategoryId, stockByProdId, reservedStockByProdId]);
+  }, [
+    localCatalogHits,
+    serverHits,
+    deferredSearchQuery,
+    selectedCategoryId,
+    favoriteOverrides,
+    activeCategoryIdSet,
+    stockByProdId,
+    reservedStockByProdId,
+  ]);
 
   const branchPendingOrders = useMemo(() => {
     if (!activeBranch) return [];
@@ -1320,6 +1438,14 @@ export function PosTerminalView({
     }
   }, [cartTotals.discountTotal, verifiedSupervisor]);
 
+  const triggerCartFeedback = (key: string) => {
+    animTickRef.current += 1;
+    const tick = animTickRef.current;
+    setLastAddedCard({ key, tick });
+    setCartFlash({ key, tick });
+    setTotalPulseTick(tick);
+  };
+
   const addProductToCart = (
     product: Product,
     effSalePrice: number,
@@ -1349,7 +1475,8 @@ export function PosTerminalView({
     const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
     const offerRate = Number.isFinite(rawOffer) && rawOffer > 0 ? rawOffer : 0;
 
-    const alreadyInCart = cart.some((l) => l.product.id === product.id);
+    const existingLine = cart.find((l) => l.product.id === product.id);
+    const alreadyInCart = Boolean(existingLine);
     if (!alreadyInCart && !selectedTier && offerRate > 0 && offerRate !== effSalePrice) {
       setOfferChoicePending({
         product,
@@ -1357,6 +1484,14 @@ export function PosTerminalView({
         offerRate,
         wholesaleRate,
         stock,
+      });
+      return;
+    }
+
+    if (existingLine && existingLine.quantity + 1 > stock && !allowNegative) {
+      setFeedback({
+        type: 'error',
+        text: `Stock máximo alcanzado (${stock} und.) para ${product.internalCode || product.name}.`,
       });
       return;
     }
@@ -1369,6 +1504,8 @@ export function PosTerminalView({
           ? false
           : isWholesaleCustomer && wholesaleRate > 0;
     const startingPrice = useOffer ? offerRate : shouldWholesale ? wholesaleRate : effSalePrice;
+
+    triggerCartFeedback(`p_${product.id}`);
 
     setCart((prev) => {
       const idx = prev.findIndex((l) => l.product.id === product.id);
@@ -1409,6 +1546,17 @@ export function PosTerminalView({
       });
       return;
     }
+
+    const existingPack = cartPacks.find((l) => l.pack.id === pack.id);
+    if (existingPack && existingPack.quantity + 1 > availableStock && !allowNegative) {
+      setFeedback({
+        type: 'error',
+        text: `Stock máximo de packs alcanzado (${availableStock} und.) para ${pack.code}.`,
+      });
+      return;
+    }
+
+    triggerCartFeedback(`pk_${pack.id}`);
 
     const shouldWholesale = isWholesaleCustomer && pack.wholesalePackPrice > 0;
     setCartPacks((prev) => {
@@ -2569,6 +2717,36 @@ export function PosTerminalView({
               >
                 Todos ({branchProducts.length})
               </button>
+              <button
+                ref={favTabBtnRef}
+                type="button"
+                onClick={() => setSelectedCategoryId('__favorites__')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  selectedCategoryId === '__favorites__'
+                    ? 'bg-amber-500 text-white border-amber-500'
+                    : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'
+                } ${favTabBumping ? 'pos-fav-tab-bump' : ''}`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    selectedCategoryId === '__favorites__'
+                      ? 'text-white fill-white'
+                      : 'text-amber-500 fill-amber-400'
+                  }`}
+                />
+                Favoritos ({branchFavoriteProducts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCategoryId('__unassigned__')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  selectedCategoryId === '__unassigned__'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Otros ({branchUnassignedProducts.length})
+              </button>
               {branchPacks.length > 0 && (
                 <button
                   type="button"
@@ -2582,74 +2760,44 @@ export function PosTerminalView({
                   Packs / Promos ({branchPacks.length})
                 </button>
               )}
-              {categories
-                .filter((c) => c.isActive)
-                .map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedCategoryId(cat.id)}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      selectedCategoryId === cat.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                ))}
             </div>
           </div>
 
-          {/* Barra superior de Favoritos fijados en POS */}
-          {branchFavoriteProducts.length > 0 && selectedCategoryId !== '__packs__' && (
-            <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400" />
-                  Favoritos de rotación ({branchFavoriteProducts.length})
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  Acceso rápido 1 clic · toca ★ para fijar/quitar
-                </span>
-              </div>
-              <div className="flex gap-2 overflow-x-auto pb-1">
-                {branchFavoriteProducts.map(({ product, effSalePrice, effWholesale, stock }) => {
-                  const displayPrice =
-                    isWholesaleCustomer && effWholesale > 0 ? effWholesale : effSalePrice;
-                  const favOutOfStock = stock <= 0 && !companySettings.allowNegativeStock;
-                  return (
-                    <button
-                      key={`fav_${product.id}`}
-                      type="button"
-                      onClick={() => addProductToCart(product, effSalePrice, stock, effWholesale)}
-                      className={`shrink-0 w-36 text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
-                        favOutOfStock
-                          ? 'bg-slate-50 border-slate-200 opacity-60'
-                          : 'bg-amber-50/40 border-amber-200 hover:border-amber-400 hover:bg-amber-50'
-                      }`}
-                    >
-                      <p className="text-[11px] font-semibold text-slate-900 truncate">{product.name}</p>
-                      <div className="flex items-center justify-between gap-1 mt-1 font-mono text-[11px]">
-                        <span className="font-bold text-indigo-700">{formatPEN(displayPrice)}</span>
-                        <span className={stock <= 0 ? 'text-red-600 font-semibold' : 'text-slate-500'}>
-                          Stk {stock}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {filteredCatalog.length === 0 && filteredPacks.length === 0 ? (
             <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
-              <Search className="w-8 h-8 text-slate-300 mx-auto" />
-              <p className="text-sm font-medium text-slate-700">No se encontraron productos ni packs</p>
-              <p className="text-xs text-slate-500">
-                Verifica que el producto esté activo y habilitado para {activeBranch?.name ?? 'esta sede'}.
-              </p>
+              {selectedCategoryId === '__favorites__' ? (
+                <>
+                  <Star className="w-8 h-8 text-amber-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-700">
+                    {deferredSearchQuery.trim()
+                      ? 'No hay favoritos que coincidan con tu búsqueda'
+                      : 'Aún no tienes productos en Favoritos'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Toca la estrella ★ en cualquier producto del catálogo para enviarlo aquí y venderlo más rápido.
+                  </p>
+                </>
+              ) : selectedCategoryId === '__unassigned__' ? (
+                <>
+                  <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-700">
+                    {deferredSearchQuery.trim()
+                      ? 'No hay productos sin categoría que coincidan con tu búsqueda'
+                      : 'No hay productos sin categoría asignada'}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Aquí aparecerán los productos activos que aún no tengan una categoría asignada.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Search className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-medium text-slate-700">No se encontraron productos ni packs</p>
+                  <p className="text-xs text-slate-500">
+                    Verifica que el producto esté activo y habilitado para {activeBranch?.name ?? 'esta sede'}.
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -2683,17 +2831,36 @@ export function PosTerminalView({
                     : posCardSize === 'standard'
                       ? 'h-32'
                       : 'h-40 sm:h-44';
+                const packQtyInCart = cartQtyByPackId.get(pack.id) ?? 0;
+                const packPulseTick =
+                  lastAddedCard?.key === `pk_${pack.id}` ? lastAddedCard.tick : 0;
                 return (
                   <button
                     key={`pack_${pack.id}`}
                     type="button"
                     onClick={() => addPackToCart(pack, availableStock)}
-                    className={`group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer ${
+                    className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-60 hover:border-slate-300'
-                        : 'bg-white border-indigo-200 hover:border-indigo-500 hover:shadow-md hover:shadow-indigo-900/5 hover:-translate-y-0.5 active:translate-y-0'
+                        : packQtyInCart > 0
+                          ? 'bg-white border-emerald-400/90 hover:border-emerald-500 hover:shadow-md hover:shadow-emerald-900/5 hover:-translate-y-0.5 active:translate-y-0'
+                          : 'bg-white border-indigo-200 hover:border-indigo-500 hover:shadow-md hover:shadow-indigo-900/5 hover:-translate-y-0.5 active:translate-y-0'
                     }`}
                   >
+                    {packPulseTick > 0 && (
+                      <span
+                        key={`ring_pk_${packPulseTick}`}
+                        className="pointer-events-none absolute -inset-px rounded-xl border-2 border-emerald-500 pos-card-ring-flash z-20"
+                      />
+                    )}
+                    {packQtyInCart > 0 && (
+                      <span
+                        key={`badge_pk_${packQtyInCart}`}
+                        className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-md bg-emerald-600 text-white font-mono text-[10px] font-bold leading-none pos-badge-pop"
+                      >
+                        ×{packQtyInCart}
+                      </span>
+                    )}
                     <div className="space-y-1.5 w-full">
                       <div
                         className={`w-full ${packImgHeight} rounded-lg bg-indigo-50/70 border border-dashed border-indigo-300 flex flex-col items-center justify-center gap-1 text-indigo-500`}
@@ -2763,6 +2930,9 @@ export function PosTerminalView({
                 const hasWholesale = effWholesale > 0 && effWholesale !== effSalePrice;
                 const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
                 const hasOffer = Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== effSalePrice;
+                const qtyInCart = cartQtyByProductId.get(product.id) ?? 0;
+                const cardPulseTick =
+                  lastAddedCard?.key === `p_${product.id}` ? lastAddedCard.tick : 0;
                 return (
                   <div
                     key={product.id}
@@ -2775,22 +2945,40 @@ export function PosTerminalView({
                         addProductToCart(product, effSalePrice, stock, effWholesale);
                       }
                     }}
-                    className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer ${
+                    className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-65 hover:border-slate-300'
-                        : 'bg-white border-slate-200/90 hover:border-emerald-500 hover:shadow-md hover:shadow-slate-900/5 hover:-translate-y-0.5 active:translate-y-0'
+                        : qtyInCart > 0
+                          ? 'bg-white border-emerald-400/90 hover:border-emerald-500 hover:shadow-md hover:shadow-emerald-900/5 hover:-translate-y-0.5 active:translate-y-0'
+                          : 'bg-white border-slate-200/90 hover:border-emerald-500 hover:shadow-md hover:shadow-slate-900/5 hover:-translate-y-0.5 active:translate-y-0'
                     }`}
                   >
-                    {hasOffer && (
-                      <span className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-bold tracking-tight shadow-xs">
-                        OFERTA {formatPEN(rawOffer)}
-                      </span>
+                    {cardPulseTick > 0 && (
+                      <span
+                        key={`ring_p_${cardPulseTick}`}
+                        className="pointer-events-none absolute -inset-px rounded-xl border-2 border-emerald-500 pos-card-ring-flash z-20"
+                      />
                     )}
+                    <div className="absolute top-2 left-2 z-10 flex flex-col items-start gap-1">
+                      {hasOffer && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px] font-bold tracking-tight">
+                          OFERTA {formatPEN(rawOffer)}
+                        </span>
+                      )}
+                      {qtyInCart > 0 && (
+                        <span
+                          key={`badge_p_${qtyInCart}`}
+                          className="px-1.5 py-0.5 rounded-md bg-emerald-600 text-white font-mono text-[10px] font-bold leading-none pos-badge-pop"
+                        >
+                          ×{qtyInCart}
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={(e) => void handleToggleFavorite(e, product)}
-                      title={fav ? 'Quitar de favoritos arriba en POS' : 'Fijar en favoritos arriba en POS'}
-                      className={`absolute top-2 right-2 z-10 p-1 rounded-md border transition-colors cursor-pointer ${
+                      title={fav ? 'Quitar de la pestaña Favoritos' : 'Enviar a la pestaña Favoritos'}
+                      className={`absolute top-2 right-2 z-10 p-1 rounded-md border transition-transform duration-150 cursor-pointer active:scale-90 ${
                         fav
                           ? 'bg-amber-50 border-amber-300 text-amber-500'
                           : 'bg-white/90 border-slate-200 text-slate-400 opacity-75 group-hover:opacity-100 hover:text-amber-500'
@@ -3135,8 +3323,18 @@ export function PosTerminalView({
                     : pl.pack.packPrice;
                 const gross = pl.quantity * packRate;
                 const netLine = Math.max(0, gross - pl.discountAmount);
+                const isPackFlashing = cartFlash?.key === `pk_${pl.pack.id}`;
                 return (
-                  <div key={`cp_${pl.pack.id}`} className="p-3.5 space-y-2 bg-indigo-50/30">
+                  <div
+                    key={`cp_${pl.pack.id}`}
+                    className="relative p-3.5 space-y-2 bg-indigo-50/30 overflow-hidden"
+                  >
+                    {isPackFlashing && cartFlash && (
+                      <span
+                        key={`flash_pk_${cartFlash.tick}`}
+                        className="pointer-events-none absolute inset-0 pos-cart-row-flash"
+                      />
+                    )}
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-indigo-950 truncate">
@@ -3235,8 +3433,15 @@ export function PosTerminalView({
                 const gross = line.quantity * line.unitPrice;
                 const netLine = Math.max(0, gross - line.discountAmount);
 
+                const isLineFlashing = cartFlash?.key === `p_${line.product.id}`;
                 return (
-                  <div key={line.product.id} className="p-3.5 space-y-2">
+                  <div key={line.product.id} className="relative p-3.5 space-y-2 overflow-hidden">
+                    {isLineFlashing && cartFlash && (
+                      <span
+                        key={`flash_p_${cartFlash.tick}`}
+                        className="pointer-events-none absolute inset-0 pos-cart-row-flash"
+                      />
+                    )}
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-slate-900 truncate">{line.product.name}</p>
@@ -3467,7 +3672,12 @@ export function PosTerminalView({
                 <span className="text-xs font-bold tracking-wide text-emerald-950 uppercase">
                   {advanceDepositApplied > 0 ? 'Saldo a cobrar hoy' : 'Total a cobrar'}
                 </span>
-                <span className="font-mono tabular-nums text-2xl font-bold tracking-tight text-emerald-700">
+                <span
+                  key={`total_${totalPulseTick}`}
+                  className={`font-mono tabular-nums text-2xl font-bold tracking-tight text-emerald-700 origin-right ${
+                    totalPulseTick > 0 ? 'pos-total-bump' : ''
+                  }`}
+                >
                   {formatPEN(advanceDepositApplied > 0 ? netPayableBase : cartTotals.total)}
                 </span>
               </div>
@@ -5155,6 +5365,26 @@ export function PosTerminalView({
               </div>
             </div>
           </div>
+        </div>
+      )}
+      {flyingStars.length > 0 && (
+        <div className="pointer-events-none fixed inset-0 z-[70] overflow-hidden" aria-hidden="true">
+          {flyingStars.map((star) => (
+            <span
+              key={star.id}
+              className="fixed pos-fav-fly-star"
+              style={
+                {
+                  left: `${star.startX}px`,
+                  top: `${star.startY}px`,
+                  '--pos-dx': `${star.dx}px`,
+                  '--pos-dy': `${star.dy}px`,
+                } as React.CSSProperties
+              }
+            >
+              <Star className="w-5 h-5 text-amber-500 fill-amber-400" />
+            </span>
+          ))}
         </div>
       )}
     </div>

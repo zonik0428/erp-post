@@ -789,6 +789,133 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
   transform: none !important;
 }
 
+/* ============================================================
+   MICRO-ANIMACIONES LIGERAS DEL POS (SOLO GPU: transform/opacity)
+   ============================================================ */
+
+@keyframes posCardRingFlash {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.985);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.025);
+  }
+}
+
+@keyframes posCardTapPop {
+  0% {
+    transform: scale(0.975);
+  }
+  55% {
+    transform: scale(1.015);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes posBadgePop {
+  0% {
+    transform: scale(0.75);
+    opacity: 0.6;
+  }
+  65% {
+    transform: scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes posCartRowFlash {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes posTotalBump {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes posFavFly {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(calc(var(--pos-dx) * 0.82), calc(var(--pos-dy) * 0.72 - 18px), 0) scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--pos-dx), var(--pos-dy), 0) scale(0.65);
+  }
+}
+
+@keyframes posFavTabBump {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.1);
+  }
+  75% {
+    transform: scale(0.97);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.pos-card-ring-flash {
+  animation: posCardRingFlash 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pos-card-tap-pop {
+  animation: posCardTapPop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pos-badge-pop {
+  animation: posBadgePop 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pos-cart-row-flash {
+  background-color: rgba(16, 185, 129, 0.16);
+  animation: posCartRowFlash 480ms ease-out forwards;
+}
+
+html.dark .pos-cart-row-flash {
+  background-color: rgba(16, 185, 129, 0.24);
+}
+
+.pos-total-bump {
+  animation: posTotalBump 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pos-fav-fly-star {
+  animation: posFavFly 420ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.pos-fav-tab-bump {
+  animation: posFavTabBump 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .erp-panel-enter,
   .erp-login-card-enter,
@@ -800,7 +927,14 @@ html[data-erp-hover="off"] div[role="button"].bg-white.border[class*="rounded-xl
   .erp-typing-cursor,
   .erp-welcome-fade-up,
   .erp-welcome-word-in,
-  .erp-welcome-glow-slide {
+  .erp-welcome-glow-slide,
+  .pos-card-ring-flash,
+  .pos-card-tap-pop,
+  .pos-badge-pop,
+  .pos-cart-row-flash,
+  .pos-total-bump,
+  .pos-fav-fly-star,
+  .pos-fav-tab-bump {
     animation: none !important;
   }
   .erp-logo-sheen-wrap::after {
