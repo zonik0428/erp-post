@@ -38,6 +38,7 @@ import {
 } from '../lib/barcodeLabels.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
+import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
 import { matchesProductTokens, tokenizeSearchQuery } from '../lib/productSearch.ts';
 import {
   batchDeleteUnusedProducts,
@@ -411,12 +412,14 @@ export function CatalogProductsView({
   const [branchPricesPage, setBranchPricesPage] = useState(1);
   const [serverSearchHits, setServerSearchHits] = useState<Product[]>([]);
   const [serverFilterHits, setServerFilterHits] = useState<Product[]>([]);
+  const [cachedCatalogProducts, setCachedCatalogProducts] = useState<Product[]>([]);
   const [searchingServer, setSearchingServer] = useState(false);
 
   const cursorRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
   const hasMoreRef = useRef(true);
   const extraMapRef = useRef<Map<string, Product>>(new Map());
   const pageJumpTokenRef = useRef(0);
+  const branchScopeKey = (profile?.branchScope ?? []).join(',');
 
   const refreshServerCounts = useCallback(async () => {
     if (!profile) return;
@@ -435,6 +438,26 @@ export function CatalogProductsView({
   useEffect(() => {
     void refreshServerCounts();
   }, [refreshServerCounts]);
+
+  // Leer la caché local del catálogo completo (misma que POS/Inventario/Compras) sin lecturas extra en Firestore
+  useEffect(() => {
+    if (!profile) {
+      setCachedCatalogProducts([]);
+      return;
+    }
+    let cancelled = false;
+    const scopeKey = buildCatalogScopeKey(isAdminUser, profile.branchScope);
+    void loadPosCatalogCache(scopeKey)
+      .then((rec) => {
+        if (!cancelled && rec?.products?.length) {
+          setCachedCatalogProducts(rec.products);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, isAdminUser, branchScopeKey]);
 
   useEffect(() => {
     const term = searchTerm.trim();
@@ -521,7 +544,12 @@ export function CatalogProductsView({
   }, [searchTerm, categoryFilter, brandFilter, scopeFilter, statusFilter, selectedBranchCode]);
 
   const mergedProducts = useMemo(() => {
-    if (extraPagedProducts.length === 0 && serverSearchHits.length === 0 && serverFilterHits.length === 0) {
+    if (
+      extraPagedProducts.length === 0 &&
+      serverSearchHits.length === 0 &&
+      serverFilterHits.length === 0 &&
+      cachedCatalogProducts.length === 0
+    ) {
       return products;
     }
     const map = new Map<string, Product>();
@@ -540,8 +568,12 @@ export function CatalogProductsView({
       const p = serverFilterHits[i];
       if (!map.has(p.id)) map.set(p.id, p);
     }
+    for (let i = 0; i < cachedCatalogProducts.length; i++) {
+      const p = cachedCatalogProducts[i];
+      if (!map.has(p.id)) map.set(p.id, p);
+    }
     return Array.from(map.values()).sort(compareProductsFast);
-  }, [products, extraPagedProducts, serverSearchHits, serverFilterHits]);
+  }, [products, extraPagedProducts, serverSearchHits, serverFilterHits, cachedCatalogProducts]);
 
   const filteredProducts = useMemo(() => {
     const tokens = tokenizeSearchQuery(searchTerm);
@@ -813,6 +845,9 @@ export function CatalogProductsView({
       setServerFilterHits((prev) =>
         prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
       );
+      setCachedCatalogProducts((prev) =>
+        prev.map((p) => (targetIds.has(p.id) ? { ...p, isActive: nextActive } : p))
+      );
       setSelectedLabelProductIds((prev) => prev.filter((id) => !targetIds.has(id)));
       setBulkReport(null);
       void refreshServerCounts();
@@ -848,6 +883,7 @@ export function CatalogProductsView({
         setExtraPagedProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
         setServerSearchHits((prev) => prev.filter((p) => !deletedSet.has(p.id)));
         setServerFilterHits((prev) => prev.filter((p) => !deletedSet.has(p.id)));
+        setCachedCatalogProducts((prev) => prev.filter((p) => !deletedSet.has(p.id)));
         setSelectedLabelProductIds((prev) => prev.filter((id) => !deletedSet.has(id)));
         void refreshServerCounts();
       }
@@ -936,6 +972,7 @@ export function CatalogProductsView({
       setHasMoreProducts(true);
       setServerSearchHits([]);
       setServerFilterHits([]);
+      setCachedCatalogProducts([]);
       setSelectedLabelProductIds([]);
       setCurrentPage(1);
       void refreshServerCounts();
@@ -1057,6 +1094,13 @@ export function CatalogProductsView({
           return next;
         }
         return [savedProduct, ...prev];
+      });
+      setCachedCatalogProducts((prev) => {
+        const idx = prev.findIndex((p) => p.id === savedProduct.id);
+        if (idx < 0) return prev;
+        const next = [...prev];
+        next[idx] = savedProduct;
+        return next;
       });
       void refreshServerCounts();
       setProductModalOpen(false);
