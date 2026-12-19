@@ -992,6 +992,14 @@ export interface CompanySettings {
   updatedAt?: Timestamp | null;
 }
 
+export function normalizeDefaultPosDocumentType(raw: unknown): 'ticket' | 'boleta' | 'factura' {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (clean === 'boleta' || clean === 'factura' || clean === 'ticket') {
+    return clean;
+  }
+  return 'ticket';
+}
+
 export type UiAccentColor =
   | 'slate'
   | 'emerald'
@@ -1194,11 +1202,7 @@ export function resolveBranchFiscalCompany(
         : 0,
     autoPrintReceiptOnSale: Boolean(globalCompany.autoPrintReceiptOnSale),
     allowManualUnitPriceEditInPos: Boolean(globalCompany.allowManualUnitPriceEditInPos),
-    defaultPosDocumentType:
-      globalCompany.defaultPosDocumentType === 'boleta' ||
-      globalCompany.defaultPosDocumentType === 'factura'
-        ? globalCompany.defaultPosDocumentType
-        : 'ticket',
+    defaultPosDocumentType: normalizeDefaultPosDocumentType(globalCompany.defaultPosDocumentType),
     ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
     department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
     province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',

@@ -60,6 +60,7 @@ import {
 } from '../services/erpStage5Service.ts';
 import {
   MULTI_RUC_BRANCH_PRESETS,
+  normalizeDefaultPosDocumentType,
   resolveBranchFiscalCompany,
   type Branch,
   type CompanySettings,
@@ -223,11 +224,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
     autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
     allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
-    defaultPosDocumentType:
-      companySettings.defaultPosDocumentType === 'boleta' ||
-      companySettings.defaultPosDocumentType === 'factura'
-        ? companySettings.defaultPosDocumentType
-        : 'ticket',
+    defaultPosDocumentType: normalizeDefaultPosDocumentType(companySettings.defaultPosDocumentType),
     pseProvider: companySettings.pseProvider,
     pseMode: companySettings.pseMode,
     pseEndpointUrl: companySettings.pseEndpointUrl,
@@ -331,11 +328,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
       autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
       allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
-      defaultPosDocumentType:
-        companySettings.defaultPosDocumentType === 'boleta' ||
-        companySettings.defaultPosDocumentType === 'factura'
-          ? companySettings.defaultPosDocumentType
-          : 'ticket',
+      defaultPosDocumentType: normalizeDefaultPosDocumentType(companySettings.defaultPosDocumentType),
       pseProvider: companySettings.pseProvider,
       pseMode: companySettings.pseMode,
       pseEndpointUrl: companySettings.pseEndpointUrl,

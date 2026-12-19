@@ -75,6 +75,7 @@ import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import { emitSunatDocumentForSale } from '../services/erpStage5Service.ts';
 import {
   PAYMENT_METHOD_OPTIONS,
+  normalizeDefaultPosDocumentType,
   resolveBranchFiscalCompany,
   type Branch,
   type BranchProductConfig,
@@ -164,6 +165,7 @@ interface PersistedPosDraft {
   selectedBranchId: string;
   selectedRegisterId: string;
   docType: 'boleta' | 'factura' | 'ticket';
+  docTypeManuallySet?: boolean;
   selectedCustomerId: string;
   saleNotes: string;
   activeHeldOrderId?: string;
@@ -386,12 +388,11 @@ export function PosTerminalView({
   const [cartPacks, setCartPacks] = useState<CartPackLine[]>([]);
   const [activeHeldOrderId, setActiveHeldOrderId] = useState<string | undefined>(undefined);
   const [activeHeldOrderSnapshot, setActiveHeldOrderSnapshot] = useState<HeldOrder | null>(null);
-  const configuredDefaultDocType: 'boleta' | 'factura' | 'ticket' =
-    companySettings.defaultPosDocumentType === 'boleta' ||
-    companySettings.defaultPosDocumentType === 'factura'
-      ? companySettings.defaultPosDocumentType
-      : 'ticket';
+  const configuredDefaultDocType = normalizeDefaultPosDocumentType(
+    companySettings.defaultPosDocumentType
+  );
   const prevDefaultDocTypeRef = useRef(configuredDefaultDocType);
+  const docTypeManuallySetRef = useRef(false);
   const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>(configuredDefaultDocType);
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
@@ -541,8 +542,15 @@ export function PosTerminalView({
           const hasDraftItems =
             (Array.isArray(parsed.cart) && parsed.cart.some((c) => c && c.product && Number(c.quantity) > 0)) ||
             (Array.isArray(parsed.cartPacks) && parsed.cartPacks.some((pl) => pl && pl.pack && Number(pl.quantity) > 0));
-          setDocType(hasDraftItems ? parsed.docType : configuredDefaultDocType);
+          if (hasDraftItems && parsed.docTypeManuallySet === true) {
+            docTypeManuallySetRef.current = true;
+            setDocType(parsed.docType);
+          } else {
+            docTypeManuallySetRef.current = false;
+            setDocType(configuredDefaultDocType);
+          }
         } else {
+          docTypeManuallySetRef.current = false;
           setDocType(configuredDefaultDocType);
         }
         if (typeof parsed.selectedCustomerId === 'string' && parsed.selectedCustomerId) {
@@ -604,9 +612,12 @@ export function PosTerminalView({
   }, [profile?.uid]);
 
   useEffect(() => {
-    if (prevDefaultDocTypeRef.current === configuredDefaultDocType) return;
+    const defaultChanged = prevDefaultDocTypeRef.current !== configuredDefaultDocType;
     prevDefaultDocTypeRef.current = configuredDefaultDocType;
-    if (cart.length === 0 && cartPacks.length === 0) {
+    if (defaultChanged && cart.length === 0 && cartPacks.length === 0) {
+      docTypeManuallySetRef.current = false;
+    }
+    if (!docTypeManuallySetRef.current) {
       setDocType(configuredDefaultDocType);
     }
   }, [configuredDefaultDocType, cart.length, cartPacks.length]);
@@ -620,6 +631,7 @@ export function PosTerminalView({
           selectedBranchId,
           selectedRegisterId,
           docType,
+          docTypeManuallySet: docTypeManuallySetRef.current,
           selectedCustomerId,
           saleNotes,
           activeHeldOrderId,
@@ -1011,12 +1023,20 @@ export function PosTerminalView({
       configuredDefaultDocType === 'factura' ? 'ticket' : configuredDefaultDocType;
     if (!cust) {
       setSelectedCustomerId('varios');
-      if (docType === 'factura') setDocType(nonFacturaFallback);
+      if (docType === 'factura') {
+        docTypeManuallySetRef.current = false;
+        setDocType(nonFacturaFallback);
+      }
     } else {
       setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
       setSelectedCustomerId(cust.id);
-      if (cust.documentType === 'ruc') setDocType('factura');
-      else if (docType === 'factura') setDocType(nonFacturaFallback);
+      if (cust.documentType === 'ruc') {
+        docTypeManuallySetRef.current = true;
+        setDocType('factura');
+      } else if (docType === 'factura') {
+        docTypeManuallySetRef.current = false;
+        setDocType(nonFacturaFallback);
+      }
     }
     setCustomerComboQuery('');
     setCustomerDropdownOpen(false);
@@ -1879,7 +1899,10 @@ export function PosTerminalView({
   const handleUseMatchedCustomerInPos = (cust: Customer) => {
     setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
     setSelectedCustomerId(cust.id);
-    if (cust.documentType === 'ruc') setDocType('factura');
+    if (cust.documentType === 'ruc') {
+      docTypeManuallySetRef.current = true;
+      setDocType('factura');
+    }
     setCustomerModal(false);
     setCustDocNumber('');
     setCustFullName('');
@@ -1911,7 +1934,10 @@ export function PosTerminalView({
       });
       setExtraPosCustomers((prev) => ({ ...prev, [created.id]: created }));
       setSelectedCustomerId(created.id);
-      if (created.documentType === 'ruc') setDocType('factura');
+      if (created.documentType === 'ruc') {
+        docTypeManuallySetRef.current = true;
+        setDocType('factura');
+      }
       setCustomerModal(false);
       setCustDocNumber('');
       setCustFullName('');
@@ -2589,6 +2615,7 @@ export function PosTerminalView({
       setSaleNotes('');
       setVerifiedSupervisor(null);
       setSelectedCustomerId('varios');
+      docTypeManuallySetRef.current = false;
       setDocType(configuredDefaultDocType);
       setActiveHeldOrderId(undefined);
       setActiveHeldOrderSnapshot(null);
@@ -3404,7 +3431,10 @@ export function PosTerminalView({
                 <button
                   key={dt}
                   type="button"
-                  onClick={() => setDocType(dt)}
+                  onClick={() => {
+                    docTypeManuallySetRef.current = true;
+                    setDocType(dt);
+                  }}
                   className={`py-2 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
                     docType === dt
                       ? 'bg-slate-900 border-slate-900 text-white'

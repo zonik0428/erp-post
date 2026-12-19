@@ -39,6 +39,7 @@ import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
   PAYMENT_METHOD_OPTIONS,
+  normalizeDefaultPosDocumentType,
   resolveBranchFiscalCompany,
   type Branch,
   type CashSession,
@@ -2807,11 +2808,9 @@ export async function saveCompanySettings(params: {
   );
   const autoPrintReceiptOnSale = Boolean(params.settings.autoPrintReceiptOnSale);
   const allowManualUnitPriceEditInPos = Boolean(params.settings.allowManualUnitPriceEditInPos);
-  const defaultPosDocumentType: 'ticket' | 'boleta' | 'factura' =
-    params.settings.defaultPosDocumentType === 'boleta' ||
-    params.settings.defaultPosDocumentType === 'factura'
-      ? params.settings.defaultPosDocumentType
-      : 'ticket';
+  const defaultPosDocumentType = normalizeDefaultPosDocumentType(
+    params.settings.defaultPosDocumentType
+  );
 
   try {
     await setDoc(doc(db, 'company_settings', 'main'), {
@@ -3021,11 +3020,7 @@ export async function saveBranchCompanyAndTicket(params: {
             : 0,
         autoPrintReceiptOnSale: Boolean(baseGlobal.autoPrintReceiptOnSale),
         allowManualUnitPriceEditInPos: Boolean(baseGlobal.allowManualUnitPriceEditInPos),
-        defaultPosDocumentType:
-          baseGlobal.defaultPosDocumentType === 'boleta' ||
-          baseGlobal.defaultPosDocumentType === 'factura'
-            ? baseGlobal.defaultPosDocumentType
-            : 'ticket',
+        defaultPosDocumentType: normalizeDefaultPosDocumentType(baseGlobal.defaultPosDocumentType),
         pseProvider: baseGlobal.pseProvider,
         pseMode: baseGlobal.pseMode,
         pseEndpointUrl: truncate(baseGlobal.pseEndpointUrl || '', 300),
