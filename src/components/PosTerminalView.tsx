@@ -1494,13 +1494,21 @@ export function PosTerminalView({
   const refocusSearchWithSelection = () => {
     if (typeof window === 'undefined') return;
     if (!searchQuery.trim()) return;
-    if (!window.matchMedia('(pointer: fine)').matches) return;
-    window.requestAnimationFrame(() => {
-      const el = searchInputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      el.select();
-    });
+    const isTouchOnly = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+    if (isTouchOnly && window.innerWidth < 1024) return;
+    window.setTimeout(() => {
+      window.requestAnimationFrame(() => {
+        const el = searchInputRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        const isOutOfView = rect.top < 80 || rect.bottom > window.innerHeight - 24;
+        if (isOutOfView) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        el.focus({ preventScroll: true });
+        el.select();
+      });
+    }, 0);
   };
 
   const addProductToCart = (
