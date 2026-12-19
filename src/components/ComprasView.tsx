@@ -21,7 +21,11 @@ import {
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
-import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
+import {
+  buildCatalogScopeKey,
+  CATALOG_CACHE_UPDATED_EVENT,
+  loadPosCatalogCache,
+} from '../lib/posCatalogCache.ts';
 import { filterAndRankProducts } from '../lib/productSearch.ts';
 import {
   saveProduct,
@@ -187,17 +191,25 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const isAdminUser = Boolean(profile?.isSuperAdmin);
   const catalogScopeKey = buildCatalogScopeKey(isAdminUser, profile?.branchScope ?? []);
 
+  const [catalogCacheTick, setCatalogCacheTick] = useState(0);
+
+  useEffect(() => {
+    const onCacheUpdated = () => setCatalogCacheTick((t) => t + 1);
+    window.addEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+    return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+  }, []);
+
   useEffect(() => {
     let active = true;
     void loadPosCatalogCache(catalogScopeKey).then((snap) => {
-      if (active && snap && snap.products.length > 0) {
+      if (active && snap?.products) {
         setCachedCatalog(snap.products);
       }
     });
     return () => {
       active = false;
     };
-  }, [catalogScopeKey]);
+  }, [catalogScopeKey, catalogCacheTick]);
 
   const mergedProducts = useMemo(() => {
     if (
@@ -356,7 +368,15 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
         isGlobal: true,
         exclusiveBranchCode: '',
         isActive: true,
-        knownProducts: products,
+        knownProducts: mergedProducts,
+      });
+
+      setCachedCatalog((prev) => {
+        const idx = prev.findIndex((p) => p.id === created.id);
+        if (idx < 0) return [created, ...prev];
+        const next = [...prev];
+        next[idx] = created;
+        return next;
       });
 
       if (quickProdTarget === 'purchase') {
@@ -393,7 +413,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     setWarehouseId(order.warehouseId);
     const mapped: ProrationLineInput[] = [];
     for (const it of order.items) {
-      const prod = products.find((p) => p.id === it.productId);
+      const prod = mergedProducts.find((p) => p.id === it.productId);
       if (prod) {
         mapped.push({
           product: prod,

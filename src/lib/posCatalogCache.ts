@@ -154,6 +154,26 @@ export async function loadPosCatalogCache(
   });
 }
 
+export const CATALOG_CACHE_UPDATED_EVENT = 'erp:pos-catalog-cache-updated';
+
+function emitCatalogCacheUpdated(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(CATALOG_CACHE_UPDATED_EVENT));
+  } catch {
+    // ignorar si CustomEvent no está disponible
+  }
+}
+
+function productMatchesScopeKey(product: Product, scopeKey: string): boolean {
+  if (scopeKey === 'ALL') return true;
+  if (!scopeKey.startsWith('BRANCH_')) return false;
+  if (product.isGlobal) return true;
+  const rawScopes = scopeKey.slice('BRANCH_'.length);
+  if (!rawScopes || !product.exclusiveBranchCode) return false;
+  return rawScopes.split('_').includes(product.exclusiveBranchCode);
+}
+
 export async function savePosCatalogCache(record: PosCatalogCacheRecord): Promise<void> {
   const db = await openCatalogDb();
   if (!db) return;
@@ -173,6 +193,115 @@ export async function savePosCatalogCache(record: PosCatalogCacheRecord): Promis
       resolve();
     }
   });
+  emitCatalogCacheUpdated();
+}
+
+export async function upsertProductsInAllCachedCatalogs(
+  productsToUpsert: Product[]
+): Promise<void> {
+  if (productsToUpsert.length === 0) return;
+  const cleanList = productsToUpsert.map(sanitizeProductForCache);
+  const db = await openCatalogDb();
+  if (!db) {
+    emitCatalogCacheUpdated();
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CATALOGS, 'readwrite');
+      const store = tx.objectStore(STORE_CATALOGS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = (req.result as PosCatalogCacheRecord[]) || [];
+        for (const rec of records) {
+          const map = new Map<string, Product>();
+          for (let i = 0; i < rec.products.length; i++) {
+            const p = rec.products[i];
+            map.set(p.id, p);
+          }
+          let changed = false;
+          for (const prod of cleanList) {
+            if (productMatchesScopeKey(prod, rec.scopeKey)) {
+              map.set(prod.id, prod);
+              changed = true;
+            } else if (map.delete(prod.id)) {
+              changed = true;
+            }
+          }
+          if (changed) {
+            store.put({
+              scopeKey: rec.scopeKey,
+              syncedAtMs: rec.syncedAtMs,
+              complete: rec.complete,
+              products: Array.from(map.values()),
+            });
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  emitCatalogCacheUpdated();
+}
+
+export async function removeProductsFromAllCachedCatalogs(
+  productIds: string[]
+): Promise<void> {
+  if (productIds.length === 0) return;
+  const idSet = new Set(productIds);
+  const db = await openCatalogDb();
+  if (!db) {
+    emitCatalogCacheUpdated();
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CATALOGS, 'readwrite');
+      const store = tx.objectStore(STORE_CATALOGS);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = (req.result as PosCatalogCacheRecord[]) || [];
+        for (const rec of records) {
+          const filtered = rec.products.filter((p) => !idSet.has(p.id));
+          if (filtered.length !== rec.products.length) {
+            store.put({
+              scopeKey: rec.scopeKey,
+              syncedAtMs: rec.syncedAtMs,
+              complete: rec.complete,
+              products: filtered,
+            });
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  emitCatalogCacheUpdated();
+}
+
+export async function clearAllPosCatalogCaches(): Promise<void> {
+  const db = await openCatalogDb();
+  if (!db) {
+    emitCatalogCacheUpdated();
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_CATALOGS, 'readwrite');
+      tx.objectStore(STORE_CATALOGS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+  emitCatalogCacheUpdated();
 }
 
 export async function loadPosBranchDataCache(

@@ -39,6 +39,7 @@ import { buildFallbackSunatQrString } from '../lib/sunatDownloads.ts';
 import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
 import {
   buildCatalogScopeKey,
+  CATALOG_CACHE_UPDATED_EVENT,
   loadPosBranchDataCache,
   loadPosCatalogCache,
   savePosBranchDataCache,
@@ -772,6 +773,21 @@ export function PosTerminalView({
       cancelled = true;
     };
   }, [catalogScopeKey, isAdmin, profile?.branchScope, activeBranch?.code, activeWarehouse?.id, isOnline]);
+
+  useEffect(() => {
+    const onCacheUpdated = () => {
+      void loadPosCatalogCache(catalogScopeKey)
+        .then((catSnap) => {
+          if (catSnap && Array.isArray(catSnap.products)) {
+            setCachedCatalogProducts(catSnap.products);
+            setFullCatalogSynced(catSnap.complete);
+          }
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+    return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+  }, [catalogScopeKey]);
 
   const handleForceRefreshCatalog = () => {
     if (!isOnline || !activeBranch || !activeWarehouse || syncingFullCatalog) return;

@@ -27,7 +27,11 @@ import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { db } from '../lib/firebase.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import { isSafeStoredMediaPath } from '../lib/imageUtils.ts';
-import { markPosCatalogCacheStale } from '../lib/posCatalogCache.ts';
+import {
+  markPosCatalogCacheStale,
+  removeProductsFromAllCachedCatalogs,
+  upsertProductsInAllCachedCatalogs,
+} from '../lib/posCatalogCache.ts';
 import {
   matchesProductTokens,
   normalizeSearchText,
@@ -449,31 +453,69 @@ export function subscribeInventoryBalances(
     return () => {};
   }
 
-  const q = hasGlobalScope
-    ? query(collection(db, path), orderBy('productName', 'asc'), limit(2000))
-    : scopes.length === 1
-      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('productName', 'asc'), limit(1200))
-      : query(collection(db, path), where('branchCode', 'in', scopes), limit(1200));
+  if (hasGlobalScope || scopes.length === 1) {
+    const q = hasGlobalScope
+      ? query(collection(db, path), orderBy('productName', 'asc'), limit(2000))
+      : query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('productName', 'asc'), limit(1200));
 
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }));
-      list.sort((a, b) => {
-        const an = a.productName.toLowerCase();
-        const bn = b.productName.toLowerCase();
-        return an < bn ? -1 : an > bn ? 1 : 0;
-      });
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (e) {
-        onError(e instanceof Error ? e : new Error(String(e)));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }));
+        list.sort((a, b) => {
+          const an = a.productName.toLowerCase();
+          const bn = b.productName.toLowerCase();
+          return an < bn ? -1 : an > bn ? 1 : 0;
+        });
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
       }
-    }
-  );
+    );
+  }
+
+  // Consulta particionada por sede usando el índice existente (branchCode ASC, productName ASC)
+  const branchMaps = new Map<string, Map<string, InventoryBalance>>();
+  const emitMerged = () => {
+    const merged = new Map<string, InventoryBalance>();
+    branchMaps.forEach((m) => m.forEach((v, k) => merged.set(k, v)));
+    const list = Array.from(merged.values());
+    list.sort((a, b) => {
+      const an = a.productName.toLowerCase();
+      const bn = b.productName.toLowerCase();
+      return an < bn ? -1 : an > bn ? 1 : 0;
+    });
+    onData(list);
+  };
+  const perBranchLimit = Math.max(200, Math.floor(1500 / scopes.length));
+  const unsubs = scopes.map((bCode) => {
+    const branchMap = new Map<string, InventoryBalance>();
+    branchMaps.set(bCode, branchMap);
+    return onSnapshot(
+      query(collection(db, path), where('branchCode', '==', bCode), orderBy('productName', 'asc'), limit(perBranchLimit)),
+      (snap) => {
+        branchMap.clear();
+        snap.docs.forEach((d) => branchMap.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }));
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
 }
 
 export function subscribeInventoryMovements(
@@ -491,27 +533,62 @@ export function subscribeInventoryMovements(
     return () => {};
   }
 
-  const q = hasGlobalScope
-    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
-    : scopes.length === 1
-      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(150))
-      : query(collection(db, path), where('branchCode', 'in', scopes), limit(150));
+  if (hasGlobalScope || scopes.length === 1) {
+    const q = hasGlobalScope
+      ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(150))
+      : query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('createdAt', 'desc'), limit(150));
 
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }));
-      list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch (e) {
-        onError(e instanceof Error ? e : new Error(String(e)));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }));
+        list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
       }
-    }
-  );
+    );
+  }
+
+  // Consulta particionada por sede usando el índice existente (branchCode ASC, createdAt DESC)
+  // para asegurar que los movimientos más recientes de cada sede siempre aparezcan en el Kardex
+  const branchMaps = new Map<string, Map<string, InventoryMovement>>();
+  const emitMerged = () => {
+    const merged = new Map<string, InventoryMovement>();
+    branchMaps.forEach((m) => m.forEach((v, k) => merged.set(k, v)));
+    const list = Array.from(merged.values());
+    list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+    onData(list.slice(0, 200));
+  };
+  const perBranchLimit = Math.max(40, Math.floor(200 / scopes.length));
+  const unsubs = scopes.map((bCode) => {
+    const branchMap = new Map<string, InventoryMovement>();
+    branchMaps.set(bCode, branchMap);
+    return onSnapshot(
+      query(collection(db, path), where('branchCode', '==', bCode), orderBy('createdAt', 'desc'), limit(perBranchLimit)),
+      (snap) => {
+        branchMap.clear();
+        snap.docs.forEach((d) => branchMap.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }));
+        emitMerged();
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+  });
+
+  return () => {
+    unsubs.forEach((u) => u());
+  };
 }
 
 export function subscribeStockTransfers(
@@ -1015,9 +1092,7 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
       summary: `${params.existing ? 'Edición' : 'Alta'} de producto ${codeLabel}${effectiveCode ? ` — ${cleanName}` : ''}.`,
     });
 
-    markPosCatalogCacheStale();
-
-    return {
+    const savedProduct: Product = {
       id: productId,
       internalCode: effectiveCode,
       barcode: truncate(params.barcode, 64),
@@ -1042,6 +1117,11 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
       exclusiveBranchCode: exclusiveCode,
       isActive: params.isActive,
     };
+
+    markPosCatalogCacheStale();
+    await upsertProductsInAllCachedCatalogs([savedProduct]);
+
+    return savedProduct;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1093,6 +1173,11 @@ export async function batchSetProductsActive(params: {
         result: 'success',
         summary: `${params.isActive ? 'Habilitación' : 'Inhabilitación'} masiva de ${updatedCount} producto(s).`,
       });
+      markPosCatalogCacheStale();
+      const updatedProducts = params.products
+        .filter((p) => p.isActive !== params.isActive)
+        .map((p) => ({ ...p, isActive: params.isActive }));
+      await upsertProductsInAllCachedCatalogs(updatedProducts);
     }
 
     return updatedCount;
@@ -1383,6 +1468,8 @@ export async function batchDeleteUnusedProducts(params: {
         result: 'success',
         summary: `Eliminación segura de ${deletedIds.length} producto(s) nuevos sin ventas (${blocked.length} protegidos).`,
       });
+      markPosCatalogCacheStale();
+      await removeProductsFromAllCachedCatalogs(deletedIds);
     }
 
     return { deletedIds, deletedNames, blocked };
@@ -1849,6 +1936,8 @@ export async function deleteCatalogProductsBatchChunked(params: {
         result: 'success',
         summary: `Eliminación masiva por lote completo: ${deletedIds.length} producto(s) eliminados (${blocked.length} protegidos).`,
       });
+      markPosCatalogCacheStale();
+      await removeProductsFromAllCachedCatalogs(deletedIds);
     }
 
     return { deletedIds, deletedNames, blocked, paused };
@@ -3774,11 +3863,13 @@ export async function searchInventoryBalancesServer(params: {
   branchScope: string[];
   warehouseId?: string;
   searchTerm: string;
+  productIds?: string[];
   maxResults?: number;
 }): Promise<InventoryBalance[]> {
   const term = params.searchTerm.trim();
   const maxResults = params.maxResults ?? 60;
-  if (!term) return [];
+  const prodIds = Array.from(new Set((params.productIds ?? []).filter(Boolean))).slice(0, 30);
+  if (!term && prodIds.length === 0) return [];
 
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
@@ -3786,12 +3877,13 @@ export async function searchInventoryBalancesServer(params: {
 
   const byId = new Map<string, InventoryBalance>();
   const upper = term.toUpperCase();
-  const capitalized =
-    term.charAt(0).toUpperCase() + term.slice(1).toLowerCase();
+  const capitalized = term ? term.charAt(0).toUpperCase() + term.slice(1).toLowerCase() : '';
   const titleCase = term
-    .split(/\s+/)
-    .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : ''))
-    .join(' ');
+    ? term
+        .split(/\s+/)
+        .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : ''))
+        .join(' ')
+    : '';
   const namePrefixes = Array.from(new Set([term, capitalized, titleCase, upper])).filter(Boolean);
 
   const canAdd = (b: InventoryBalance): boolean => {
@@ -3810,41 +3902,31 @@ export async function searchInventoryBalancesServer(params: {
   };
 
   if (hasGlobal) {
-    const queries: Promise<void>[] = [
-      getDocs(
-        query(
-          collection(db, 'inventory_balances'),
-          where('productCode', '>=', upper),
-          where('productCode', '<=', `${upper}\uf8ff`),
-          limit(25)
-        )
-      ).then((s) => addDocs(s.docs)),
-      getDocs(
-        query(collection(db, 'inventory_balances'), where('barcode', '==', term), limit(15))
-      ).then((s) => addDocs(s.docs)),
-      ...namePrefixes.slice(0, 3).map((prefix) =>
+    const queries: Promise<void>[] = [];
+    if (prodIds.length > 0) {
+      queries.push(
+        getDocs(
+          query(collection(db, 'inventory_balances'), where('productId', 'in', prodIds), limit(90))
+        ).then((s) => addDocs(s.docs))
+      );
+    }
+    if (term) {
+      queries.push(
         getDocs(
           query(
             collection(db, 'inventory_balances'),
-            where('productName', '>=', prefix),
-            where('productName', '<=', `${prefix}\uf8ff`),
-            orderBy('productName', 'asc'),
+            where('productCode', '>=', upper),
+            where('productCode', '<=', `${upper}\uf8ff`),
             limit(25)
           )
-        ).then((s) => addDocs(s.docs))
-      ),
-    ];
-    await Promise.all(queries);
-  } else {
-    const branchList = scopes.slice(0, 3);
-    const queries: Promise<void>[] = [];
-    for (const bCode of branchList) {
-      queries.push(
-        ...namePrefixes.slice(0, 2).map((prefix) =>
+        ).then((s) => addDocs(s.docs)),
+        getDocs(
+          query(collection(db, 'inventory_balances'), where('barcode', '==', term), limit(15))
+        ).then((s) => addDocs(s.docs)),
+        ...namePrefixes.slice(0, 3).map((prefix) =>
           getDocs(
             query(
               collection(db, 'inventory_balances'),
-              where('branchCode', '==', bCode),
               where('productName', '>=', prefix),
               where('productName', '<=', `${prefix}\uf8ff`),
               orderBy('productName', 'asc'),
@@ -3855,9 +3937,99 @@ export async function searchInventoryBalancesServer(params: {
       );
     }
     await Promise.all(queries);
+  } else {
+    const branchList = scopes.slice(0, 3);
+    const queries: Promise<void>[] = [];
+    for (const bCode of branchList) {
+      if (prodIds.length > 0) {
+        queries.push(
+          getDocs(
+            query(
+              collection(db, 'inventory_balances'),
+              where('branchCode', '==', bCode),
+              where('productId', 'in', prodIds),
+              limit(60)
+            )
+          ).then((s) => addDocs(s.docs))
+        );
+      }
+      if (term) {
+        queries.push(
+          ...namePrefixes.slice(0, 2).map((prefix) =>
+            getDocs(
+              query(
+                collection(db, 'inventory_balances'),
+                where('branchCode', '==', bCode),
+                where('productName', '>=', prefix),
+                where('productName', '<=', `${prefix}\uf8ff`),
+                orderBy('productName', 'asc'),
+                limit(25)
+              )
+            ).then((s) => addDocs(s.docs))
+          )
+        );
+      }
+    }
+    await Promise.all(queries);
   }
 
   return Array.from(byId.values()).slice(0, maxResults);
+}
+
+export async function searchInventoryMovementsServer(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  warehouseId?: string;
+  productIds: string[];
+  maxResults?: number;
+}): Promise<InventoryMovement[]> {
+  const prodIds = Array.from(new Set(params.productIds.filter(Boolean))).slice(0, 30);
+  const maxResults = params.maxResults ?? 120;
+  if (prodIds.length === 0) return [];
+
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobal && scopes.length === 0) return [];
+
+  const byId = new Map<string, InventoryMovement>();
+  const canAdd = (m: InventoryMovement): boolean => {
+    if (params.warehouseId && params.warehouseId !== 'all' && m.warehouseId !== params.warehouseId) {
+      return false;
+    }
+    return hasGlobal || scopes.includes(m.branchCode);
+  };
+  const addDocs = (docs: QueryDocumentSnapshot<DocumentData>[]) => {
+    for (const d of docs) {
+      if (byId.has(d.id)) continue;
+      const item: InventoryMovement = { id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) };
+      if (canAdd(item)) byId.set(d.id, item);
+    }
+  };
+
+  if (hasGlobal) {
+    const snap = await getDocs(
+      query(collection(db, 'inventory_movements'), where('productId', 'in', prodIds), limit(150))
+    );
+    addDocs(snap.docs);
+  } else {
+    const branchList = scopes.slice(0, 3);
+    await Promise.all(
+      branchList.map((bCode) =>
+        getDocs(
+          query(
+            collection(db, 'inventory_movements'),
+            where('branchCode', '==', bCode),
+            where('productId', 'in', prodIds),
+            limit(80)
+          )
+        ).then((s) => addDocs(s.docs))
+      )
+    );
+  }
+
+  return Array.from(byId.values())
+    .sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt))
+    .slice(0, maxResults);
 }
 
 export interface ChunkedImportProgress {

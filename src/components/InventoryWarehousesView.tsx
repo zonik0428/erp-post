@@ -21,7 +21,11 @@ import {
 import type { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext.tsx';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
-import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
+import {
+  buildCatalogScopeKey,
+  CATALOG_CACHE_UPDATED_EVENT,
+  loadPosCatalogCache,
+} from '../lib/posCatalogCache.ts';
 import {
   filterAndRankProducts,
   normalizeSearchText,
@@ -37,6 +41,7 @@ import {
   fetchInventoryMovementsPage,
   recordInventoryMovement,
   searchInventoryBalancesServer,
+  searchInventoryMovementsServer,
   searchProductsServer,
   transferBetweenWarehousesImmediate,
 } from '../services/erpStage3Service.ts';
@@ -185,6 +190,9 @@ export function InventoryWarehousesView({
   const [kardexPage, setKardexPage] = useState(1);
   const [serverBalSearchResults, setServerBalSearchResults] = useState<InventoryBalance[] | null>(null);
   const [searchingServerBal, setSearchingServerBal] = useState(false);
+  const [serverMovSearchResults, setServerMovSearchResults] = useState<InventoryMovement[] | null>(null);
+  const [searchingServerMov, setSearchingServerMov] = useState(false);
+  const [catalogCacheTick, setCatalogCacheTick] = useState(0);
 
   useEffect(() => {
     setStockPage(1);
@@ -218,6 +226,24 @@ export function InventoryWarehousesView({
       return;
     }
 
+    const tokens = tokenizeSearchQuery(trimmed);
+    const localIds: string[] = [];
+    if (tokens.length > 0) {
+      const seen = new Set<string>();
+      const pools = [products, cachedCatalog];
+      for (const pool of pools) {
+        for (let i = 0; i < pool.length && localIds.length < 30; i++) {
+          const p = pool[i];
+          if (seen.has(p.id)) continue;
+          const hay = normalizeSearchText(`${p.name} ${p.internalCode} ${p.barcode}`);
+          if (tokens.every((t) => hay.includes(t))) {
+            seen.add(p.id);
+            localIds.push(p.id);
+          }
+        }
+      }
+    }
+
     let cancelled = false;
     setSearchingServerBal(true);
     const timer = window.setTimeout(() => {
@@ -226,6 +252,7 @@ export function InventoryWarehousesView({
         branchScope: profile.branchScope,
         warehouseId: warehouseFilter,
         searchTerm: trimmed,
+        productIds: localIds,
         maxResults: 80,
       })
         .then((res) => {
@@ -243,12 +270,77 @@ export function InventoryWarehousesView({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope]);
+  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope, products, cachedCatalog]);
+
+  useEffect(() => {
+    const trimmed = searchTerm.trim();
+    if (!profile || subTab !== 'kardex' || trimmed.length < 2) {
+      setServerMovSearchResults(null);
+      setSearchingServerMov(false);
+      return;
+    }
+
+    const tokens = tokenizeSearchQuery(trimmed);
+    const localIds: string[] = [];
+    if (tokens.length > 0) {
+      const seen = new Set<string>();
+      const pools = [products, cachedCatalog];
+      for (const pool of pools) {
+        for (let i = 0; i < pool.length && localIds.length < 30; i++) {
+          const p = pool[i];
+          if (seen.has(p.id)) continue;
+          const hay = normalizeSearchText(`${p.name} ${p.internalCode} ${p.barcode}`);
+          if (tokens.every((t) => hay.includes(t))) {
+            seen.add(p.id);
+            localIds.push(p.id);
+          }
+        }
+      }
+    }
+
+    if (localIds.length === 0) {
+      setServerMovSearchResults(null);
+      setSearchingServerMov(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchingServerMov(true);
+    const timer = window.setTimeout(() => {
+      void searchInventoryMovementsServer({
+        isAdminUser,
+        branchScope: profile.branchScope,
+        warehouseId: warehouseFilter,
+        productIds: localIds,
+        maxResults: 120,
+      })
+        .then((res) => {
+          if (!cancelled) setServerMovSearchResults(res);
+        })
+        .catch(() => {
+          if (!cancelled) setServerMovSearchResults(null);
+        })
+        .finally(() => {
+          if (!cancelled) setSearchingServerMov(false);
+        });
+    }, 240);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope, products, cachedCatalog]);
 
   const branchScopeKey = useMemo(
     () => (profile?.branchScope ?? []).slice().sort().join('|'),
     [profile?.branchScope]
   );
+
+  useEffect(() => {
+    const onCacheUpdated = () => setCatalogCacheTick((t) => t + 1);
+    window.addEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+    return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+  }, []);
 
   useEffect(() => {
     if (!profile) {
@@ -259,7 +351,7 @@ export function InventoryWarehousesView({
     const scopeKey = buildCatalogScopeKey(isAdminUser, profile.branchScope);
     void loadPosCatalogCache(scopeKey)
       .then((rec) => {
-        if (!cancelled && rec?.products?.length) {
+        if (!cancelled && rec?.products) {
           setCachedCatalog(rec.products);
         }
       })
@@ -267,7 +359,7 @@ export function InventoryWarehousesView({
     return () => {
       cancelled = true;
     };
-  }, [profile?.uid, isAdminUser, branchScopeKey]);
+  }, [profile?.uid, isAdminUser, branchScopeKey, catalogCacheTick]);
 
   useEffect(() => {
     if (!profile || !movModalOpen) {
@@ -412,8 +504,13 @@ export function InventoryWarehousesView({
     extraMovements.forEach((m) => {
       if (!map.has(m.id)) map.set(m.id, m);
     });
+    if (serverMovSearchResults) {
+      serverMovSearchResults.forEach((m) => {
+        if (!map.has(m.id)) map.set(m.id, m);
+      });
+    }
     return Array.from(map.values());
-  }, [movements, extraMovements]);
+  }, [movements, extraMovements, serverMovSearchResults]);
 
   const catalogPool = useMemo(() => {
     const map = new Map<string, Product>();
@@ -561,6 +658,33 @@ export function InventoryWarehousesView({
       return true;
     });
   }, [allMovements, branchFilter, warehouseFilter, movementTypeFilter, searchTerm]);
+
+  // Productos registrados en catálogo que coinciden con la búsqueda pero aún no tienen saldo ni movimientos
+  const matchingCatalogWithoutStock = useMemo(() => {
+    const tokens = tokenizeSearchQuery(searchTerm);
+    if (tokens.length === 0) return [];
+    const balanceProdIds = new Set(filteredBalances.map((b) => b.productId));
+    return catalogPool
+      .filter((p) => {
+        if (balanceProdIds.has(p.id)) return false;
+        const hay = normalizeSearchText(`${p.name} ${p.internalCode} ${p.barcode}`);
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 6);
+  }, [catalogPool, filteredBalances, searchTerm]);
+
+  const matchingCatalogWithoutMovements = useMemo(() => {
+    const tokens = tokenizeSearchQuery(searchTerm);
+    if (tokens.length === 0) return [];
+    const movProdIds = new Set(filteredMovements.map((m) => m.productId));
+    return catalogPool
+      .filter((p) => {
+        if (movProdIds.has(p.id)) return false;
+        const hay = normalizeSearchText(`${p.name} ${p.internalCode} ${p.barcode}`);
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 6);
+  }, [catalogPool, filteredMovements, searchTerm]);
 
   const stockTotalPages = Math.max(1, Math.ceil(filteredBalances.length / INVENTORY_PAGE_SIZE));
   const safeStockPage = Math.min(stockPage, stockTotalPages);
@@ -1349,14 +1473,38 @@ export function InventoryWarehousesView({
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             {filteredBalances.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
+              <div className="p-10 text-center space-y-3">
                 <WarehouseIcon className="w-8 h-8 text-slate-300 mx-auto" />
                 <p className="text-sm font-medium text-slate-700">
-                  {balances.length === 0 ? 'Sin movimientos de stock registrados aún' : 'No hay existencias que coincidan con el filtro'}
+                  {balances.length === 0
+                    ? 'Sin movimientos de stock registrados aún'
+                    : matchingCatalogWithoutStock.length > 0
+                      ? 'Producto registrado en catálogo, pero aún sin stock en almacén'
+                      : 'No hay existencias que coincidan con el filtro'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  Usa "Registrar movimiento" o importa tu Excel con stock_inicial y almacen para registrar mercadería en tus almacenes.
+                  {matchingCatalogWithoutStock.length > 0
+                    ? 'Al registrar un producto con stock inicial 0, no se crea fila de existencia hasta su primera entrada, compra o conteo físico.'
+                    : 'Usa "Registrar movimiento" o importa tu Excel con stock_inicial y almacen para registrar mercadería en tus almacenes.'}
                 </p>
+                {canCreateMov && matchingCatalogWithoutStock.length > 0 && (
+                  <div className="pt-2 flex flex-wrap justify-center gap-2">
+                    {matchingCatalogWithoutStock.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => openMovementModal({ productId: p.id, type: 'entrada' })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[220px]">{p.name}</span>
+                        {p.internalCode ? (
+                          <span className="font-mono text-[10px] text-slate-500">({p.internalCode})</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1547,8 +1695,11 @@ export function InventoryWarehousesView({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Buscar SKU, producto o nota..."
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
+                className="w-full pl-9 pr-9 py-2 text-xs border border-slate-300 rounded-lg"
               />
+              {searchingServerMov && (
+                <Loader2 className="w-3.5 h-3.5 text-slate-500 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+              )}
             </div>
 
             <select
@@ -1576,8 +1727,35 @@ export function InventoryWarehousesView({
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             {filteredMovements.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                No hay movimientos registrados en el Kardex.
+              <div className="p-8 text-center space-y-3">
+                <p className="text-sm font-medium text-slate-700">
+                  {matchingCatalogWithoutMovements.length > 0
+                    ? 'Producto registrado en catálogo, pero aún sin movimientos en Kardex'
+                    : 'No hay movimientos registrados en el Kardex.'}
+                </p>
+                {matchingCatalogWithoutMovements.length > 0 && (
+                  <p className="text-xs text-slate-500">
+                    Para que aparezca en el Kardex, registra su primera entrada de mercadería, stock inicial o compra.
+                  </p>
+                )}
+                {canCreateMov && matchingCatalogWithoutMovements.length > 0 && (
+                  <div className="pt-1 flex flex-wrap justify-center gap-2">
+                    {matchingCatalogWithoutMovements.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => openMovementModal({ productId: p.id, type: 'entrada' })}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span className="truncate max-w-[220px]">{p.name}</span>
+                        {p.internalCode ? (
+                          <span className="font-mono text-[10px] text-slate-500">({p.internalCode})</span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
               <div className="overflow-x-auto">

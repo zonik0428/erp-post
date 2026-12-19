@@ -38,7 +38,11 @@ import {
 } from '../lib/barcodeLabels.ts';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
-import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
+import {
+  buildCatalogScopeKey,
+  CATALOG_CACHE_UPDATED_EVENT,
+  loadPosCatalogCache,
+} from '../lib/posCatalogCache.ts';
 import { matchesProductTokens, tokenizeSearchQuery } from '../lib/productSearch.ts';
 import {
   batchDeleteUnusedProducts,
@@ -440,6 +444,14 @@ export function CatalogProductsView({
   }, [refreshServerCounts]);
 
   // Leer la caché local del catálogo completo (misma que POS/Inventario/Compras) sin lecturas extra en Firestore
+  const [catalogCacheTick, setCatalogCacheTick] = useState(0);
+
+  useEffect(() => {
+    const onCacheUpdated = () => setCatalogCacheTick((t) => t + 1);
+    window.addEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+    return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
+  }, []);
+
   useEffect(() => {
     if (!profile) {
       setCachedCatalogProducts([]);
@@ -449,7 +461,7 @@ export function CatalogProductsView({
     const scopeKey = buildCatalogScopeKey(isAdminUser, profile.branchScope);
     void loadPosCatalogCache(scopeKey)
       .then((rec) => {
-        if (!cancelled && rec?.products?.length) {
+        if (!cancelled && rec?.products) {
           setCachedCatalogProducts(rec.products);
         }
       })
@@ -457,7 +469,7 @@ export function CatalogProductsView({
     return () => {
       cancelled = true;
     };
-  }, [profile?.uid, isAdminUser, branchScopeKey]);
+  }, [profile?.uid, isAdminUser, branchScopeKey, catalogCacheTick]);
 
   useEffect(() => {
     const term = searchTerm.trim();
@@ -1097,7 +1109,7 @@ export function CatalogProductsView({
       });
       setCachedCatalogProducts((prev) => {
         const idx = prev.findIndex((p) => p.id === savedProduct.id);
-        if (idx < 0) return prev;
+        if (idx < 0) return [savedProduct, ...prev];
         const next = [...prev];
         next[idx] = savedProduct;
         return next;
