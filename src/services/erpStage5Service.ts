@@ -2807,6 +2807,11 @@ export async function saveCompanySettings(params: {
   );
   const autoPrintReceiptOnSale = Boolean(params.settings.autoPrintReceiptOnSale);
   const allowManualUnitPriceEditInPos = Boolean(params.settings.allowManualUnitPriceEditInPos);
+  const defaultPosDocumentType: 'ticket' | 'boleta' | 'factura' =
+    params.settings.defaultPosDocumentType === 'boleta' ||
+    params.settings.defaultPosDocumentType === 'factura'
+      ? params.settings.defaultPosDocumentType
+      : 'ticket';
 
   try {
     await setDoc(doc(db, 'company_settings', 'main'), {
@@ -2826,6 +2831,7 @@ export async function saveCompanySettings(params: {
       maxDiscountWithoutPinPercent,
       autoPrintReceiptOnSale,
       allowManualUnitPriceEditInPos,
+      defaultPosDocumentType,
       pseProvider: params.settings.pseProvider,
       pseMode: params.settings.pseMode,
       pseEndpointUrl: truncate(params.settings.pseEndpointUrl, 300),
@@ -2854,9 +2860,10 @@ export async function saveCompanySettings(params: {
         maxDiscountWithoutPinPercent,
         autoPrintReceiptOnSale,
         allowManualUnitPriceEditInPos,
+        defaultPosDocumentType,
       },
       result: 'success',
-      summary: `Configuración operativa y empresa actualizada (RUC ${cleanRuc}, tarjeta ${cardSurchargeEnabled ? `${cardSurchargePercent}%` : 'off'}, stock0=${allowNegativeStock ? 'libre' : 'bloqueado'}).`,
+      summary: `Configuración operativa y empresa actualizada (RUC ${cleanRuc}, doc POS=${defaultPosDocumentType}, tarjeta ${cardSurchargeEnabled ? `${cardSurchargePercent}%` : 'off'}, stock0=${allowNegativeStock ? 'libre' : 'bloqueado'}).`,
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/main');
@@ -3014,6 +3021,11 @@ export async function saveBranchCompanyAndTicket(params: {
             : 0,
         autoPrintReceiptOnSale: Boolean(baseGlobal.autoPrintReceiptOnSale),
         allowManualUnitPriceEditInPos: Boolean(baseGlobal.allowManualUnitPriceEditInPos),
+        defaultPosDocumentType:
+          baseGlobal.defaultPosDocumentType === 'boleta' ||
+          baseGlobal.defaultPosDocumentType === 'factura'
+            ? baseGlobal.defaultPosDocumentType
+            : 'ticket',
         pseProvider: baseGlobal.pseProvider,
         pseMode: baseGlobal.pseMode,
         pseEndpointUrl: truncate(baseGlobal.pseEndpointUrl || '', 300),

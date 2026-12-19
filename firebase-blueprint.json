@@ -731,6 +731,7 @@
         "maxDiscountWithoutPinPercent": { "type": "number" },
         "autoPrintReceiptOnSale": { "type": "boolean" },
         "allowManualUnitPriceEditInPos": { "type": "boolean" },
+        "defaultPosDocumentType": { "type": "string", "enum": ["ticket", "boleta", "factura"] },
         "pseProvider": { "type": "string", "enum": ["sunat_beta", "sunat_prod", "nubefact_sandbox", "nubefact_prod", "interno"] },
         "pseMode": { "type": "string", "enum": ["sandbox", "produccion"] },
         "pseEndpointUrl": { "type": "string", "maxLength": 300 },

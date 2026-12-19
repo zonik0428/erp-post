@@ -386,7 +386,13 @@ export function PosTerminalView({
   const [cartPacks, setCartPacks] = useState<CartPackLine[]>([]);
   const [activeHeldOrderId, setActiveHeldOrderId] = useState<string | undefined>(undefined);
   const [activeHeldOrderSnapshot, setActiveHeldOrderSnapshot] = useState<HeldOrder | null>(null);
-  const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>('ticket');
+  const configuredDefaultDocType: 'boleta' | 'factura' | 'ticket' =
+    companySettings.defaultPosDocumentType === 'boleta' ||
+    companySettings.defaultPosDocumentType === 'factura'
+      ? companySettings.defaultPosDocumentType
+      : 'ticket';
+  const prevDefaultDocTypeRef = useRef(configuredDefaultDocType);
+  const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>(configuredDefaultDocType);
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
 
@@ -532,7 +538,12 @@ export function PosTerminalView({
           parsed.docType === 'factura' ||
           parsed.docType === 'ticket'
         ) {
-          setDocType(parsed.docType);
+          const hasDraftItems =
+            (Array.isArray(parsed.cart) && parsed.cart.some((c) => c && c.product && Number(c.quantity) > 0)) ||
+            (Array.isArray(parsed.cartPacks) && parsed.cartPacks.some((pl) => pl && pl.pack && Number(pl.quantity) > 0));
+          setDocType(hasDraftItems ? parsed.docType : configuredDefaultDocType);
+        } else {
+          setDocType(configuredDefaultDocType);
         }
         if (typeof parsed.selectedCustomerId === 'string' && parsed.selectedCustomerId) {
           setSelectedCustomerId(parsed.selectedCustomerId);
@@ -591,6 +602,14 @@ export function PosTerminalView({
       draftHydratedUidRef.current = uid;
     }
   }, [profile?.uid]);
+
+  useEffect(() => {
+    if (prevDefaultDocTypeRef.current === configuredDefaultDocType) return;
+    prevDefaultDocTypeRef.current = configuredDefaultDocType;
+    if (cart.length === 0 && cartPacks.length === 0) {
+      setDocType(configuredDefaultDocType);
+    }
+  }, [configuredDefaultDocType, cart.length, cartPacks.length]);
 
   useEffect(() => {
     const uid = profile?.uid;
@@ -988,14 +1007,16 @@ export function PosTerminalView({
   }, [allPosCustomers, customerServerResults, customerComboQuery]);
 
   const handleSelectCustomerFromCombo = (cust: Customer | null) => {
+    const nonFacturaFallback =
+      configuredDefaultDocType === 'factura' ? 'ticket' : configuredDefaultDocType;
     if (!cust) {
       setSelectedCustomerId('varios');
-      if (docType === 'factura') setDocType('ticket');
+      if (docType === 'factura') setDocType(nonFacturaFallback);
     } else {
       setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
       setSelectedCustomerId(cust.id);
       if (cust.documentType === 'ruc') setDocType('factura');
-      else if (docType === 'factura') setDocType('ticket');
+      else if (docType === 'factura') setDocType(nonFacturaFallback);
     }
     setCustomerComboQuery('');
     setCustomerDropdownOpen(false);
@@ -2568,6 +2589,7 @@ export function PosTerminalView({
       setSaleNotes('');
       setVerifiedSupervisor(null);
       setSelectedCustomerId('varios');
+      setDocType(configuredDefaultDocType);
       setActiveHeldOrderId(undefined);
       setActiveHeldOrderSnapshot(null);
       receiptSaleIdRef.current = res.sale.id;

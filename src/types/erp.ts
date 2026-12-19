@@ -984,6 +984,7 @@ export interface CompanySettings {
   maxDiscountWithoutPinPercent?: number;
   autoPrintReceiptOnSale?: boolean;
   allowManualUnitPriceEditInPos?: boolean;
+  defaultPosDocumentType?: 'ticket' | 'boleta' | 'factura';
   pseProvider: SunatPseProvider;
   pseMode: 'sandbox' | 'produccion';
   pseEndpointUrl: string;
@@ -1085,6 +1086,7 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'u
   maxDiscountWithoutPinPercent: 0,
   autoPrintReceiptOnSale: false,
   allowManualUnitPriceEditInPos: false,
+  defaultPosDocumentType: 'ticket',
   pseProvider: 'sunat_beta',
   pseMode: 'sandbox',
   pseEndpointUrl: 'https://e-beta.sunat.gob.pe/ol-ti-itcpfegem-beta/billService',
@@ -1192,6 +1194,11 @@ export function resolveBranchFiscalCompany(
         : 0,
     autoPrintReceiptOnSale: Boolean(globalCompany.autoPrintReceiptOnSale),
     allowManualUnitPriceEditInPos: Boolean(globalCompany.allowManualUnitPriceEditInPos),
+    defaultPosDocumentType:
+      globalCompany.defaultPosDocumentType === 'boleta' ||
+      globalCompany.defaultPosDocumentType === 'factura'
+        ? globalCompany.defaultPosDocumentType
+        : 'ticket',
     ubigeo: (branch?.ubigeo || '').replace(/\D/g, '').slice(0, 6) || '150801',
     department: (branch?.department || '').trim().toUpperCase() || 'LIMA',
     province: (branch?.province || '').trim().toUpperCase() || 'HUAURA',

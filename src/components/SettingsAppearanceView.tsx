@@ -16,6 +16,7 @@ import {
   Package,
   Palette,
   Printer,
+  Receipt,
   RefreshCw,
   RotateCcw,
   Save,
@@ -222,6 +223,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
     autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
     allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
+    defaultPosDocumentType:
+      companySettings.defaultPosDocumentType === 'boleta' ||
+      companySettings.defaultPosDocumentType === 'factura'
+        ? companySettings.defaultPosDocumentType
+        : 'ticket',
     pseProvider: companySettings.pseProvider,
     pseMode: companySettings.pseMode,
     pseEndpointUrl: companySettings.pseEndpointUrl,
@@ -325,6 +331,11 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       maxDiscountWithoutPinPercent: companySettings.maxDiscountWithoutPinPercent ?? 0,
       autoPrintReceiptOnSale: Boolean(companySettings.autoPrintReceiptOnSale),
       allowManualUnitPriceEditInPos: Boolean(companySettings.allowManualUnitPriceEditInPos),
+      defaultPosDocumentType:
+        companySettings.defaultPosDocumentType === 'boleta' ||
+        companySettings.defaultPosDocumentType === 'factura'
+          ? companySettings.defaultPosDocumentType
+          : 'ticket',
       pseProvider: companySettings.pseProvider,
       pseMode: companySettings.pseMode,
       pseEndpointUrl: companySettings.pseEndpointUrl,
@@ -2439,6 +2450,56 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                     ? 'Edición de precio activa'
                     : 'Bloquear precio de lista'}
                 </label>
+              </div>
+
+              {/* REGLA 5: COMPROBANTE PREDETERMINADO EN POS */}
+              <div className="md:col-span-2 p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-900 inline-flex items-center gap-1.5">
+                      <Receipt className="w-4 h-4 text-slate-700" />
+                      Comprobante predeterminado en Punto de Venta
+                    </span>
+                    <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                      {companyForm.defaultPosDocumentType === 'boleta'
+                        ? 'Boleta'
+                        : companyForm.defaultPosDocumentType === 'factura'
+                          ? 'Factura'
+                          : 'Ticket'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed max-w-2xl">
+                    Define qué tipo de comprobante aparecerá seleccionado por defecto al abrir el POS y después de cada venta. El cajero podrá cambiarlo en cualquier venta puntual. Si eliges <strong>Factura</strong>, recuerda que al cobrar se requerirá un cliente con RUC válido.
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5 p-1 rounded-lg bg-white border border-slate-300 shrink-0 self-start sm:self-center">
+                  {(
+                    [
+                      { id: 'ticket', label: 'Ticket' },
+                      { id: 'boleta', label: 'Boleta' },
+                      { id: 'factura', label: 'Factura' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (companyForm.defaultPosDocumentType || 'ticket') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() =>
+                          setCompanyForm((p) => ({ ...p, defaultPosDocumentType: opt.id }))
+                        }
+                        className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                          active
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 

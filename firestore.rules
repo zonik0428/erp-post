@@ -592,7 +592,7 @@ service cloud.firestore {
           (
             docId == 'main' &&
             request.resource.data.keys().hasAll(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'allowNegativeStock', 'maxDiscountWithoutPinPercent', 'autoPrintReceiptOnSale', 'allowManualUnitPriceEditInPos', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'allowNegativeStock', 'maxDiscountWithoutPinPercent', 'autoPrintReceiptOnSale', 'allowManualUnitPriceEditInPos', 'defaultPosDocumentType', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
             request.resource.data.ruc is string && request.resource.data.ruc.matches('^[0-9]{11}$') &&
             (!('ticketTemplate' in request.resource.data) || request.resource.data.ticketTemplate in ['classic', 'modern', 'compact', 'detailed']) &&
             (!('ticketPaperSize' in request.resource.data) || request.resource.data.ticketPaperSize in ['80mm', '58mm', 'a4']) &&
@@ -602,6 +602,7 @@ service cloud.firestore {
             (!('maxDiscountWithoutPinPercent' in request.resource.data) || (request.resource.data.maxDiscountWithoutPinPercent is number && request.resource.data.maxDiscountWithoutPinPercent >= 0 && request.resource.data.maxDiscountWithoutPinPercent <= 100)) &&
             (!('autoPrintReceiptOnSale' in request.resource.data) || request.resource.data.autoPrintReceiptOnSale is bool) &&
             (!('allowManualUnitPriceEditInPos' in request.resource.data) || request.resource.data.allowManualUnitPriceEditInPos is bool) &&
+            (!('defaultPosDocumentType' in request.resource.data) || request.resource.data.defaultPosDocumentType in ['ticket', 'boleta', 'factura']) &&
             request.resource.data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
             request.resource.data.pseMode in ['sandbox', 'produccion'] &&
             request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
