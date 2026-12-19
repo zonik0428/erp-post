@@ -473,6 +473,7 @@ export function PosTerminalView({
   const [heldModalOpen, setHeldModalOpen] = useState(false);
   const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [heldModalError, setHeldModalError] = useState<string | null>(null);
+  const [hiddenHeldOrderIds, setHiddenHeldOrderIds] = useState<string[]>([]);
   const [editingQtyKey, setEditingQtyKey] = useState<string | null>(null);
   const [editingQtyValue, setEditingQtyValue] = useState('');
   const qtyCancelRef = useRef(false);
@@ -781,11 +782,16 @@ export function PosTerminalView({
 
   const activeLoadedHeldOrder = useMemo(() => {
     if (!activeHeldOrderId) return null;
-    return (
-      heldOrders.find((o) => o.id === activeHeldOrderId) ??
-      (activeHeldOrderSnapshot?.id === activeHeldOrderId ? activeHeldOrderSnapshot : null)
-    );
-  }, [activeHeldOrderId, heldOrders, activeHeldOrderSnapshot]);
+    if (hiddenHeldOrderIds.includes(activeHeldOrderId)) return null;
+    const fromLive = heldOrders.find((o) => o.id === activeHeldOrderId);
+    if (fromLive) {
+      return fromLive.status === 'pending' ? fromLive : null;
+    }
+    return activeHeldOrderSnapshot?.id === activeHeldOrderId &&
+      activeHeldOrderSnapshot.status === 'pending'
+      ? activeHeldOrderSnapshot
+      : null;
+  }, [activeHeldOrderId, heldOrders, activeHeldOrderSnapshot, hiddenHeldOrderIds]);
 
   const activeAdvanceOrder =
     activeLoadedHeldOrder?.orderKind === 'pedido_adelanto' ? activeLoadedHeldOrder : null;
@@ -1309,8 +1315,21 @@ export function PosTerminalView({
 
   const branchPendingOrders = useMemo(() => {
     if (!activeBranch) return [];
-    return heldOrders.filter((o) => o.branchId === activeBranch.id && o.status === 'pending');
-  }, [heldOrders, activeBranch]);
+    const hiddenSet = new Set(hiddenHeldOrderIds);
+    return heldOrders.filter(
+      (o) => o.branchId === activeBranch.id && o.status === 'pending' && !hiddenSet.has(o.id)
+    );
+  }, [heldOrders, activeBranch, hiddenHeldOrderIds]);
+
+  // Limpiar vínculo local si otro turno/caja ya cobró o anuló el pedido cargado en el carrito
+  useEffect(() => {
+    if (!activeHeldOrderId) return;
+    const live = heldOrders.find((o) => o.id === activeHeldOrderId);
+    if (live && live.status !== 'pending') {
+      setActiveHeldOrderId(undefined);
+      setActiveHeldOrderSnapshot(null);
+    }
+  }, [heldOrders, activeHeldOrderId]);
 
   const filteredHeldOrders = useMemo(() => {
     if (heldListTab === 'all') return branchPendingOrders;
@@ -1981,6 +2000,10 @@ export function PosTerminalView({
 
   const handleClaimHeldOrder = async (order: HeldOrder) => {
     setHeldModalError(null);
+    if (order.status !== 'pending' || hiddenHeldOrderIds.includes(order.id)) {
+      setHeldModalError(`El documento ${order.code} ya fue cobrado o anulado.`);
+      return;
+    }
     setClaimingOrderId(order.id);
     try {
       const ownResMap = new Map<string, number>();
@@ -2411,6 +2434,9 @@ export function PosTerminalView({
           referenceCode: p.referenceCode,
         }));
 
+      const linkedHeldOrderId =
+        activeHeldOrderId || activeHeldOrderSnapshot?.id || undefined;
+
       const res = await createPosSale({
         idempotencyKey,
         actorUid: profile.uid,
@@ -2432,8 +2458,14 @@ export function PosTerminalView({
         discountAuthorizedBy: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.name ?? '') : '',
         discountAuthorizedByUid: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.uid ?? '') : '',
         notes: saleNotes,
-        heldOrderId: activeHeldOrderId,
+        heldOrderId: linkedHeldOrderId,
       });
+
+      if (linkedHeldOrderId) {
+        setHiddenHeldOrderIds((prev) =>
+          prev.includes(linkedHeldOrderId) ? prev : [...prev, linkedHeldOrderId]
+        );
+      }
 
       if (!res.alreadyExisted && Array.isArray(res.sale.items) && res.sale.items.length > 0) {
         const deductedByProdId = new Map<string, number>();
@@ -4948,7 +4980,13 @@ export function PosTerminalView({
                                 actorUid: profile.uid,
                                 actorName: profile.fullName,
                                 order,
-                              }).catch((err) => setHeldModalError(extractReadableError(err)));
+                              })
+                                .then(() => {
+                                  setHiddenHeldOrderIds((prev) =>
+                                    prev.includes(order.id) ? prev : [...prev, order.id]
+                                  );
+                                })
+                                .catch((err) => setHeldModalError(extractReadableError(err)));
                             }
                           }}
                           className="px-2.5 py-1 text-red-600 border border-red-200 rounded hover:bg-red-50 cursor-pointer"

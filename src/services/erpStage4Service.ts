@@ -1397,6 +1397,17 @@ export async function createPosSale(params: {
       );
       if (!idemSnap.empty) {
         const existingDoc = idemSnap.docs[0];
+        if (heldRef) {
+          try {
+            await updateDoc(heldRef, {
+              status: 'claimed',
+              claimedSaleId: existingDoc.id,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Ya pudo haber sido marcado como cobrado o anulado
+          }
+        }
         return {
           sale: { id: existingDoc.id, ...(existingDoc.data() as Omit<SaleRecord, 'id'>) },
           alreadyExisted: true,
