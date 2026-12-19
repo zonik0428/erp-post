@@ -328,7 +328,7 @@ export function CashControlSalesView({
   const [openModal, setOpenModal] = useState(false);
   const [openBranchId, setOpenBranchId] = useState('');
   const [openRegisterId, setOpenRegisterId] = useState('');
-  const [openingAmountStr, setOpeningAmountStr] = useState('200.00');
+  const [openingAmountStr, setOpeningAmountStr] = useState('0');
 
   // Modal: Movimiento de efectivo
   const [movModalSession, setMovModalSession] = useState<CashSession | null>(null);
@@ -1245,7 +1245,7 @@ export function CashControlSalesView({
     );
     setOpenBranchId(firstBranch?.id ?? '');
     setOpenRegisterId(firstAvailableReg?.id ?? '');
-    setOpeningAmountStr('200.00');
+    setOpeningAmountStr('0');
     setFeedback(null);
     setOpenModal(true);
   };

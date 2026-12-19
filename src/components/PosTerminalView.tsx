@@ -386,7 +386,7 @@ export function PosTerminalView({
   const [cartPacks, setCartPacks] = useState<CartPackLine[]>([]);
   const [activeHeldOrderId, setActiveHeldOrderId] = useState<string | undefined>(undefined);
   const [activeHeldOrderSnapshot, setActiveHeldOrderSnapshot] = useState<HeldOrder | null>(null);
-  const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>('boleta');
+  const [docType, setDocType] = useState<'boleta' | 'factura' | 'ticket'>('ticket');
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
 
@@ -438,7 +438,7 @@ export function PosTerminalView({
 
   // Modal Apertura de Caja
   const [openShiftModal, setOpenShiftModal] = useState(false);
-  const [openingAmountInput, setOpeningAmountInput] = useState('200.00');
+  const [openingAmountInput, setOpeningAmountInput] = useState('0');
 
   // Modal Ingreso/Retiro de Efectivo
   const [drawerMovModal, setDrawerMovModal] = useState(false);
@@ -990,12 +990,12 @@ export function PosTerminalView({
   const handleSelectCustomerFromCombo = (cust: Customer | null) => {
     if (!cust) {
       setSelectedCustomerId('varios');
-      if (docType === 'factura') setDocType('boleta');
+      if (docType === 'factura') setDocType('ticket');
     } else {
       setExtraPosCustomers((prev) => ({ ...prev, [cust.id]: cust }));
       setSelectedCustomerId(cust.id);
       if (cust.documentType === 'ruc') setDocType('factura');
-      else if (docType === 'factura') setDocType('boleta');
+      else if (docType === 'factura') setDocType('ticket');
     }
     setCustomerComboQuery('');
     setCustomerDropdownOpen(false);
