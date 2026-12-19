@@ -59,7 +59,7 @@ export function extractReadableError(error: unknown): string {
     const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
     if (parsed.error) {
       if (parsed.error.includes('Missing or insufficient permissions')) {
-        return `Acceso denegado por las reglas de seguridad (${parsed.operationType ?? 'operación'} en ${parsed.path ?? 'base de datos'}).`;
+        return 'No tienes permisos suficientes para realizar esta acción.';
       }
       return parsed.error;
     }
@@ -77,7 +77,7 @@ export function extractReadableError(error: unknown): string {
     return 'La contraseña debe tener al menos 6 caracteres.';
   }
   if (raw.includes('auth/operation-not-allowed')) {
-    return 'El acceso con correo y contraseña aún no está habilitado en Firebase Authentication. Actívalo en Firebase Console > Authentication > Sign-in method > Correo electrónico/Contraseña.';
+    return 'El inicio de sesión con correo y contraseña no está habilitado en este momento. Contacta al Administrador General.';
   }
   if (raw.includes('auth/popup-closed-by-user')) {
     return 'Se cerró la ventana de autenticación antes de completar el ingreso.';

@@ -582,12 +582,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       setFeedback({
         type: fullySynced ? 'ok' : 'err',
         text: fullySynced
-          ? 'Personalización visual y pantalla de inicio de sesión guardadas en la nube para todas las computadoras, celulares y pestañas de incógnito.'
+          ? 'Personalización visual y pantalla de inicio de sesión guardadas para todos los equipos y sedes.'
           : !result.cloudSyncedAll && !result.publicLoginSynced
-            ? 'No se pudo guardar en la nube (solo quedó en este navegador). Publica firestore.rules actualizado en Firebase Console para que la barra, colores y pantalla de inicio de sesión se sincronicen en todas las computadoras y pestañas de incógnito.'
+            ? 'No se pudo sincronizar la configuración en todos los equipos. Se aplicó en este equipo; verifica tu conexión o permisos de administrador.'
             : !result.publicLoginSynced
-              ? 'La interfaz se guardó, pero NO se pudo actualizar la pantalla pública de Login (solo quedó en este navegador). Publica firestore.rules en Firebase Console para habilitar public_branding/login.'
-              : 'No se pudieron guardar los estilos personalizados en la nube (solo quedaron en este navegador). Publica firestore.rules en Firebase Console para sincronizarlos en todas las sedes.',
+              ? 'La interfaz se guardó, pero no se pudo actualizar la pantalla pública de inicio de sesión. Intenta nuevamente en unos segundos.'
+              : 'No se pudieron sincronizar los estilos personalizados en todas las sedes. Se aplicaron en este equipo.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });

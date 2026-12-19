@@ -392,7 +392,7 @@ export function LoginView() {
           : 'Usuario sin perfil activo';
     const message =
       screenState === 'no_account'
-        ? `La credencial (${firebaseUser.email || 'sin correo'}) no tiene un perfil activo asignado en la base de datos. Solicita al Administrador General que registre o habilite tu usuario en Personal.`
+        ? `La credencial (${firebaseUser.email || 'sin correo'}) no tiene un perfil activo asignado en el sistema. Solicita al Administrador General que registre o habilite tu usuario en Personal.`
         : 'Tu usuario ha sido bloqueado o desactivado. Comunícate con el Administrador General para restablecer el acceso.';
 
     return renderBackdropLayer(

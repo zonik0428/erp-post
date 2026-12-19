@@ -523,7 +523,7 @@ export function OverviewPanel({
             <div>
               <h2 className="text-base font-semibold text-slate-900">Tu sesión y alcance autorizado</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Permisos evaluados en tiempo real contra la base de datos y reglas de seguridad.
+                Tus accesos se validan en tiempo real según el perfil asignado.
               </p>
             </div>
             <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />

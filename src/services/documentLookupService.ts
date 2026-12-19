@@ -71,7 +71,7 @@ export async function lookupPeruvianDocument(params: {
         email: dbMatch.email || '',
         status: dbMatch.isActive ? 'ACTIVO' : 'INACTIVO',
         condition: '',
-        source: 'Base de datos Firebase ERP (sin consumo API)',
+        source: 'Directorio de clientes',
         existingCustomer: dbMatch,
       };
     }

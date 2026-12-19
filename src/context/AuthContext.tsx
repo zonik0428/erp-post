@@ -306,7 +306,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const raw = err instanceof Error ? err.message : String(err);
         if (raw.includes('operation-not-allowed')) {
           const msg =
-            'El acceso con correo y contraseña aún no está habilitado en Firebase Authentication. Actívalo en Firebase Console > Authentication > Sign-in method.';
+            'El inicio de sesión con correo y contraseña no está habilitado en este momento. Contacta al Administrador General.';
           setAuthError(msg);
           throw new Error(msg);
         }
@@ -373,7 +373,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch (error) {
         const raw = extractReadableError(error);
         const friendly = raw.includes('email-already-in-use')
-          ? 'Ese correo o usuario administrador ya existe en Firebase Authentication. Vuelve al inicio de sesión e ingresa con tu correo o usa "¿Olvidaste tu contraseña?".'
+          ? 'Ese correo o usuario administrador ya está registrado. Vuelve al inicio de sesión e ingresa con tu correo o usa "¿Olvidaste tu contraseña?".'
           : raw;
         setAuthError(friendly);
         throw error;

@@ -7,12 +7,16 @@ import {
   Banknote,
   Barcode,
   Building2,
+  Calculator,
   CheckCircle2,
   Clock,
   CreditCard,
   Download,
   FileText,
   KeyRound,
+  Keyboard,
+  LayoutGrid,
+  List,
   Lock,
   Minus,
   Package,
@@ -22,11 +26,14 @@ import {
   RefreshCw,
   Search,
   ShoppingCart,
+  SlidersHorizontal,
   Star,
   Tag,
   Trash2,
   Unlock,
   UserPlus,
+  Volume2,
+  VolumeX,
   Wallet,
   WifiOff,
   X,
@@ -49,6 +56,23 @@ import {
   normalizeSearchText,
   tokenizeSearchQuery,
 } from '../lib/productSearch.ts';
+import {
+  clearPosRecentProductIds,
+  eventMatchesShortcut,
+  loadPosLocalPrefs,
+  loadPosRecentProductIds,
+  playPosSound,
+  pushPosRecentProductId,
+  resetPosLocalPrefs,
+  savePosLocalPrefs,
+  type PosLocalPrefs,
+} from '../lib/posLocalPrefs.ts';
+import { PosLocalPrefsModal } from './PosLocalPrefsModal.tsx';
+import {
+  PosQuickCalculatorModal,
+  PosShortcutsHelpModal,
+  PosVisualLockOverlay,
+} from './PosQuickTools.tsx';
 import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
 import {
@@ -267,7 +291,25 @@ export function PosTerminalView({
   const { profile, can } = useAuth();
   const { companySettings, uiPreferences } = useUiSettings();
   const posGridColumns = uiPreferences.posGridColumns || 'auto';
-  const posCardSize = uiPreferences.posCardSize || 'large';
+  const globalPosCardSize = uiPreferences.posCardSize || 'large';
+  const [localPrefs, setLocalPrefs] = useState<PosLocalPrefs>(() =>
+    loadPosLocalPrefs(profile?.uid)
+  );
+  const [recentProductIds, setRecentProductIds] = useState<string[]>(() =>
+    loadPosRecentProductIds(profile?.uid)
+  );
+  const [prefsModalOpen, setPrefsModalOpen] = useState(false);
+  const [calcModalOpen, setCalcModalOpen] = useState(false);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
+  const [screenLocked, setScreenLocked] = useState(false);
+  const [confirmClearCartOpen, setConfirmClearCartOpen] = useState(false);
+  const [lastCompletedSale, setLastCompletedSale] = useState<SaleRecord | null>(null);
+  const [committedEnterQuery, setCommittedEnterQuery] = useState('');
+  const cashTenderedInputRef = useRef<HTMLInputElement>(null);
+  const prefsHydratedUidRef = useRef<string | null>(profile?.uid ?? null);
+  const effectiveCardSize: UiPosCardSize =
+    localPrefs.cardSizeOverride === 'global' ? globalPosCardSize : localPrefs.cardSizeOverride;
+  const posCardSize: UiPosCardSize = effectiveCardSize;
   const cardSurchargeEnabled = companySettings.cardSurchargeEnabled !== false;
   const cardSurchargePercent = Math.min(
     25,
@@ -315,6 +357,38 @@ export function PosTerminalView({
       }),
     [activeBranch, companySettings, profile?.uid]
   );
+
+  // Recargar preferencias locales por usuario cuando cambia la sesión
+  useEffect(() => {
+    const uid = profile?.uid ?? null;
+    if (prefsHydratedUidRef.current === uid) return;
+    prefsHydratedUidRef.current = uid;
+    const loaded = loadPosLocalPrefs(uid ?? undefined);
+    setLocalPrefs(loaded);
+    setRecentProductIds(loadPosRecentProductIds(uid ?? undefined));
+  }, [profile?.uid]);
+
+  const updateLocalPrefs = (next: PosLocalPrefs) => {
+    setLocalPrefs(next);
+    savePosLocalPrefs(profile?.uid, next);
+  };
+
+  const handleResetLocalPrefs = () => {
+    const clean = resetPosLocalPrefs(profile?.uid);
+    setLocalPrefs(clean);
+  };
+
+  const handleClearRecentProducts = () => {
+    clearPosRecentProductIds(profile?.uid);
+    setRecentProductIds([]);
+  };
+
+  const recordRecentProduct = (productId: string) => {
+    if (!profile?.uid || !productId) return;
+    setRecentProductIds(
+      pushPosRecentProductId(profile.uid, productId, localPrefs.maxRecentProducts)
+    );
+  };
 
   const authorizedRegisters = useMemo(() => {
     if (!activeBranch) return [];
@@ -569,6 +643,8 @@ export function PosTerminalView({
           ['all', '__favorites__', '__offers__', '__unassigned__', '__packs__'].includes(parsed.selectedCategoryId)
         ) {
           setSelectedCategoryId(parsed.selectedCategoryId);
+        } else {
+          setSelectedCategoryId(localPrefs.initialCategoryTab);
         }
         if (
           parsed.verifiedSupervisor &&
@@ -604,6 +680,8 @@ export function PosTerminalView({
         if (parsed.checkoutModalOpen) {
           skipNextCashSyncRef.current = false;
         }
+      } else {
+        setSelectedCategoryId(localPrefs.initialCategoryTab);
       }
     } catch {
       // Ignorar borrador corrupto en localStorage
@@ -806,7 +884,7 @@ export function PosTerminalView({
         setFullCatalogSynced(res.complete);
         setFeedback({
           type: 'success',
-          text: `Catálogo sincronizado (${res.products.length.toLocaleString('es-PE')} productos en caché local).`,
+          text: `Catálogo actualizado (${res.products.length.toLocaleString('es-PE')} productos disponibles).`,
         });
       })
       .catch((err) => {
@@ -1221,6 +1299,9 @@ export function PosTerminalView({
     return map;
   }, [cartPacks]);
 
+  const effectiveSearchQuery =
+    localPrefs.searchMode === 'enter_only' ? committedEnterQuery : deferredSearchQuery;
+
   const localCatalogHits = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
     const sourcePool =
@@ -1231,25 +1312,77 @@ export function PosTerminalView({
           : selectedCategoryId === '__unassigned__'
             ? branchUnassignedProducts
             : branchProducts;
-    return filterAndRankProducts(sourcePool, deferredSearchQuery, {
+    const hits = filterAndRankProducts(sourcePool, effectiveSearchQuery, {
       categoryId: 'all',
       limit:
         selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
           ? Math.max(60, sourcePool.length)
           : 60,
     });
+    if (localPrefs.defaultSort === 'default') return hits;
+    const sorted = [...hits];
+    sorted.sort((a, b) => {
+      const priceA = isWholesaleCustomer && a.effWholesale > 0 ? a.effWholesale : a.effSalePrice;
+      const priceB = isWholesaleCustomer && b.effWholesale > 0 ? b.effWholesale : b.effSalePrice;
+      switch (localPrefs.defaultSort) {
+        case 'name_asc':
+          return a.product.name.localeCompare(b.product.name, 'es');
+        case 'price_asc':
+          return priceA - priceB;
+        case 'price_desc':
+          return priceB - priceA;
+        case 'stock_desc':
+          return b.stock - a.stock;
+        case 'favorites_first': {
+          const fa = isProductFavorite(a.product) ? 1 : 0;
+          const fb = isProductFavorite(b.product) ? 1 : 0;
+          if (fb !== fa) return fb - fa;
+          return a.product.name.localeCompare(b.product.name, 'es');
+        }
+        case 'offers_first': {
+          const oa = Number(a.product.extraPrices?.oferta) > 0 ? 1 : 0;
+          const ob = Number(b.product.extraPrices?.oferta) > 0 ? 1 : 0;
+          if (ob !== oa) return ob - oa;
+          return a.product.name.localeCompare(b.product.name, 'es');
+        }
+        default:
+          return 0;
+      }
+    });
+    return sorted;
   }, [
     branchProducts,
     branchFavoriteProducts,
     branchOfferProducts,
     branchUnassignedProducts,
-    deferredSearchQuery,
+    effectiveSearchQuery,
     selectedCategoryId,
+    localPrefs.defaultSort,
+    isWholesaleCustomer,
+    favoriteOverrides,
   ]);
+
+  const recentCatalogItems = useMemo(() => {
+    if (!localPrefs.showRecentProducts || recentProductIds.length === 0) return [];
+    const byId = new Map<string, (typeof branchProducts)[number]>();
+    for (let i = 0; i < branchProducts.length; i++) {
+      byId.set(branchProducts[i].product.id, branchProducts[i]);
+    }
+    const items: (typeof branchProducts)[number][] = [];
+    for (const id of recentProductIds) {
+      const hit = byId.get(id);
+      if (hit) items.push(hit);
+      if (items.length >= localPrefs.maxRecentProducts) break;
+    }
+    return items;
+  }, [localPrefs.showRecentProducts, localPrefs.maxRecentProducts, recentProductIds, branchProducts]);
 
   // Respaldo en servidor únicamente cuando falta sincronizar catálogo completo o no hay coincidencias locales
   useEffect(() => {
-    const term = searchQuery.trim();
+    const term =
+      localPrefs.searchMode === 'enter_only'
+        ? committedEnterQuery.trim()
+        : searchQuery.trim();
     const shouldQueryServer =
       term.length >= 2 &&
       Boolean(activeBranch) &&
@@ -1292,6 +1425,8 @@ export function PosTerminalView({
     };
   }, [
     searchQuery,
+    committedEnterQuery,
+    localPrefs.searchMode,
     activeBranch?.code,
     activeWarehouse?.id,
     isAdmin,
@@ -1333,13 +1468,13 @@ export function PosTerminalView({
 
   const filteredPacks = useMemo(() => {
     if (selectedCategoryId !== 'all' && selectedCategoryId !== '__packs__') return [];
-    const tokens = tokenizeSearchQuery(deferredSearchQuery);
+    const tokens = tokenizeSearchQuery(effectiveSearchQuery);
     if (tokens.length === 0) return branchPacks;
     return branchPacks.filter(({ pack }) => {
       const hay = normalizeSearchText(`${pack.name} ${pack.code}`);
       return tokens.every((t) => hay.includes(t));
     });
-  }, [branchPacks, selectedCategoryId, deferredSearchQuery]);
+  }, [branchPacks, selectedCategoryId, effectiveSearchQuery]);
 
   const filteredCatalog = useMemo(() => {
     if (selectedCategoryId === '__packs__') return [];
@@ -1372,7 +1507,7 @@ export function PosTerminalView({
         : (hit.reservedStock ?? 0);
       merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
-    return filterAndRankProducts(merged, deferredSearchQuery, {
+    return filterAndRankProducts(merged, effectiveSearchQuery, {
       categoryId: 'all',
       limit:
         selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
@@ -1382,7 +1517,7 @@ export function PosTerminalView({
   }, [
     localCatalogHits,
     serverHits,
-    deferredSearchQuery,
+    effectiveSearchQuery,
     selectedCategoryId,
     favoriteOverrides,
     activeCategoryIdSet,
@@ -1548,11 +1683,48 @@ export function PosTerminalView({
     setTotalPulseTick(tick);
   };
 
-  const refocusSearchWithSelection = () => {
+  const handleAfterCatalogSelect = (targetQtyKey?: string) => {
     if (typeof window === 'undefined') return;
-    if (!searchQuery.trim()) return;
+    const behavior = localPrefs.afterSelectBehavior;
+    if (behavior === 'stay') return;
+
+    if (behavior === 'focus_qty' && targetQtyKey) {
+      window.setTimeout(() => {
+        window.requestAnimationFrame(() => {
+          const qtyEl = document.querySelector(
+            `input[data-pos-qty-key="${targetQtyKey}"]`
+          ) as HTMLInputElement | null;
+          if (qtyEl) {
+            qtyEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            qtyEl.focus({ preventScroll: true });
+            qtyEl.select();
+          }
+        });
+      }, 40);
+      return;
+    }
+
     const isTouchOnly = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
     if (isTouchOnly && window.innerWidth < 1024) return;
+
+    if (behavior === 'refocus_clear') {
+      if (searchQuery) setSearchQuery('');
+      if (committedEnterQuery) setCommittedEnterQuery('');
+      window.setTimeout(() => {
+        window.requestAnimationFrame(() => {
+          const el = searchInputRef.current;
+          if (!el) return;
+          const rect = el.getBoundingClientRect();
+          if (rect.top < 80 || rect.bottom > window.innerHeight - 24) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          el.focus({ preventScroll: true });
+        });
+      }, 0);
+      return;
+    }
+
+    if (!searchQuery.trim()) return;
     window.setTimeout(() => {
       window.requestAnimationFrame(() => {
         const el = searchInputRef.current;
@@ -1577,6 +1749,7 @@ export function PosTerminalView({
     options?: { fromCatalog?: boolean }
   ) => {
     if (!product.isActive) {
+      playPosSound('error', localPrefs);
       setFeedback({
         type: 'error',
         text: `El producto ${product.internalCode || product.name} está inhabilitado y no puede agregarse al POS.`,
@@ -1586,6 +1759,7 @@ export function PosTerminalView({
 
     const allowNegative = Boolean(companySettings.allowNegativeStock);
     if (stock <= 0 && !allowNegative) {
+      playPosSound('error', localPrefs);
       setFeedback({
         type: 'error',
         text: `Sin stock disponible en ${activeWarehouse?.code ?? 'almacén'} para ${product.internalCode || product.name}. Activa "Vender con stock 0" en Configuración si deseas omitir esta restricción.`,
@@ -1612,6 +1786,7 @@ export function PosTerminalView({
     }
 
     if (existingLine && existingLine.quantity + 1 > stock && !allowNegative) {
+      playPosSound('error', localPrefs);
       setFeedback({
         type: 'error',
         text: `Stock máximo alcanzado (${stock} und.) para ${product.internalCode || product.name}.`,
@@ -1628,6 +1803,8 @@ export function PosTerminalView({
           : isWholesaleCustomer && wholesaleRate > 0;
     const startingPrice = useOffer ? offerRate : shouldWholesale ? wholesaleRate : effSalePrice;
 
+    playPosSound('add', localPrefs);
+    recordRecentProduct(product.id);
     triggerCartFeedback(`p_${product.id}`);
 
     setCart((prev) => {
@@ -1660,7 +1837,7 @@ export function PosTerminalView({
     });
 
     if (options?.fromCatalog) {
-      refocusSearchWithSelection();
+      handleAfterCatalogSelect(`p_${product.id}`);
     }
   };
 
@@ -1671,6 +1848,7 @@ export function PosTerminalView({
   ) => {
     const allowNegative = Boolean(companySettings.allowNegativeStock);
     if (availableStock <= 0 && !allowNegative) {
+      playPosSound('error', localPrefs);
       setFeedback({
         type: 'error',
         text: `Stock insuficiente en componentes del pack ${pack.code} (${pack.name}).`,
@@ -1680,6 +1858,7 @@ export function PosTerminalView({
 
     const existingPack = cartPacks.find((l) => l.pack.id === pack.id);
     if (existingPack && existingPack.quantity + 1 > availableStock && !allowNegative) {
+      playPosSound('error', localPrefs);
       setFeedback({
         type: 'error',
         text: `Stock máximo de packs alcanzado (${availableStock} und.) para ${pack.code}.`,
@@ -1687,6 +1866,7 @@ export function PosTerminalView({
       return;
     }
 
+    playPosSound('add', localPrefs);
     triggerCartFeedback(`pk_${pack.id}`);
 
     const shouldWholesale = isWholesaleCustomer && pack.wholesalePackPrice > 0;
@@ -1719,31 +1899,44 @@ export function PosTerminalView({
     });
 
     if (options?.fromCatalog) {
-      refocusSearchWithSelection();
+      handleAfterCatalogSelect(`pk_${pack.id}`);
     }
   };
 
   // Escaneo instantáneo por Enter en buscador (local + respaldo en servidor)
   const handleSearchKeyDown = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape' && searchQuery) {
+    if (e.key === 'Escape' && (searchQuery || committedEnterQuery)) {
       e.preventDefault();
       setSearchQuery('');
+      setCommittedEnterQuery('');
       return;
     }
     if (e.key !== 'Enter') return;
     const rawText = searchQuery.trim();
     const raw = rawText.toLowerCase();
-    if (!raw) return;
+    if (!raw) {
+      if (localPrefs.searchMode === 'enter_only') setCommittedEnterQuery('');
+      return;
+    }
+
+    if (localPrefs.searchMode === 'enter_only') {
+      setCommittedEnterQuery(rawText);
+    }
 
     const exact = branchProducts.find(
       ({ product }) =>
         product.barcode.toLowerCase() === raw || product.internalCode.toLowerCase() === raw
     );
-    const match = exact ?? (filteredCatalog.length === 1 ? filteredCatalog[0] : null);
+    const match =
+      exact ??
+      (localPrefs.searchMode === 'instant' && filteredCatalog.length === 1
+        ? filteredCatalog[0]
+        : null);
     if (match) {
       e.preventDefault();
       addProductToCart(match.product, match.effSalePrice, match.stock);
       setSearchQuery('');
+      setCommittedEnterQuery('');
       return;
     }
 
@@ -1769,32 +1962,112 @@ export function PosTerminalView({
         if (remoteMatch) {
           addProductToCart(remoteMatch.product, remoteMatch.effSalePrice, remoteMatch.stock);
           setSearchQuery('');
+          setCommittedEnterQuery('');
         } else {
           setServerHits(hits);
+          if (hits.length === 0) playPosSound('error', localPrefs);
         }
       } finally {
         setSearchingServer(false);
       }
+    } else if (localCatalogHits.length === 0) {
+      playPosSound('error', localPrefs);
     }
   };
 
-  // Atajos de teclado POS (F2 buscador, F4 cobrar, F8 esperar)
+  const performClearCart = () => {
+    setCheckoutModalOpen(false);
+    setConfirmClearCartOpen(false);
+    setPaymentRows([]);
+    setCashTenderedInput('');
+    setIdempotencyKey('');
+    setCart([]);
+    setCartPacks([]);
+    setSaleNotes('');
+    setSelectedCustomerId('varios');
+    setActiveHeldOrderId(undefined);
+    setActiveHeldOrderSnapshot(null);
+    setVerifiedSupervisor(null);
+  };
+
+  const requestClearCart = () => {
+    if (cart.length === 0 && cartPacks.length === 0 && !activeLoadedHeldOrder) return;
+    if (localPrefs.confirmClearCart) {
+      setConfirmClearCartOpen(true);
+    } else {
+      performClearCart();
+    }
+  };
+
+  // Atajos de teclado POS personalizables
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (prefsModalOpen || screenLocked) return;
+      if (e.key === 'Escape') {
+        if (confirmClearCartOpen) {
+          e.preventDefault();
+          setConfirmClearCartOpen(false);
+          return;
+        }
+        if (calcModalOpen) {
+          e.preventDefault();
+          setCalcModalOpen(false);
+          return;
+        }
+        if (shortcutsHelpOpen) {
+          e.preventDefault();
+          setShortcutsHelpOpen(false);
+          return;
+        }
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+      const isFunctionKey = /^F(?:[1-9]|1[0-2])$/i.test(e.key);
+      if (isEditable && !isFunctionKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        return;
+      }
+
+      const sc = localPrefs.shortcuts;
       const hasAnyItems = cart.length > 0 || cartPacks.length > 0;
-      if (e.key === 'F2') {
+
+      if (eventMatchesShortcut(e, sc.focusSearch)) {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === 'F4') {
+        searchInputRef.current?.select();
+      } else if (eventMatchesShortcut(e, sc.openCheckout)) {
         e.preventDefault();
         if (hasAnyItems && activeSession && isOnline && canCreateSale) {
           openCheckoutModal();
         }
-      } else if (e.key === 'F8') {
+      } else if (eventMatchesShortcut(e, sc.holdOrder)) {
         e.preventDefault();
         if (hasAnyItems && activeBranch && canCreateSale) {
           openHoldOrderModal();
         }
+      } else if (eventMatchesShortcut(e, sc.clearCart)) {
+        e.preventDefault();
+        if (hasAnyItems) {
+          requestClearCart();
+        }
+      } else if (eventMatchesShortcut(e, sc.lastReceipt)) {
+        e.preventDefault();
+        if (lastCompletedSale) {
+          setReceiptSale(lastCompletedSale);
+        } else {
+          playPosSound('error', localPrefs);
+          setFeedback({ type: 'error', text: 'Aún no hay un comprobante emitido en esta sesión.' });
+        }
+      } else if (eventMatchesShortcut(e, sc.toggleCalc)) {
+        e.preventDefault();
+        setCalcModalOpen((v) => !v);
+      } else if (eventMatchesShortcut(e, sc.toggleHelp)) {
+        e.preventDefault();
+        setShortcutsHelpOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2415,14 +2688,21 @@ export function PosTerminalView({
       return;
     }
     const newKey = `sale_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const preferredMethod: PaymentMethodType =
+      localPrefs.preferredPaymentMethod === 'last'
+        ? localPrefs.lastUsedPaymentMethod
+        : localPrefs.preferredPaymentMethod;
+    const initialAmount = isCardPaymentMethod(preferredMethod)
+      ? calcCardGrossAmount(netPayableBase, cardSurchargeEnabled, cardSurchargePercent)
+      : netPayableBase;
     setIdempotencyKey(newKey);
     setPaymentRows(
       netPayableBase > 0
         ? [
             {
-              method: 'efectivo',
+              method: preferredMethod,
               baseAmount: netPayableBase,
-              amount: netPayableBase,
+              amount: initialAmount,
               referenceCode: '',
             },
           ]
@@ -2430,6 +2710,12 @@ export function PosTerminalView({
     );
     setCashTenderedInput(netPayableBase > 0 ? String(netPayableBase) : '');
     setCheckoutModalOpen(true);
+    if (localPrefs.autoFocusAmountReceived && preferredMethod === 'efectivo' && netPayableBase > 0) {
+      window.setTimeout(() => {
+        cashTenderedInputRef.current?.focus();
+        cashTenderedInputRef.current?.select();
+      }, 60);
+    }
   };
 
   const paymentSum = useMemo(
@@ -2622,6 +2908,20 @@ export function PosTerminalView({
       const actorUidSnapshot = profile.uid;
       const actorNameSnapshot = profile.fullName;
 
+      const firstMethod = paymentRows[0]?.method;
+      if (
+        firstMethod &&
+        ['efectivo', 'yape', 'plin', 'tarjeta_debito', 'tarjeta_credito', 'transferencia'].includes(firstMethod)
+      ) {
+        updateLocalPrefs({
+          ...localPrefs,
+          lastUsedPaymentMethod: firstMethod as PosLocalPrefs['lastUsedPaymentMethod'],
+        });
+      }
+
+      playPosSound('sale', localPrefs);
+      setLastCompletedSale(res.sale);
+
       setCheckoutModalOpen(false);
       setPaymentRows([]);
       setCashTenderedInput('');
@@ -2637,11 +2937,29 @@ export function PosTerminalView({
       setActiveHeldOrderSnapshot(null);
       receiptSaleIdRef.current = res.sale.id;
       setReceiptSunatDoc(null);
-      setReceiptSale(res.sale);
-      if (companySettings.autoPrintReceiptOnSale) {
+
+      const shouldAutoPrint =
+        localPrefs.autoPrintOverride === 'on'
+          ? true
+          : localPrefs.autoPrintOverride === 'off'
+            ? false
+            : Boolean(companySettings.autoPrintReceiptOnSale);
+
+      if (localPrefs.showReceiptPreview || shouldAutoPrint) {
+        setReceiptSale(res.sale);
+      } else {
+        setReceiptSale(null);
+      }
+      if (shouldAutoPrint) {
         setTimeout(() => {
           try {
             window.print();
+            if (!localPrefs.showReceiptPreview) {
+              setTimeout(() => {
+                setReceiptSale(null);
+                setReceiptSunatDoc(null);
+              }, 300);
+            }
           } catch {
             // fallback silencioso si los diálogos de impresión están deshabilitados
           }
@@ -2701,7 +3019,7 @@ export function PosTerminalView({
         <div className="space-y-1">
           <h2 className="text-base font-semibold text-slate-900">Configurando Terminal POS...</h2>
           <p className="text-xs text-slate-500 max-w-md">
-            Sincronizando sedes, cajas registradoras y series fiscales autorizadas desde Firestore. Verifica en Sedes y Cajas que existan cajas activas asignadas.
+            Cargando sedes, cajas registradoras y series autorizadas. Verifica en Sedes y Cajas que existan cajas activas asignadas.
           </p>
         </div>
         <button
@@ -2806,6 +3124,60 @@ export function PosTerminalView({
             className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
           >
             Historial y turnos
+          </button>
+
+          <button
+            type="button"
+            onClick={() => updateLocalPrefs({ ...localPrefs, soundEnabled: !localPrefs.soundEnabled })}
+            title={localPrefs.soundEnabled ? 'Silenciar sonidos de caja' : 'Activar sonidos de caja'}
+            className={`p-2 rounded-lg border cursor-pointer shrink-0 ${
+              localPrefs.soundEnabled
+                ? 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                : 'text-slate-400 bg-slate-100 border-slate-200 hover:text-slate-700'
+            }`}
+            aria-label={localPrefs.soundEnabled ? 'Silenciar sonidos' : 'Activar sonidos'}
+          >
+            {localPrefs.soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setCalcModalOpen(true)}
+            title={`Calculadora rápida (${localPrefs.shortcuts.toggleCalc})`}
+            className="p-2 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+            aria-label="Abrir calculadora"
+          >
+            <Calculator className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsHelpOpen(true)}
+            title={`Atajos de teclado (${localPrefs.shortcuts.toggleHelp})`}
+            className="p-2 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+            aria-label="Ver atajos de teclado"
+          >
+            <Keyboard className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScreenLocked(true)}
+            title="Bloqueo visual de pantalla"
+            className="p-2 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+            aria-label="Bloquear pantalla"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPrefsModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+            title="Personalizar tu vista y herramientas del Punto de Venta"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Ajustes POS
           </button>
 
           {activeSession ? (
@@ -2930,14 +3302,22 @@ export function PosTerminalView({
       </div>
 
       {/* Cuerpo principal 2 columnas */}
-      <div className="flex-1 p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start print:hidden">
-        {/* COLUMNA IZQUIERDA: Buscador + Categorías + Grilla visual */}
+      <div
+        className={`flex-1 p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start print:hidden ${
+          localPrefs.textScale === 'large'
+            ? 'text-[15px]'
+            : localPrefs.textScale === 'xlarge'
+              ? 'text-base'
+              : ''
+        }`}
+      >
+        {/* COLUMNA CATÁLOGO: Buscador + Categorías + Grilla/Lista */}
         <div
           className={`${
             posGridColumns === '5' || posGridColumns === '6'
               ? 'lg:col-span-7 xl:col-span-8'
               : 'lg:col-span-7'
-          } space-y-4`}
+          } ${localPrefs.cartPosition === 'left' ? 'lg:order-2' : 'lg:order-1'} space-y-4`}
         >
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="relative flex items-center gap-2">
@@ -2950,7 +3330,11 @@ export function PosTerminalView({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onKeyDown={(e) => void handleSearchKeyDown(e)}
-                  placeholder="Escanea código de barras o escribe palabras (ej: shampoo romero)..."
+                  placeholder={
+                    localPrefs.searchMode === 'enter_only'
+                      ? 'Escanea o escribe y presiona Enter...'
+                      : 'Escanea código de barras o escribe palabras (ej: shampoo romero)...'
+                  }
                   className="w-full pl-10 pr-24 py-3 text-sm bg-slate-50 text-slate-900 placeholder-slate-400 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
                 />
                 {searchingServer && (
@@ -2961,7 +3345,10 @@ export function PosTerminalView({
                 {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => setSearchQuery('')}
+                    onClick={() => {
+                      setSearchQuery('');
+                      setCommittedEnterQuery('');
+                    }}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -2970,9 +3357,30 @@ export function PosTerminalView({
               </div>
               <button
                 type="button"
+                onClick={() =>
+                  updateLocalPrefs({
+                    ...localPrefs,
+                    catalogViewMode: localPrefs.catalogViewMode === 'grid' ? 'list' : 'grid',
+                  })
+                }
+                title={
+                  localPrefs.catalogViewMode === 'grid'
+                    ? 'Cambiar a vista de lista rápida'
+                    : 'Cambiar a vista de tarjetas'
+                }
+                className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer shrink-0"
+              >
+                {localPrefs.catalogViewMode === 'grid' ? (
+                  <List className="w-4 h-4" />
+                ) : (
+                  <LayoutGrid className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={handleForceRefreshCatalog}
                 disabled={syncingFullCatalog || !isOnline}
-                title="Actualizar caché completo de productos y stock"
+                title="Actualizar catálogo y existencias"
                 className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${syncingFullCatalog ? 'animate-spin text-emerald-600' : ''}`} />
@@ -3051,6 +3459,26 @@ export function PosTerminalView({
                 </button>
               )}
             </div>
+
+            {localPrefs.showRecentProducts && recentCatalogItems.length > 0 && !effectiveSearchQuery.trim() && (
+              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+                <span className="text-[11px] text-slate-400 font-medium shrink-0 mr-1">Recientes:</span>
+                {recentCatalogItems.map(({ product, effSalePrice, effWholesale, stock }) => (
+                  <button
+                    key={`rec_${product.id}`}
+                    type="button"
+                    onClick={() =>
+                      addProductToCart(product, effSalePrice, stock, effWholesale, undefined, {
+                        fromCatalog: true,
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-md bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 text-[11px] text-slate-700 hover:text-emerald-800 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    {product.name.length > 22 ? `${product.name.slice(0, 22)}…` : product.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {filteredCatalog.length === 0 && filteredPacks.length === 0 ? (
@@ -3059,7 +3487,7 @@ export function PosTerminalView({
                 <>
                   <Star className="w-8 h-8 text-amber-300 mx-auto" />
                   <p className="text-sm font-medium text-slate-700">
-                    {deferredSearchQuery.trim()
+                    {effectiveSearchQuery.trim()
                       ? 'No hay favoritos que coincidan con tu búsqueda'
                       : 'Aún no tienes productos en Favoritos'}
                   </p>
@@ -3071,7 +3499,7 @@ export function PosTerminalView({
                 <>
                   <Tag className="w-8 h-8 text-rose-300 mx-auto" />
                   <p className="text-sm font-medium text-slate-700">
-                    {deferredSearchQuery.trim()
+                    {effectiveSearchQuery.trim()
                       ? 'No hay ofertas que coincidan con tu búsqueda'
                       : 'No hay productos con precio de oferta'}
                   </p>
@@ -3083,7 +3511,7 @@ export function PosTerminalView({
                 <>
                   <Package className="w-8 h-8 text-slate-300 mx-auto" />
                   <p className="text-sm font-medium text-slate-700">
-                    {deferredSearchQuery.trim()
+                    {effectiveSearchQuery.trim()
                       ? 'No hay productos sin categoría que coincidan con tu búsqueda'
                       : 'No hay productos sin categoría asignada'}
                   </p>
@@ -3100,6 +3528,116 @@ export function PosTerminalView({
                   </p>
                 </>
               )}
+            </div>
+          ) : localPrefs.catalogViewMode === 'list' ? (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+              {filteredPacks.map(({ pack, availableStock }) => {
+                const outOfStock = availableStock <= 0 && !companySettings.allowNegativeStock;
+                const displayPrice =
+                  isWholesaleCustomer && pack.wholesalePackPrice > 0
+                    ? pack.wholesalePackPrice
+                    : pack.packPrice;
+                const packQtyInCart = cartQtyByPackId.get(pack.id) ?? 0;
+                const isLow =
+                  localPrefs.lowStockAlertEnabled &&
+                  availableStock > 0 &&
+                  availableStock <= localPrefs.lowStockThreshold;
+                return (
+                  <button
+                    key={`list_pk_${pack.id}`}
+                    type="button"
+                    onClick={() => addPackToCart(pack, availableStock, { fromCatalog: true })}
+                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      outOfStock ? 'bg-slate-50 opacity-60' : 'hover:bg-indigo-50/50'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {packQtyInCart > 0 && (
+                          <span className="font-mono text-emerald-700 mr-1.5">×{packQtyInCart}</span>
+                        )}
+                        {pack.name}
+                      </p>
+                      <p className="text-[11px] font-mono text-indigo-600 truncate">
+                        {pack.code} · Pack ({pack.items.length} ítems)
+                      </p>
+                    </div>
+                    {localPrefs.showProductStock && (
+                      <span
+                        className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                          outOfStock ? 'text-red-600 font-semibold' : isLow ? 'text-amber-700 font-semibold' : 'text-slate-500'
+                        }`}
+                      >
+                        Stock {availableStock}
+                      </span>
+                    )}
+                    <span className="font-mono text-sm font-bold text-indigo-700 tabular-nums shrink-0 min-w-[72px] text-right">
+                      {formatPEN(displayPrice)}
+                    </span>
+                  </button>
+                );
+              })}
+              {filteredCatalog.map(({ product, effSalePrice, effWholesale, stock }) => {
+                const outOfStock = stock <= 0 && !companySettings.allowNegativeStock;
+                const displayPrice =
+                  isWholesaleCustomer && effWholesale > 0 ? effWholesale : effSalePrice;
+                const rawOffer = product.extraPrices ? Number(product.extraPrices.oferta) : 0;
+                const hasOffer = Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== effSalePrice;
+                const qtyInCart = cartQtyByProductId.get(product.id) ?? 0;
+                const isLow =
+                  localPrefs.lowStockAlertEnabled &&
+                  stock > 0 &&
+                  stock <= localPrefs.lowStockThreshold;
+                return (
+                  <button
+                    key={`list_p_${product.id}`}
+                    type="button"
+                    onClick={() =>
+                      addProductToCart(product, effSalePrice, stock, effWholesale, undefined, {
+                        fromCatalog: true,
+                      })
+                    }
+                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                      outOfStock
+                        ? 'bg-slate-50 opacity-60'
+                        : qtyInCart > 0
+                          ? 'bg-emerald-50/40 hover:bg-emerald-50/80'
+                          : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {qtyInCart > 0 && (
+                          <span className="font-mono text-emerald-700 mr-1.5">×{qtyInCart}</span>
+                        )}
+                        {product.name}
+                      </p>
+                      {(localPrefs.showProductSku || hasOffer) && (
+                        <p className="text-[11px] font-mono text-slate-500 truncate">
+                          {localPrefs.showProductSku ? `${product.unitOfMeasure || 'NIU'}${product.internalCode ? ` · ${product.internalCode}` : ''}` : ''}
+                          {hasOffer ? `${localPrefs.showProductSku ? ' · ' : ''}Oferta ${formatPEN(rawOffer)}` : ''}
+                        </p>
+                      )}
+                    </div>
+                    {localPrefs.showProductStock && (
+                      <span
+                        className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                          outOfStock ? 'text-red-600 font-semibold' : isLow ? 'text-amber-700 font-semibold' : 'text-slate-500'
+                        }`}
+                      >
+                        {outOfStock ? 'Sin stock' : `Stock ${stock}`}
+                      </span>
+                    )}
+                    <span
+                      className={`font-mono text-sm font-bold tabular-nums shrink-0 min-w-[72px] text-right ${
+                        isWholesaleCustomer && effWholesale > 0 ? 'text-amber-700' : 'text-indigo-700'
+                      }`}
+                    >
+                      {formatPEN(displayPrice)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           ) : (
             <div
@@ -3296,15 +3834,19 @@ export function PosTerminalView({
                     </button>
 
                     <div className="space-y-1.5 w-full">
-                      <PosProductThumb
-                        src={product.imageUrl}
-                        alt={product.name}
-                        size={posCardSize}
-                      />
-                      <p className="font-mono text-[11px] text-slate-400 uppercase truncate">
-                        {product.unitOfMeasure || 'NIU'}
-                        {product.internalCode ? ` · ${product.internalCode}` : ''}
-                      </p>
+                      {localPrefs.showProductImages && (
+                        <PosProductThumb
+                          src={product.imageUrl}
+                          alt={product.name}
+                          size={posCardSize}
+                        />
+                      )}
+                      {localPrefs.showProductSku && (
+                        <p className="font-mono text-[11px] text-slate-400 uppercase truncate">
+                          {product.unitOfMeasure || 'NIU'}
+                          {product.internalCode ? ` · ${product.internalCode}` : ''}
+                        </p>
+                      )}
                       <p
                         className={`font-bold text-slate-900 uppercase line-clamp-2 leading-snug ${
                           posCardSize === 'compact' ? 'text-[11px]' : 'text-xs'
@@ -3328,25 +3870,29 @@ export function PosTerminalView({
                       >
                         {formatPEN(displayPrice)}
                       </p>
-                      <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
-                        <span
-                          className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
-                            stock < 0 || outOfStock
-                              ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
-                              : stock <= product.minStockDefault
-                                ? 'text-amber-700 font-semibold border-amber-200 bg-amber-50/60'
-                                : 'border-slate-200 bg-slate-50/70 text-slate-600'
-                          }`}
-                          title={
-                            reserved > 0
-                              ? `Stock libre: ${stock} · Reservado en pedidos: ${reserved}`
-                              : `Stock disponible: ${stock}`
-                          }
-                        >
-                          <Package className="w-3 h-3 shrink-0" />
-                          {stock}
-                          {reserved > 0 ? ` (${reserved}r)` : ''}
-                        </span>
+                      <div className={`grid ${localPrefs.showProductStock ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 text-[11px] font-mono`}>
+                        {localPrefs.showProductStock && (
+                          <span
+                            className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
+                              stock < 0 || outOfStock
+                                ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
+                                : (localPrefs.lowStockAlertEnabled
+                                      ? stock <= localPrefs.lowStockThreshold
+                                      : stock <= product.minStockDefault)
+                                  ? 'text-amber-700 font-semibold border-amber-200 bg-amber-50/60'
+                                  : 'border-slate-200 bg-slate-50/70 text-slate-600'
+                            }`}
+                            title={
+                              reserved > 0
+                                ? `Stock libre: ${stock} · Reservado en pedidos: ${reserved}`
+                                : `Stock disponible: ${stock}`
+                            }
+                          >
+                            <Package className="w-3 h-3 shrink-0" />
+                            {stock}
+                            {reserved > 0 ? ` (${reserved}r)` : ''}
+                          </span>
+                        )}
                         <span
                           className="py-1 px-1.5 rounded border border-slate-200 bg-slate-50/70 text-slate-600 inline-flex items-center justify-center gap-1 truncate"
                           title={hasWholesale ? `Precio mayorista: ${formatPEN(effWholesale)}` : `Unidad: ${product.unitOfMeasure || 'UND'}`}
@@ -3363,13 +3909,13 @@ export function PosTerminalView({
           )}
         </div>
 
-        {/* COLUMNA DERECHA: Carrito, Cliente, Comprobante y Cobro */}
+        {/* COLUMNA CARRITO: Carrito, Cliente, Comprobante y Cobro */}
         <div
           className={`${
             posGridColumns === '5' || posGridColumns === '6'
               ? 'lg:col-span-5 xl:col-span-4'
               : 'lg:col-span-5'
-          } bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden sticky top-20`}
+          } ${localPrefs.cartPosition === 'left' ? 'lg:order-1' : 'lg:order-2'} bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden sticky top-20`}
         >
           {/* Cliente y Comprobante */}
           <div className="p-4 border-b border-slate-200 space-y-3">
@@ -3386,19 +3932,7 @@ export function PosTerminalView({
               {(cart.length > 0 || cartPacks.length > 0 || activeLoadedHeldOrder) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setCheckoutModalOpen(false);
-                    setPaymentRows([]);
-                    setCashTenderedInput('');
-                    setIdempotencyKey('');
-                    setCart([]);
-                    setCartPacks([]);
-                    setSaleNotes('');
-                    setSelectedCustomerId('varios');
-                    setActiveHeldOrderId(undefined);
-                    setActiveHeldOrderSnapshot(null);
-                    setVerifiedSupervisor(null);
-                  }}
+                  onClick={requestClearCart}
                   className="text-xs font-medium text-red-600 hover:text-red-700 cursor-pointer"
                 >
                   Vaciar
@@ -3574,7 +4108,7 @@ export function PosTerminalView({
 
                       {customerSearchingServer && (
                         <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50">
-                          Buscando en base de datos...
+                          Buscando clientes...
                         </div>
                       )}
 
@@ -3683,6 +4217,7 @@ export function PosTerminalView({
                         <input
                           type="text"
                           inputMode="numeric"
+                          data-pos-qty-key={`pk_${pl.pack.id}`}
                           aria-label={`Cantidad de pack ${pl.pack.name}`}
                           value={
                             editingQtyKey === `pk_${pl.pack.id}`
@@ -3851,6 +4386,7 @@ export function PosTerminalView({
                         <input
                           type="text"
                           inputMode="decimal"
+                          data-pos-qty-key={`p_${line.product.id}`}
                           aria-label={`Cantidad de ${line.product.name}`}
                           value={
                             editingQtyKey === `p_${line.product.id}`
@@ -4548,6 +5084,7 @@ export function PosTerminalView({
                       Efectivo entregado por el cliente (S/)
                     </label>
                     <input
+                      ref={cashTenderedInputRef}
                       type="number"
                       step="0.01"
                       min="0"
@@ -4558,9 +5095,9 @@ export function PosTerminalView({
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap gap-1.5">
-                      {[cashRowAmount, 10, 20, 50, 100, 200].map((bill, i) => (
+                      {[cashRowAmount, ...localPrefs.quickCashAmounts].map((bill, i) => (
                         <button
-                          key={i}
+                          key={`${i}_${bill}`}
                           type="button"
                           onClick={() => setCashTenderedInput(String(bill))}
                           className="px-2.5 py-1 text-[11px] font-mono bg-white text-slate-700 border border-slate-300 rounded hover:bg-slate-100 cursor-pointer"
@@ -4659,9 +5196,9 @@ export function PosTerminalView({
                       disabled={lookingUpCust || processing || (custDocType !== 'dni' && custDocType !== 'ruc')}
                       title={
                         custDocType === 'dni'
-                          ? 'Buscar primero en tu base de datos y si no existe en RENIEC'
+                          ? 'Buscar primero en tu directorio y si no existe en RENIEC'
                           : custDocType === 'ruc'
-                          ? 'Buscar primero en tu base de datos y si no existe en SUNAT'
+                          ? 'Buscar primero en tu directorio y si no existe en SUNAT'
                           : 'Búsqueda automática disponible solo para DNI o RUC'
                       }
                       className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-45 cursor-pointer shrink-0"
@@ -5226,7 +5763,11 @@ export function PosTerminalView({
                     <PrintableReceiptDocument
                       enablePrintPageRule
                       template={activeFiscalCompany.ticketTemplate}
-                      paperSize={activeFiscalCompany.ticketPaperSize}
+                      paperSize={
+                        localPrefs.localPrintFormat === 'global'
+                          ? activeFiscalCompany.ticketPaperSize
+                          : localPrefs.localPrintFormat
+                      }
                       companyName={activeFiscalCompany.tradeName || activeFiscalCompany.businessName}
                       legalBusinessName={activeFiscalCompany.businessName}
                       logoUrl={activeFiscalCompany.logoUrl}
@@ -5284,7 +5825,10 @@ export function PosTerminalView({
                           notes: previewHeldOrder.notes,
                           validityLabel,
                           nonFiscalNotice: 'NO VÁLIDO COMO COMPROBANTE DE PAGO SUNAT',
-                          paperSize: activeFiscalCompany.ticketPaperSize,
+                          paperSize:
+                            localPrefs.localPrintFormat === 'global'
+                              ? activeFiscalCompany.ticketPaperSize
+                              : localPrefs.localPrintFormat,
                           template: activeFiscalCompany.ticketTemplate,
                           items: previewHeldOrder.items.map((it) => ({
                             name: it.productName,
@@ -5390,7 +5934,11 @@ export function PosTerminalView({
                   <PrintableReceiptDocument
                     enablePrintPageRule
                     template={receiptCompany.ticketTemplate}
-                    paperSize={receiptCompany.ticketPaperSize}
+                    paperSize={
+                      localPrefs.localPrintFormat === 'global'
+                        ? receiptCompany.ticketPaperSize
+                        : localPrefs.localPrintFormat
+                    }
                     companyName={receiptName}
                     legalBusinessName={receiptSale.emitterBusinessName || receiptCompany.businessName}
                     logoUrl={receiptCompany.logoUrl}
@@ -5444,6 +5992,69 @@ export function PosTerminalView({
                     }
                     footer={receiptCompany.ticketFooter}
                   />
+                  {localPrefs.ticketCopies === 2 && (
+                    <div className="hidden print:block print:break-before-page pt-2">
+                      <p className="text-center font-mono text-[9px] uppercase tracking-wider pb-1">
+                        — Copia Control Interno —
+                      </p>
+                      <PrintableReceiptDocument
+                        enablePrintPageRule={false}
+                        template={receiptCompany.ticketTemplate}
+                        paperSize={
+                          localPrefs.localPrintFormat === 'global'
+                            ? receiptCompany.ticketPaperSize
+                            : localPrefs.localPrintFormat
+                        }
+                        companyName={receiptName}
+                        legalBusinessName={receiptSale.emitterBusinessName || receiptCompany.businessName}
+                        logoUrl={receiptCompany.logoUrl}
+                        ruc={receiptRuc}
+                        fiscalAddress={receiptCompany.fiscalAddress}
+                        phone={receiptCompany.phone}
+                        email={receiptCompany.email}
+                        branchCode={receiptSale.branchCode}
+                        registerCode={receiptSale.registerCode}
+                        documentTitle={docTitle}
+                        fullNumber={receiptSale.fullNumber}
+                        dateTimeLabel={formatLimaDateTime(receiptSale.createdAt)}
+                        customerName={receiptSale.customerName}
+                        customerDocNumber={receiptSale.customerDocNumber}
+                        cashierName={receiptSale.cashierName}
+                        notes={receiptSale.notes}
+                        isVoided={receiptSale.status === 'voided'}
+                        items={receiptSale.items.map((item) => ({
+                          name: item.productName,
+                          quantity: item.quantity,
+                          unitPrice: item.unitPrice,
+                          discountAmount: item.discountAmount,
+                          lineTotal: item.lineTotal,
+                        }))}
+                        discountTotal={receiptSale.discountTotal}
+                        cardSurcharge={receiptSale.cardSurcharge}
+                        cardSurchargePercent={receiptSale.cardSurchargePercent}
+                        taxTotal={receiptSale.taxTotal}
+                        total={receiptSale.total}
+                        advanceOrderCode={receiptSale.advanceOrderCode}
+                        advanceDepositAmount={receiptSale.advanceDepositAmount}
+                        advanceDepositMethodLabel={
+                          receiptSale.advanceDepositMethod
+                            ? PAYMENT_METHOD_OPTIONS.find((m) => m.id === receiptSale.advanceDepositMethod)?.label ??
+                              receiptSale.advanceDepositMethod
+                            : undefined
+                        }
+                        payments={receiptSale.payments.map((p) => ({
+                          label: `Pago (${PAYMENT_METHOD_OPTIONS.find((m) => m.id === p.method)?.label ?? p.method}${p.referenceCode ? ` · ${p.referenceCode}` : ''})`,
+                          amount: p.amount,
+                        }))}
+                        cashReceived={receiptSale.cashReceived}
+                        changeAmount={receiptSale.changeAmount}
+                        qrValue={qrVal}
+                        hash={receiptSunatDoc?.pseHash}
+                        pseMessage={receiptSunatDoc?.pseMessage}
+                        footer={receiptCompany.ticketFooter}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })()}
@@ -5500,7 +6111,10 @@ export function PosTerminalView({
                     cashierName: receiptSale.cashierName,
                     notes: receiptSale.notes,
                     isVoided: receiptSale.status === 'voided',
-                    paperSize: receiptCompany.ticketPaperSize,
+                    paperSize:
+                      localPrefs.localPrintFormat === 'global'
+                        ? receiptCompany.ticketPaperSize
+                        : localPrefs.localPrintFormat,
                     template: receiptCompany.ticketTemplate,
                     items: receiptSale.items.map((item) => ({
                       name: item.productName,
@@ -5795,6 +6409,63 @@ export function PosTerminalView({
           ))}
         </div>
       )}
+      {confirmClearCartOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-xl max-w-sm w-full p-5 border border-slate-200 shadow-xl space-y-4 text-xs">
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-slate-900">¿Vaciar carrito actual?</h3>
+              <p className="text-slate-600">
+                Se quitarán {cart.length + cartPacks.length} línea(s) del ticket actual. Esta acción no afecta ventas ya emitidas.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearCartOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={performClearCart}
+                className="px-3.5 py-2 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 cursor-pointer"
+              >
+                Sí, vaciar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <PosLocalPrefsModal
+        open={prefsModalOpen}
+        prefs={localPrefs}
+        onChange={updateLocalPrefs}
+        onReset={handleResetLocalPrefs}
+        onClearRecents={handleClearRecentProducts}
+        onClose={() => setPrefsModalOpen(false)}
+      />
+
+      <PosQuickCalculatorModal
+        open={calcModalOpen}
+        cartTotal={cartTotals.total}
+        onClose={() => setCalcModalOpen(false)}
+      />
+
+      <PosShortcutsHelpModal
+        open={shortcutsHelpOpen}
+        shortcuts={localPrefs.shortcuts}
+        onOpenPrefs={() => setPrefsModalOpen(true)}
+        onClose={() => setShortcutsHelpOpen(false)}
+      />
+
+      <PosVisualLockOverlay
+        locked={screenLocked}
+        cashierName={profile?.fullName || 'Cajero'}
+        registerCode={activeRegister?.code || ''}
+        onUnlock={() => setScreenLocked(false)}
+      />
     </div>
   );
 }

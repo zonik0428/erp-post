@@ -1375,7 +1375,7 @@ export function CatalogProductsView({
             {serverTotalCount !== null ? `${serverTotalCount.toLocaleString('es-PE')} registrados · ` : ''}
             {serverActiveCount !== null
               ? `${serverActiveCount.toLocaleString('es-PE')} activos · `
-              : `${mergedProducts.filter((p) => p.isActive).length} activos en caché · `}
+              : `${mergedProducts.filter((p) => p.isActive).length} activos · `}
             {categories.filter((c) => c.isActive).length} categorías · {brands.filter((b) => b.isActive).length} marcas
           </p>
         </div>
