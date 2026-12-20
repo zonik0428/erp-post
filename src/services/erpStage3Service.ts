@@ -4959,4 +4959,27 @@ export async function fetchAllCatalogAndBalancesForReport(params: {
   return { products, balances, productsTruncated, balancesTruncated };
 }
 
-
+export async function updateProductImageUrl(params: {
+  product: Product;
+  imageUrl: string;
+}): Promise<Product> {
+  const cleanUrl = (params.imageUrl || '').trim();
+  if (cleanUrl && (cleanUrl.length > 60000 || !isSafeStoredMediaPath(cleanUrl))) {
+    throw new Error('La imagen seleccionada no es válida o supera el tamaño permitido.');
+  }
+  const prodRef = doc(db, 'products', params.product.id);
+  try {
+    await updateDoc(prodRef, {
+      imageUrl: cleanUrl,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `products/${params.product.id}`);
+  }
+  const updated: Product = {
+    ...params.product,
+    imageUrl: cleanUrl,
+  };
+  await upsertProductsInAllCachedCatalogs([updated]).catch(() => undefined);
+  return updated;
+}

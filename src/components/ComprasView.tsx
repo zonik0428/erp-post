@@ -33,6 +33,7 @@ import { computePurchaseFinancials, downloadPurchasePdf } from '../lib/purchaseP
 import {
   saveProduct,
   searchProductsServer,
+  updateProductImageUrl,
 } from '../services/erpStage3Service.ts';
 import {
   computePurchaseProration,
@@ -170,6 +171,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const [qpQty, setQpQty] = useState('1');
   const [qpError, setQpError] = useState<string | null>(null);
   const [qpBusy, setQpBusy] = useState(false);
+  const [uploadingLineImageId, setUploadingLineImageId] = useState<string | null>(null);
 
   const branchWarehouses = useMemo(
     () => warehouses.filter((w) => w.isActive && w.branchId === (branchId || allowedBranches[0]?.id)),
@@ -345,6 +347,42 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       setQpError(err instanceof Error ? err.message : 'No se pudo procesar la imagen.');
     } finally {
       setQpImageBusy(false);
+    }
+  };
+
+  const handleLineProductImage = async (
+    product: Product,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingLineImageId(product.id);
+    setFeedback(null);
+    try {
+      const savedUrl = await uploadImageAsset({ file, folder: 'products' });
+      const updated = await updateProductImageUrl({ product, imageUrl: savedUrl });
+      setLines((prev) =>
+        prev.map((l) => (l.product.id === updated.id ? { ...l, product: updated } : l))
+      );
+      setCachedCatalog((prev) => {
+        const idx = prev.findIndex((p) => p.id === updated.id);
+        if (idx < 0) return [updated, ...prev];
+        const next = [...prev];
+        next[idx] = updated;
+        return next;
+      });
+      setFeedback({
+        type: 'ok',
+        text: `Imagen actualizada para "${updated.name}".`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'No se pudo actualizar la imagen del producto.',
+      });
+    } finally {
+      setUploadingLineImageId(null);
     }
   };
 
@@ -1143,10 +1181,72 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                           return (
                             <tr key={line.product.id} className={isLoss ? 'bg-rose-50/40' : ''}>
                               <td className="px-2.5 py-2">
-                                <p className="font-medium text-slate-900 leading-tight">{line.product.name}</p>
-                                <p className="font-mono text-[10px] text-slate-500">
-                                  {line.product.internalCode || 'SIN SKU'}
-                                </p>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {canEditSalePrice ? (
+                                    <label
+                                      className="group relative h-9 w-9 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer hover:border-emerald-400"
+                                      title={
+                                        isDisplayableProductImage(line.product.imageUrl)
+                                          ? 'Cambiar imagen del producto'
+                                          : 'Agregar imagen al producto'
+                                      }
+                                    >
+                                      {uploadingLineImageId === line.product.id ? (
+                                        <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+                                      ) : isDisplayableProductImage(line.product.imageUrl) ? (
+                                        <>
+                                          <img
+                                            src={line.product.imageUrl}
+                                            alt={line.product.name}
+                                            className="h-full w-full object-cover"
+                                          />
+                                          <span className="absolute inset-0 bg-slate-950/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                                            <ImagePlus className="h-3.5 w-3.5 text-white" />
+                                          </span>
+                                        </>
+                                      ) : (
+                                        <ImagePlus className="h-4 w-4 text-emerald-600 group-hover:scale-110 transition" />
+                                      )}
+                                      <input
+                                        type="file"
+                                        accept="image/png,image/jpeg,image/webp"
+                                        onChange={(e) => void handleLineProductImage(line.product, e)}
+                                        disabled={uploadingLineImageId === line.product.id}
+                                        className="hidden"
+                                      />
+                                    </label>
+                                  ) : isDisplayableProductImage(line.product.imageUrl) ? (
+                                    <img
+                                      src={line.product.imageUrl}
+                                      alt={line.product.name}
+                                      className="h-9 w-9 rounded-md border border-slate-200 object-cover shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="h-9 w-9 rounded-md border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0">
+                                      <Package className="h-4 w-4 text-slate-400" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="font-medium text-slate-900 leading-tight">{line.product.name}</p>
+                                    <div className="flex items-center gap-1.5">
+                                      <p className="font-mono text-[10px] text-slate-500">
+                                        {line.product.internalCode || 'SIN SKU'}
+                                      </p>
+                                      {canEditSalePrice && !isDisplayableProductImage(line.product.imageUrl) && (
+                                        <label className="text-[10px] font-medium text-emerald-700 hover:underline cursor-pointer">
+                                          + Foto
+                                          <input
+                                            type="file"
+                                            accept="image/png,image/jpeg,image/webp"
+                                            onChange={(e) => void handleLineProductImage(line.product, e)}
+                                            disabled={uploadingLineImageId === line.product.id}
+                                            className="hidden"
+                                          />
+                                        </label>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
                               </td>
                               <td className="px-1.5 py-2 text-right">
                                 <input
