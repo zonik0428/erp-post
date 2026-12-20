@@ -11,6 +11,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  FolderArchive,
   History,
   ImagePlus,
   Layers,
@@ -70,12 +71,14 @@ import {
 import {
   saveProductPack,
 } from '../services/erpStage5Service.ts';
+import { CatalogImageArchiveModal } from './CatalogImageArchiveModal.tsx';
 import {
   UNIT_OF_MEASURE_OPTIONS,
   type Branch,
   type BranchProductConfig,
   type Brand,
   type Category,
+  type InventoryBalance,
   type PriceHistoryEntry,
   type Product,
   type ProductPack,
@@ -89,6 +92,7 @@ interface CatalogProductsViewProps {
   categories: Category[];
   brands: Brand[];
   products: Product[];
+  balances?: InventoryBalance[];
   branchConfigs: BranchProductConfig[];
   priceHistory: PriceHistoryEntry[];
   productPacks?: ProductPack[];
@@ -243,6 +247,7 @@ export function CatalogProductsView({
   categories,
   brands,
   products,
+  balances = [],
   branchConfigs,
   priceHistory,
   productPacks = [],
@@ -382,6 +387,10 @@ export function CatalogProductsView({
   const [importDefaultWarehouseId, setImportDefaultWarehouseId] = useState('');
   const [importExistingStockMode, setImportExistingStockMode] = useState<'set' | 'add'>('set');
   const shouldPauseRef = useRef(false);
+
+  // Modal Exportar / Importar Catálogo con Imágenes (ZIP)
+  const [archiveModalOpen, setArchiveModalOpen] = useState(false);
+  const [archiveModalTab, setArchiveModalTab] = useState<'export' | 'import'>('export');
 
   // Selección múltiple, acciones masivas y generador de etiquetas de código de barras
   const [selectedLabelProductIds, setSelectedLabelProductIds] = useState<string[]>([]);
@@ -717,6 +726,45 @@ export function CatalogProductsView({
     });
     return map;
   }, [branchConfigs]);
+
+  const stockByProductMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { total: number; reserved: number; byBranch: { branchCode: string; quantity: number }[] }
+    >();
+    const branchAccum = new Map<string, Map<string, number>>();
+    for (let i = 0; i < balances.length; i++) {
+      const bal = balances[i];
+      const qty = Number(bal.quantity) || 0;
+      const res = Number(bal.reservedQuantity) || 0;
+      const prev = map.get(bal.productId);
+      if (prev) {
+        prev.total += qty;
+        prev.reserved += res;
+      } else {
+        map.set(bal.productId, { total: qty, reserved: res, byBranch: [] });
+      }
+      let bMap = branchAccum.get(bal.productId);
+      if (!bMap) {
+        bMap = new Map<string, number>();
+        branchAccum.set(bal.productId, bMap);
+      }
+      bMap.set(bal.branchCode, (bMap.get(bal.branchCode) ?? 0) + qty);
+    }
+    branchAccum.forEach((bMap, productId) => {
+      const entry = map.get(productId);
+      if (!entry) return;
+      entry.total = Math.round(entry.total * 1000) / 1000;
+      entry.reserved = Math.round(entry.reserved * 1000) / 1000;
+      entry.byBranch = Array.from(bMap.entries())
+        .map(([branchCode, quantity]) => ({
+          branchCode,
+          quantity: Math.round(quantity * 1000) / 1000,
+        }))
+        .sort((a, b) => a.branchCode.localeCompare(b.branchCode, 'es', { numeric: true }));
+    });
+    return map;
+  }, [balances]);
 
   const handleInitTaxonomy = async () => {
     if (!profile) return;
@@ -1410,6 +1458,20 @@ export function CatalogProductsView({
               Exportar Excel
             </button>
           )}
+          {(canExport || canCreate || canEdit) && (
+            <button
+              type="button"
+              onClick={() => {
+                setArchiveModalTab(canExport ? 'export' : 'import');
+                setArchiveModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Exportar o importar todos los productos con sus imágenes en un archivo ZIP"
+            >
+              <FolderArchive className="w-4 h-4" />
+              Con Imágenes (ZIP)
+            </button>
+          )}
           {canCreate && (
             <button
               type="button"
@@ -1772,6 +1834,7 @@ export function CatalogProductsView({
                       {canViewCosts && <th className="py-2.5 px-2 text-right whitespace-nowrap">Costo</th>}
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Venta</th>
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Mayor</th>
+                      <th className="py-2.5 px-2 text-right whitespace-nowrap">Stock</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap">Alcance / Estado</th>
                       <th className="py-2.5 pl-2 pr-3 text-right sticky right-0 z-10 bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
                         Acciones
@@ -1837,6 +1900,43 @@ export function CatalogProductsView({
                           <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
                             {formatPEN(p.wholesalePrice)}
                           </td>
+                          {(() => {
+                            const st = stockByProductMap.get(p.id);
+                            const qty = st?.total ?? 0;
+                            const reserved = st?.reserved ?? 0;
+                            const isOut = qty <= 0;
+                            const isLow = qty > 0 && p.minStockDefault > 0 && qty <= p.minStockDefault;
+                            const breakdownTitle = st && st.byBranch.length > 0
+                              ? st.byBranch.map((b) => `${b.branchCode}: ${b.quantity}`).join(' · ')
+                              : 'Sin stock registrado';
+                            return (
+                              <td
+                                className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap"
+                                title={breakdownTitle}
+                              >
+                                <p
+                                  className={`font-semibold ${
+                                    isOut
+                                      ? 'text-rose-600'
+                                      : isLow
+                                        ? 'text-amber-700'
+                                        : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {qty.toLocaleString('es-PE', { maximumFractionDigits: 3 })}
+                                </p>
+                                {reserved > 0 ? (
+                                  <p className="text-[10px] font-medium text-amber-600">
+                                    Res. {reserved.toLocaleString('es-PE', { maximumFractionDigits: 3 })}
+                                  </p>
+                                ) : st && st.byBranch.length > 1 ? (
+                                  <p className="text-[10px] font-sans text-slate-400">
+                                    {st.byBranch.length} sedes
+                                  </p>
+                                ) : null}
+                              </td>
+                            );
+                          })()}
                           <td className="py-2.5 px-2.5 whitespace-nowrap">
                             <p className="text-[11px] text-slate-700">
                               {p.isGlobal ? 'Todas las sedes' : p.exclusiveBranchCode}
@@ -3904,6 +4004,41 @@ export function CatalogProductsView({
             </div>
           </div>
         </div>
+      )}
+
+      {archiveModalOpen && profile && (
+        <CatalogImageArchiveModal
+          open={archiveModalOpen}
+          initialTab={archiveModalTab}
+          onClose={() => setArchiveModalOpen(false)}
+          actorUid={profile.uid}
+          actorName={profile.fullName}
+          isAdminUser={isAdminUser}
+          branchScope={profile.branchScope}
+          branches={visibleBranches}
+          categories={categories}
+          brands={brands}
+          companyName={companySettings?.tradeName || companySettings?.businessName || 'Catálogo'}
+          existingProducts={mergedProducts}
+          canExport={canExport}
+          canImport={canCreate || canEdit}
+          onImportCompleted={(summary) => {
+            extraMapRef.current.clear();
+            cursorRef.current = null;
+            hasMoreRef.current = true;
+            setExtraPagedProducts([]);
+            setProductsCursor(null);
+            setHasMoreProducts(true);
+            setServerSearchHits([]);
+            setServerFilterHits([]);
+            setCurrentPage(1);
+            void refreshServerCounts();
+            setFeedback({
+              type: 'success',
+              text: `Catálogo con imágenes importado: ${summary.created} nuevo(s), ${summary.updated} actualizado(s), ${summary.imagesUploaded} imagen(es) cargada(s).`,
+            });
+          }}
+        />
       )}
     </div>
   );

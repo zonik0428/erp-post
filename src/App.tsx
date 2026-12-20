@@ -1014,6 +1014,7 @@ function ErpWorkspaceShell({
                 categories={data.categories}
                 brands={data.brands}
                 products={data.products}
+                balances={data.balances}
                 branchConfigs={data.branchConfigs}
                 priceHistory={data.priceHistory}
                 productPacks={data.productPacks}
