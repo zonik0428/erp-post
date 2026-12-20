@@ -86,6 +86,17 @@ function safePdfName(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]+/g, '_');
 }
 
+export function shortCuadreChannelLabel(key: PosCuadreChannelRow['key']): string {
+  if (key === 'yape') return 'Yape';
+  if (key === 'tarjeta') return 'Tarjeta';
+  return 'Efectivo';
+}
+
+export function formatCuadreSigned(amount: number): string {
+  const n = round2(amount);
+  return `${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+}
+
 export function computePosCuadreAnalysis(params: {
   efectivoSystem: number;
   yapeSystem: number;
@@ -116,8 +127,8 @@ export function computePosCuadreAnalysis(params: {
 
   const rows: PosCuadreChannelRow[] = [
     buildRow('efectivo', 'Efectivo', params.efectivoSystem, params.efectivoReal),
-    buildRow('yape', 'Yape / Digitales', params.yapeSystem, params.yapeReal),
-    buildRow('tarjeta', 'Tarjeta Déb./Créd.', params.tarjetaSystem, params.tarjetaReal),
+    buildRow('yape', 'Yape', params.yapeSystem, params.yapeReal),
+    buildRow('tarjeta', 'Tarjeta', params.tarjetaSystem, params.tarjetaReal),
   ];
 
   const totalSystem = round2(rows.reduce((a, r) => a + r.systemAmount, 0));
@@ -202,19 +213,35 @@ export function downloadPosCuadrePdf(
   format: CuadrePrintFormat
 ): void {
   const isTicket = format === 'ticket80' || format === 'ticket58';
+  const netMov = round2(record.cashInSystem - record.cashOutSystem);
+  const netMovStr = formatCuadreSigned(netMov);
+  const hasMovTotals = record.cashInSystem > 0 || record.cashOutSystem > 0;
+  const maxAmtLen = Math.max(
+    ...[
+      ...record.rows.flatMap((r) => [
+        r.systemAmount.toFixed(2),
+        r.realAmount.toFixed(2),
+        formatCuadreSigned(r.difference),
+      ]),
+      record.totalSystem.toFixed(2),
+      record.totalReal.toFixed(2),
+      formatCuadreSigned(record.netDifference),
+      netMovStr,
+    ].map((s) => s.length)
+  );
 
   if (isTicket) {
     const widthMm = format === 'ticket58' ? 58 : 80;
     const is58 = format === 'ticket58';
-    const margin = is58 ? 2.5 : 3.5;
+    const margin = is58 ? 3.2 : 4.2;
     const contentWidth = widthMm - margin * 2;
     const measureDoc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, 260] });
 
     const render = (doc: jsPDF, draw: boolean): number => {
       let y = 6;
-      const gap = is58 ? 3.2 : 3.6;
-      const base = is58 ? 7.0 : 7.8;
-      const rightW = is58 ? 16 : 22;
+      const gap = is58 ? 3.1 : 3.5;
+      const base = is58 ? 6.6 : 7.4;
+      const rightW = is58 ? 16 : 21;
 
       if (draw) doc.setTextColor(0, 0, 0);
 
@@ -259,6 +286,7 @@ export function downloadPosCuadrePdf(
         y += 0.8;
         if (draw) {
           doc.setDrawColor(0, 0, 0);
+          doc.setLineWidth(0.2);
           if (!solid) doc.setLineDashPattern([1, 1], 0);
           doc.line(margin, y, widthMm - margin, y);
           doc.setLineDashPattern([], 0);
@@ -273,10 +301,10 @@ export function downloadPosCuadrePdf(
       y += 0.6;
       if (draw) {
         doc.setFillColor(0, 0, 0);
-        doc.rect(margin, y - 3.1, contentWidth, 5.0, 'F');
+        doc.rect(margin, y - 3.0, contentWidth, 4.8, 'F');
         doc.setTextColor(255, 255, 255);
       }
-      center('COMPROBANTE DE CUADRE DE CAJA', base + 0.1, true);
+      center('COMPROBANTE DE CUADRE DE CAJA', base, true);
       if (draw) doc.setTextColor(0, 0, 0);
       y += 1.0;
 
@@ -287,47 +315,149 @@ export function downloadPosCuadrePdf(
       left(`Cuadre: ${record.savedAtLabel}`);
       if (record.posBatchNumber) left(`Lote POS: ${record.posBatchNumber}`);
 
-      div();
-      left('SISTEMA VS REAL', base, true);
-      for (const r of record.rows) {
-        const tag =
-          r.status === 'ok' ? 'OK' : r.status === 'sobra' ? 'SOBRA' : 'FALTA';
-        const diffSign = r.difference > 0 ? '+' : '';
-        left(r.label.toUpperCase(), base - 0.2, true);
-        row('  Sistema:', formatPEN(r.systemAmount), base - 0.3);
-        row('  Real:', formatPEN(r.realAmount), base - 0.3);
-        row(`  Dif (${tag}):`, `${diffSign}${formatPEN(r.difference)}`, base - 0.2, true);
-      }
+      y += 1.2;
 
-      div(true);
-      row('TOTAL SISTEMA:', formatPEN(record.totalSystem), base, true);
-      row('TOTAL REAL:', formatPEN(record.totalReal), base, true);
+      // Tabla con bordes: Medio | Sist. | Real | Dif. + autoajuste de anchos/fuente
+      const numFrac = maxAmtLen >= 10 ? 0.265 : maxAmtLen >= 8 ? 0.25 : 0.23;
+      const lblFrac = 1 - numFrac * 3;
+      const colWidths = [
+        contentWidth * lblFrac,
+        contentWidth * numFrac,
+        contentWidth * numFrac,
+        contentWidth * numFrac,
+      ];
+      const tblFontSize = (() => {
+        if (is58) return maxAmtLen >= 10 ? 5.2 : maxAmtLen >= 8 ? 5.7 : 6.1;
+        return maxAmtLen >= 10 ? 6.0 : maxAmtLen >= 8 ? 6.6 : 7.0;
+      })();
+      const cellPad = is58 ? 0.8 : 1.1;
+
+      const fitCellText = (txt: string, maxW: number, fSize: number, bold: boolean): string => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(fSize);
+        if (doc.getTextWidth(txt) <= maxW) return txt;
+        let out = txt;
+        while (out.length > 1 && doc.getTextWidth(`${out}.`) > maxW) {
+          out = out.slice(0, -1);
+        }
+        return `${out}.`;
+      };
+
+      const drawTableRow = (
+        cells: [string, string, string, string],
+        opts?: { header?: boolean; bold?: boolean; subLeft?: string; rowH?: number }
+      ) => {
+        const isHdr = Boolean(opts?.header);
+        const isBold = isHdr || Boolean(opts?.bold);
+        const hasSub = Boolean(opts?.subLeft);
+        const rowH = opts?.rowH ?? (hasSub ? (is58 ? 6.0 : 6.6) : is58 ? 4.3 : 4.8);
+        if (draw) {
+          doc.setLineWidth(0.2);
+          doc.setDrawColor(0, 0, 0);
+          if (isHdr) {
+            doc.setFillColor(0, 0, 0);
+            doc.rect(margin, y, contentWidth, rowH, 'FD');
+          } else {
+            doc.rect(margin, y, contentWidth, rowH, 'D');
+          }
+          let cx = margin;
+          for (let i = 0; i < 4; i += 1) {
+            if (i > 0) doc.line(cx, y, cx, y + rowH);
+            const cw = colWidths[i];
+            const innerW = Math.max(2, cw - cellPad * 2);
+            doc.setTextColor(isHdr ? 255 : 0, isHdr ? 255 : 0, isHdr ? 255 : 0);
+            doc.setFont('helvetica', isBold ? 'bold' : 'normal');
+            doc.setFontSize(tblFontSize);
+            const textY = hasSub && i === 0 ? y + (is58 ? 2.6 : 2.9) : y + rowH / 2 + tblFontSize * 0.12;
+            const textToDraw = fitCellText(cells[i], innerW, tblFontSize, isBold);
+            if (i === 0) {
+              doc.text(textToDraw, cx + cellPad, textY);
+              if (hasSub && opts?.subLeft) {
+                const subSize = Math.max(4.4, tblFontSize - 1.2);
+                doc.setFont('helvetica', 'normal');
+                doc.setFontSize(subSize);
+                const subText = fitCellText(opts.subLeft, innerW, subSize, false);
+                doc.text(subText, cx + cellPad, y + rowH - (is58 ? 1.1 : 1.3));
+              }
+            } else {
+              doc.text(textToDraw, cx + cw - cellPad, textY, { align: 'right' });
+            }
+            cx += cw;
+          }
+          doc.setTextColor(0, 0, 0);
+        }
+        y += rowH;
+      };
+
+      drawTableRow(['Medio', 'Sist.', 'Real', 'Dif.'], { header: true });
+      for (const r of record.rows) {
+        drawTableRow([
+          shortCuadreChannelLabel(r.key),
+          r.systemAmount.toFixed(2),
+          r.realAmount.toFixed(2),
+          formatCuadreSigned(r.difference),
+        ]);
+      }
+      drawTableRow(
+        ['Mov.', netMovStr, '-', '-'],
+        {
+          subLeft: hasMovTotals
+            ? `+${Number.isInteger(record.cashInSystem) ? record.cashInSystem.toFixed(0) : record.cashInSystem.toFixed(2)}/-${Number.isInteger(record.cashOutSystem) ? record.cashOutSystem.toFixed(0) : record.cashOutSystem.toFixed(2)} Ef.`
+            : 'en Efec.',
+        }
+      );
+      drawTableRow(
+        [
+          'TOTAL',
+          record.totalSystem.toFixed(2),
+          record.totalReal.toFixed(2),
+          formatCuadreSigned(record.netDifference),
+        ],
+        { bold: true, rowH: is58 ? 4.8 : 5.4 }
+      );
+
+      y += 1.6;
       const netTag =
         Math.abs(record.netDifference) < 0.01
           ? 'CUADRADO'
           : record.netDifference > 0
             ? 'SOBRANTE'
             : 'FALTANTE';
-      row(
-        `DIF. NETA (${netTag}):`,
-        `${record.netDifference > 0 ? '+' : ''}${formatPEN(record.netDifference)}`,
-        base + 0.2,
-        true
-      );
+      row(`RESULTADO (${netTag}):`, formatCuadreSigned(record.netDifference), base - 0.1, true);
 
       if (record.crossAlerts.length > 0) {
-        div();
-        left('ALERTAS DE CRUCE DETECTADAS', base - 0.2, true);
+        y += 0.8;
+        const alertLines: string[] = [];
         for (const c of record.crossAlerts) {
-          left(
-            `- ${formatPEN(c.amount)}: sobra en ${c.overLabel} y falta en ${c.shortLabel}`,
-            base - 0.5
-          );
+          const ov = shortCuadreChannelLabel(c.overKey);
+          const sh = shortCuadreChannelLabel(c.shortKey);
+          const lines = doc.splitTextToSize(
+            `- ${formatPEN(c.amount)}: sobra en ${ov}, falta en ${sh}`,
+            contentWidth - 3
+          ) as string[];
+          alertLines.push(...lines);
         }
+        const boxH = 4.2 + alertLines.length * (gap - 0.3) + 1.4;
+        if (draw) {
+          doc.setLineWidth(0.25);
+          doc.setDrawColor(0, 0, 0);
+          doc.rect(margin, y, contentWidth, boxH, 'D');
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(base - 0.3);
+          doc.text('CRUCES DETECTADOS:', margin + 1.5, y + 3.2);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(base - 0.5);
+          let ay = y + 6.2;
+          for (const al of alertLines) {
+            doc.text(al, margin + 1.5, ay);
+            ay += gap - 0.3;
+          }
+        }
+        y += boxH + 1.6;
       }
 
       div();
-      left('RESUMEN EFECTIVO Y MOVIMIENTOS', base - 0.2, true);
+      left('RESUMEN EFECTIVO', base - 0.2, true);
       row('Fondo inicial:', formatPEN(record.openingAmount), base - 0.3);
       row('Ventas efectivo:', formatPEN(record.cashSalesSystem), base - 0.3);
       row('Ingresos manuales (+):', formatPEN(record.cashInSystem), base - 0.3);
@@ -356,7 +486,7 @@ export function downloadPosCuadrePdf(
       return y + 4;
     };
 
-    const h = Math.max(105, Math.ceil(render(measureDoc, false)));
+    const h = Math.max(108, Math.ceil(render(measureDoc, false)));
     const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: [widthMm, h] });
     render(pdf, true);
     pdf.save(safePdfName(`cuadre-${record.registerCode}-${format}.pdf`));
@@ -408,11 +538,12 @@ export function downloadPosCuadrePdf(
   doc.text('Comparativo Sistema vs. Real', margin, y);
   y += 6;
 
-  const cols = [62, 32, 32, 30, 26];
-  const drawRow = (vals: string[], aligns: ('left' | 'right')[], bold = false) => {
-    ensureSpace(6.5);
+  const cols = maxAmtLen >= 10 ? [50, 36, 36, 34, 26] : [60, 32, 32, 30, 28];
+  const a4RowSize = maxAmtLen >= 11 ? 7.8 : 8.6;
+  const drawRow = (vals: string[], aligns: ('left' | 'right')[], bold = false, subNote?: string) => {
+    ensureSpace(subNote ? 9.5 : 6.5);
     doc.setFont('helvetica', bold ? 'bold' : 'normal');
-    doc.setFontSize(8.6);
+    doc.setFontSize(a4RowSize);
     let x = margin;
     vals.forEach((v, i) => {
       const w = cols[i];
@@ -420,15 +551,24 @@ export function downloadPosCuadrePdf(
       else doc.text(v, x + 1, y);
       x += w;
     });
-    y += 5.4;
+    if (subNote) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(71, 85, 105);
+      doc.text(subNote, margin + 1, y + 3.4);
+      doc.setTextColor(15, 23, 42);
+      y += 8.0;
+    } else {
+      y += 5.4;
+    }
   };
 
-  drawRow(['Medio de pago', 'Sistema', 'Real', 'Diferencia', 'Estado'], ['left', 'right', 'right', 'right', 'right'], true);
+  drawRow(['Medio', 'Sistema', 'Real', 'Diferencia', 'Estado'], ['left', 'right', 'right', 'right', 'right'], true);
   for (const r of record.rows) {
     const tag = r.status === 'ok' ? 'Cuadrado' : r.status === 'sobra' ? 'Sobra' : 'Falta';
     drawRow(
       [
-        r.label,
+        shortCuadreChannelLabel(r.key),
         formatPEN(r.systemAmount),
         formatPEN(r.realAmount),
         `${r.difference > 0 ? '+' : ''}${formatPEN(r.difference)}`,
@@ -437,6 +577,20 @@ export function downloadPosCuadrePdf(
       ['left', 'right', 'right', 'right', 'right']
     );
   }
+  drawRow(
+    [
+      'Movimientos',
+      `${netMov > 0 ? '+' : ''}${formatPEN(netMov)}`,
+      '—',
+      '—',
+      'en Efec.',
+    ],
+    ['left', 'right', 'right', 'right', 'right'],
+    false,
+    hasMovTotals
+      ? `Ingresos (+${formatPEN(record.cashInSystem)}) / Retiros (-${formatPEN(record.cashOutSystem)}) · Incluidos en Efectivo`
+      : 'Sin movimientos manuales registrados · Incluidos en Efectivo'
+  );
   doc.setDrawColor(148, 163, 184);
   doc.line(margin, y - 2, pageW - margin, y - 2);
   const netTag =
@@ -461,14 +615,14 @@ export function downloadPosCuadrePdf(
     y += 4;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
-    doc.text('Posibles cruces detectados', margin, y);
+    doc.text('Cruces detectados', margin, y);
     y += 5;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     for (const c of record.crossAlerts) {
       ensureSpace(6);
       doc.text(
-        `• Posible cruce de ${formatPEN(c.amount)}: sobra en ${c.overLabel} y falta en ${c.shortLabel}.`,
+        `• Posible cruce de ${formatPEN(c.amount)}: sobra en ${shortCuadreChannelLabel(c.overKey)} y falta en ${shortCuadreChannelLabel(c.shortKey)}.`,
         margin + 1,
         y
       );
