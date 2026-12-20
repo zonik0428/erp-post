@@ -249,7 +249,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const [qpImageBusy, setQpImageBusy] = useState(false);
   const [qpPurchasePrice, setQpPurchasePrice] = useState('');
   const [qpSalePrice, setQpSalePrice] = useState('');
-  const [qpWholesalePrice, setQpWholesalePrice] = useState('');
   const [qpMinStock, setQpMinStock] = useState('5');
   const [qpQty, setQpQty] = useState('1');
   const [qpError, setQpError] = useState<string | null>(null);
@@ -399,19 +398,17 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   };
 
   const openQuickProductModal = (target: 'purchase' | 'order') => {
-    const activeCats = categories.filter((c) => c.isActive);
     const activeBrands = brands.filter((b) => b.isActive);
     setQuickProdTarget(target);
     setQpName('');
     setQpSku('');
     setQpBarcode('');
-    setQpCatId(activeCats[0]?.id || '');
+    setQpCatId('');
     setQpBrandId(activeBrands[0]?.id || '');
     setQpUnit('UND');
     setQpImageUrl('');
     setQpPurchasePrice('');
     setQpSalePrice('');
-    setQpWholesalePrice('');
     setQpMinStock('5');
     setQpQty(target === 'order' ? '10' : '1');
     setQpError(null);
@@ -475,7 +472,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     if (!user || !profile) return;
     const purchaseNum = Number(qpPurchasePrice);
     const saleNum = Number(qpSalePrice);
-    const wholesaleNum = qpWholesalePrice.trim() ? Number(qpWholesalePrice) : saleNum;
     const qtyNum = Number(qpQty);
 
     if (!Number.isFinite(purchaseNum) || purchaseNum < 0) {
@@ -513,7 +509,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
         imageUrl: qpImageUrl,
         purchasePrice: purchaseNum,
         salePrice: saleNum,
-        wholesalePrice: Number.isFinite(wholesaleNum) && wholesaleNum >= 0 ? wholesaleNum : saleNum,
+        wholesalePrice: saleNum,
         extraPrices: {},
         variantsSummary: [],
         minStockDefault: Math.max(0, Math.trunc(Number(qpMinStock) || 0)),
@@ -1390,7 +1386,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                           <th className="px-2.5 py-2">Producto</th>
                           <th className="px-1.5 py-2 text-right">Cant.</th>
                           <th className="px-1.5 py-2 text-right">Costo Compra</th>
-                          <th className="px-1.5 py-2 text-right">Prorrat./u</th>
                           <th className="px-1.5 py-2 text-right">P. Venta (S/)</th>
                           <th className="px-1.5 py-2 text-right">Inversión</th>
                           <th className="px-1.5 py-2 text-right">Ganancia</th>
@@ -1541,9 +1536,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                                   className="w-18 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
                                 />
                               </td>
-                              <td className="px-1.5 py-2 text-right font-mono text-slate-500 tabular-nums">
-                                +{(calc?.proratedExtraPerUnitPen || 0).toFixed(2)}
-                              </td>
                               <td className="px-1.5 py-2 text-right">
                                 <input
                                   type="number"
@@ -1597,7 +1589,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                         })}
                         {lines.length === 0 && (
                           <tr>
-                            <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
+                            <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
                               Selecciona productos a la izquierda para calcular costos, inversión y ganancia estimada.
                             </td>
                           </tr>
@@ -2565,7 +2557,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                       <th className="px-3 py-2">Producto</th>
                       <th className="px-2 py-2 text-right">Cant.</th>
                       <th className="px-2 py-2 text-right">Costo Compra</th>
-                      <th className="px-2 py-2 text-right">Prorrat./u</th>
                       <th className="px-2 py-2 text-right">P. Venta</th>
                       <th className="px-2 py-2 text-right">Inversión</th>
                       <th className="px-2 py-2 text-right">Ganancia</th>
@@ -2581,9 +2572,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                         <td className="px-2 py-2 text-right font-mono">{row.item.quantity}</td>
                         <td className="px-2 py-2 text-right font-mono">
                           {row.item.unitInvoiceCostOriginal.toFixed(2)}
-                        </td>
-                        <td className="px-2 py-2 text-right font-mono text-slate-500">
-                          +{row.item.proratedExtraPerUnitPen.toFixed(2)}
                         </td>
                         <td className="px-2 py-2 text-right font-mono">
                           S/ {row.salePricePen.toFixed(2)}
@@ -2890,7 +2878,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">
                     Stock inicial / Cant. *
@@ -2929,18 +2917,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     value={qpSalePrice}
                     onChange={(e) => setQpSalePrice(e.target.value)}
                     placeholder="0.00"
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">P. Mayor S/</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={qpWholesalePrice}
-                    onChange={(e) => setQpWholesalePrice(e.target.value)}
-                    placeholder="Igual"
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
                   />
                 </div>

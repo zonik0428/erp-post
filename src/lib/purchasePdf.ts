@@ -281,121 +281,196 @@ export function downloadPurchasePdf(
 
   y += cardH + 6;
 
-  // Tabla de productos
+  // Tabla de productos dentro de un card blanco con bordes redondeados (sin Código ni Prorrat.)
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9);
+  doc.setFontSize(9.2);
   doc.setTextColor(15, 23, 42);
   doc.text(`Detalle de Productos (${fin.rows.length} ítems · ${fin.totalQty} und.)`, margin, y);
-  y += 4;
+  y += 3.5;
 
   // Suma = 186mm
   const cols: { key: string; label: string; w: number; align: 'left' | 'right' }[] = [
-    { key: 'code', label: 'Código', w: 19, align: 'left' },
-    { key: 'name', label: 'Producto', w: 61, align: 'left' },
-    { key: 'qty', label: 'Cant.', w: 14, align: 'right' },
-    { key: 'cost', label: 'C. Compra', w: 18, align: 'right' },
-    { key: 'extra', label: 'Prorrat.', w: 16, align: 'right' },
-    { key: 'sale', label: 'P. Venta', w: 18, align: 'right' },
-    { key: 'inv', label: 'Inversión', w: 20, align: 'right' },
-    { key: 'prof', label: 'Ganancia', w: 20, align: 'right' },
+    { key: 'name', label: 'Producto', w: 84, align: 'left' },
+    { key: 'qty', label: 'Cant.', w: 16, align: 'right' },
+    { key: 'cost', label: 'C. Compra', w: 22, align: 'right' },
+    { key: 'sale', label: 'P. Venta', w: 20, align: 'right' },
+    { key: 'inv', label: 'Inversión', w: 22, align: 'right' },
+    { key: 'prof', label: 'Ganancia', w: 22, align: 'right' },
   ];
 
-  const drawTableHeader = () => {
-    doc.setFillColor(15, 23, 42);
-    doc.rect(margin, y, contentW, 6.2, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.8);
-    let cx = margin;
-    for (const col of cols) {
-      if (col.align === 'right') doc.text(col.label, cx + col.w - 1.2, y + 4.1, { align: 'right' });
-      else doc.text(col.label, cx + 1.2, y + 4.1);
-      cx += col.w;
+  const headerH = 7.4;
+  const totalsH = 7.8;
+  const cardRadius = 2.4;
+
+  // Pre-medir filas y dividir en segmentos por página para dibujar bordes redondeados limpios
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  const measuredRows = fin.rows.map((row) => {
+    const nameLines = doc.splitTextToSize(row.item.productName || '—', cols[0].w - 5) as string[];
+    const rowH = Math.max(6.8, nameLines.length * 3.5 + 3.1);
+    return { row, nameLines, rowH };
+  });
+
+  type MeasuredRow = (typeof measuredRows)[number];
+  const segments: MeasuredRow[][] = [];
+  let currentSeg: MeasuredRow[] = [];
+  let simY = y;
+  const maxContentY = pageH - 18;
+
+  measuredRows.forEach((mr, idx) => {
+    const isLast = idx === measuredRows.length - 1;
+    const neededHeader = currentSeg.length === 0 ? headerH : 0;
+    const neededFooter = isLast ? totalsH : 0;
+    if (currentSeg.length > 0 && simY + neededHeader + mr.rowH + neededFooter > maxContentY) {
+      segments.push(currentSeg);
+      currentSeg = [mr];
+      simY = 14 + headerH + mr.rowH;
+    } else {
+      if (currentSeg.length === 0 && simY + headerH + mr.rowH + neededFooter > maxContentY) {
+        doc.addPage();
+        simY = 14;
+      }
+      currentSeg.push(mr);
+      simY += neededHeader + mr.rowH;
     }
-    y += 6.2;
-    doc.setTextColor(15, 23, 42);
-  };
+  });
+  if (currentSeg.length > 0) segments.push(currentSeg);
 
-  drawTableHeader();
-
-  fin.rows.forEach((row, idx) => {
-    const { item } = row;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.9);
-    const nameLines = doc.splitTextToSize(item.productName || '—', cols[1].w - 2.4) as string[];
-    const rowH = Math.max(5.8, nameLines.length * 3.2 + 2.4);
-
-    if (y + rowH > pageH - 18) {
+  segments.forEach((seg, segIdx) => {
+    const isLastSeg = segIdx === segments.length - 1;
+    if (segIdx > 0) {
       doc.addPage();
       y = 14;
-      drawTableHeader();
     }
+    const segRowsH = seg.reduce((acc, r) => acc + r.rowH, 0);
+    const cardH = headerH + segRowsH + (isLastSeg ? totalsH : 0);
+    const cardTopY = y;
 
-    if (idx % 2 === 1) {
-      doc.setFillColor(248, 250, 252);
-      doc.rect(margin, y, contentW, rowH, 'F');
-    }
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.2);
-    doc.line(margin, y + rowH, margin + contentW, y + rowH);
+    // Fondo blanco con bordes redondeados
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(margin, cardTopY, contentW, cardH, cardRadius, cardRadius, 'F');
 
-    const vals = [
-      (doc.splitTextToSize(item.productCode || '—', cols[0].w - 2) as string[])[0] || '—',
-      nameLines,
-      String(item.quantity),
-      item.unitInvoiceCostPen.toFixed(2),
-      item.proratedExtraPerUnitPen > 0 ? `+${item.proratedExtraPerUnitPen.toFixed(2)}` : '0.00',
-      row.salePricePen > 0 ? `${row.salePricePen.toFixed(2)}${row.usedFallbackPrice ? '*' : ''}` : '0.00',
-      item.lineTotalPen.toFixed(2),
-      `${row.lineProfitPen > 0 ? '+' : ''}${row.lineProfitPen.toFixed(2)}`,
-    ];
+    // Cabecera oscura con esquinas superiores redondeadas
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(margin, cardTopY, contentW, headerH, cardRadius, cardRadius, 'F');
+    doc.rect(margin, cardTopY + headerH - cardRadius, contentW, cardRadius, 'F');
 
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
     let cx = margin;
     cols.forEach((col, cIdx) => {
-      const val = vals[cIdx];
-      doc.setFont('helvetica', cIdx === 6 || cIdx === 7 ? 'bold' : 'normal');
-      if (cIdx === 7) {
-        if (row.lineProfitPen >= 0) doc.setTextColor(4, 120, 87);
-        else doc.setTextColor(185, 28, 28);
+      const padL = cIdx === 0 ? 3 : 1.8;
+      const padR = cIdx === cols.length - 1 ? 3 : 1.8;
+      if (col.align === 'right') {
+        doc.text(col.label, cx + col.w - padR, cardTopY + 4.8, { align: 'right' });
       } else {
-        doc.setTextColor(15, 23, 42);
-      }
-      if (Array.isArray(val)) {
-        val.forEach((ln, li) => {
-          doc.text(ln, cx + 1.2, y + 3.8 + li * 3.1);
-        });
-      } else if (col.align === 'right') {
-        doc.text(val, cx + col.w - 1.2, y + 3.8, { align: 'right' });
-      } else {
-        doc.text(val, cx + 1.2, y + 3.8);
+        doc.text(col.label, cx + padL, cardTopY + 4.8);
       }
       cx += col.w;
     });
-    doc.setTextColor(15, 23, 42);
-    y += rowH;
+
+    y = cardTopY + headerH;
+
+    seg.forEach((mr, rIdx) => {
+      const { row, nameLines, rowH } = mr;
+      const { item } = row;
+      const isLastRow = rIdx === seg.length - 1;
+
+      if (rIdx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(margin + 0.2, y, contentW - 0.4, rowH, 'F');
+      }
+
+      if (!isLastRow || isLastSeg) {
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.2);
+        doc.line(margin + 0.4, y + rowH, margin + contentW - 0.4, y + rowH);
+      }
+
+      const vals = [
+        nameLines,
+        String(item.quantity),
+        item.unitInvoiceCostPen.toFixed(2),
+        row.salePricePen > 0
+          ? `${row.salePricePen.toFixed(2)}${row.usedFallbackPrice ? '*' : ''}`
+          : '0.00',
+        item.lineTotalPen.toFixed(2),
+        `${row.lineProfitPen > 0 ? '+' : ''}${row.lineProfitPen.toFixed(2)}`,
+      ];
+
+      let colX = margin;
+      doc.setFontSize(7.4);
+      cols.forEach((col, cIdx) => {
+        const val = vals[cIdx];
+        const padL = cIdx === 0 ? 3 : 1.8;
+        const padR = cIdx === cols.length - 1 ? 3 : 1.8;
+        doc.setFont('helvetica', cIdx === 4 || cIdx === 5 ? 'bold' : 'normal');
+        if (cIdx === 5) {
+          if (row.lineProfitPen >= 0) doc.setTextColor(4, 120, 87);
+          else doc.setTextColor(185, 28, 28);
+        } else {
+          doc.setTextColor(cIdx === 0 ? 15 : 51, cIdx === 0 ? 23 : 65, cIdx === 0 ? 42 : 85);
+        }
+        if (Array.isArray(val)) {
+          val.forEach((ln, li) => {
+            doc.text(ln, colX + padL, y + 4.4 + li * 3.4);
+          });
+        } else if (col.align === 'right') {
+          doc.text(val, colX + col.w - padR, y + 4.4, { align: 'right' });
+        } else {
+          doc.text(val, colX + padL, y + 4.4);
+        }
+        colX += col.w;
+      });
+      y += rowH;
+    });
+
+    if (isLastSeg) {
+      // Fila de totales dentro del card con esquinas inferiores redondeadas
+      doc.setFillColor(241, 245, 249);
+      doc.roundedRect(margin, y, contentW, totalsH, cardRadius, cardRadius, 'F');
+      doc.rect(margin, y, contentW, cardRadius, 'F');
+
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.3);
+      doc.line(margin, y, margin + contentW, y);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      doc.setTextColor(15, 23, 42);
+      doc.text('TOTALES', margin + 3, y + 5.0);
+
+      const qtyX = margin + cols[0].w + cols[1].w - 1.8;
+      doc.text(String(fin.totalQty), qtyX, y + 5.0, { align: 'right' });
+
+      const invX = margin + cols[0].w + cols[1].w + cols[2].w + cols[3].w + cols[4].w - 1.8;
+      doc.text(fin.inversionPen.toFixed(2), invX, y + 5.0, { align: 'right' });
+
+      doc.setTextColor(
+        fin.gananciaEstimadaPen >= 0 ? 4 : 185,
+        fin.gananciaEstimadaPen >= 0 ? 120 : 28,
+        fin.gananciaEstimadaPen >= 0 ? 87 : 28
+      );
+      doc.text(
+        `${fin.gananciaEstimadaPen > 0 ? '+' : ''}${fin.gananciaEstimadaPen.toFixed(2)}`,
+        pageW - margin - 3,
+        y + 5.0,
+        { align: 'right' }
+      );
+      doc.setTextColor(15, 23, 42);
+      y += totalsH;
+    }
+
+    // Borde exterior redondeado nítido del card
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(margin, cardTopY, contentW, cardH, cardRadius, cardRadius, 'S');
   });
 
-  // Fila de totales
-  ensureSpace(8);
-  doc.setFillColor(241, 245, 249);
-  doc.rect(margin, y, contentW, 6.8, 'F');
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.35);
-  doc.line(margin, y, margin + contentW, y);
-  doc.line(margin, y + 6.8, margin + contentW, y + 6.8);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
-  doc.setTextColor(15, 23, 42);
-  doc.text('TOTALES', margin + 1.2, y + 4.4);
-  const qtyX = margin + cols[0].w + cols[1].w + cols[2].w - 1.2;
-  doc.text(String(fin.totalQty), qtyX, y + 4.4, { align: 'right' });
-  const invX = pageW - margin - cols[7].w - 1.2;
-  doc.text(fin.inversionPen.toFixed(2), invX, y + 4.4, { align: 'right' });
-  doc.setTextColor(fin.gananciaEstimadaPen >= 0 ? 4 : 185, fin.gananciaEstimadaPen >= 0 ? 120 : 28, fin.gananciaEstimadaPen >= 0 ? 87 : 28);
-  doc.text(`${fin.gananciaEstimadaPen > 0 ? '+' : ''}${fin.gananciaEstimadaPen.toFixed(2)}`, pageW - margin - 1.2, y + 4.4, { align: 'right' });
-  doc.setTextColor(15, 23, 42);
-  y += 9;
+  y += 5;
 
   if (fin.hasFallbackPrices) {
     ensureSpace(5);
@@ -411,61 +486,76 @@ export function downloadPurchasePdf(
     y += 5;
   }
 
-  // Desglose de gastos prorrateados
-  if (purchase.extraCosts.length > 0) {
-    ensureSpace(12 + purchase.extraCosts.length * 4.5);
+  // Observaciones en card propio encima del resumen de gastos / totales finales (sin sobreponerse)
+  if (purchase.notes && purchase.notes.trim()) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    const nLines = doc.splitTextToSize(purchase.notes.trim(), contentW - 8) as string[];
+    const obsH = Math.max(13, 7.5 + nLines.length * 4.0 + 2.5);
+    ensureSpace(obsH + 4);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(margin, y, contentW, obsH, 1.8, 1.8, 'FD');
+
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.4);
-    doc.text('Desglose de Gastos Adicionales Prorrateados', margin, y);
-    y += 4.5;
+    doc.setFontSize(7.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Observaciones', margin + 3.5, y + 4.8);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(15, 23, 42);
+    nLines.forEach((l, li) => {
+      doc.text(l, margin + 3.5, y + 9.0 + li * 4.0);
+    });
+    y += obsH + 4.5;
+  }
+
+  // Desglose de gastos adicionales (si existen)
+  if (purchase.extraCosts.length > 0) {
+    const gastosH = 12 + purchase.extraCosts.length * 4.4;
+    ensureSpace(gastosH + 4);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(margin, y, contentW, gastosH, 1.8, 1.8, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.0);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Desglose de Gastos Adicionales', margin + 3.5, y + 5.0);
+
+    let gy = y + 9.2;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     purchase.extraCosts.forEach((c) => {
-      doc.text(`• ${c.label}`, margin + 2, y);
-      doc.text(formatPEN(c.amountPen), margin + 92, y, { align: 'right' });
-      y += 4.2;
+      doc.setTextColor(51, 65, 85);
+      doc.text(`• ${c.label}`, margin + 4, gy);
+      doc.setTextColor(15, 23, 42);
+      doc.text(formatPEN(c.amountPen), margin + contentW - 4, gy, { align: 'right' });
+      gy += 4.3;
     });
-    doc.setFont('helvetica', 'bold');
-    doc.text('Criterio de prorrateo:', margin + 2, y + 0.5);
-    doc.setFont('helvetica', 'normal');
-    doc.text(
-      purchase.prorationMethod === 'valor' ? 'Proporcional al valor' : 'Proporcional a cantidad',
-      margin + 32,
-      y + 0.5
-    );
-    y += 6;
+    y += gastosH + 5;
   }
 
-  // Notas / observaciones
-  if (purchase.notes && purchase.notes.trim()) {
-    ensureSpace(12);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.4);
-    doc.text('Observaciones', margin, y);
-    y += 4.2;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
-    const nLines = doc.splitTextToSize(purchase.notes.trim(), contentW - 2) as string[];
-    nLines.forEach((l) => {
-      ensureSpace(4.2);
-      doc.text(l, margin + 1, y);
-      y += 4.0;
-    });
-    y += 3;
-  }
-
-  // Firmas
-  y += 16;
-  ensureSpace(14);
+  // Pie de firma único: Administración Sistema + nombre del usuario
+  y += 14;
+  ensureSpace(16);
+  const sigCenter = pageW / 2;
   doc.setDrawColor(148, 163, 184);
-  doc.setLineWidth(0.3);
-  doc.line(margin + 12, y, margin + 78, y);
-  doc.line(pageW - margin - 78, y, pageW - margin - 12, y);
+  doc.setLineWidth(0.35);
+  doc.line(sigCenter - 40, y, sigCenter + 40, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.0);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Administración Sistema', sigCenter, y + 4.4, { align: 'center' });
+
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(`Registrado por (${purchase.actorName})`, margin + 45, y + 4.2, { align: 'center' });
-  doc.text('Recibido / Almacén', pageW - margin - 45, y + 4.2, { align: 'center' });
+  doc.text(purchase.actorName || '—', sigCenter, y + 8.4, { align: 'center' });
 
   doc.save(safePdfName(`compra-${purchase.code}.pdf`));
 }
