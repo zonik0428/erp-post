@@ -1,12 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Download,
   Keyboard,
   LayoutGrid,
   List,
+  Lock,
   Plus,
   Printer,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -20,8 +22,10 @@ import {
   DEFAULT_POS_SHORTCUTS,
   exportPosLocalPrefsJson,
   formatShortcutFromEvent,
+  hashPosLockPin,
   parsePosLocalPrefsJson,
   playPosSound,
+  verifyPosLockPin,
   type PosAfterSelectBehavior,
   type PosAutoPrintOverride,
   type PosCardSizeOverride,
@@ -36,6 +40,8 @@ import {
 
 interface PosLocalPrefsModalProps {
   open: boolean;
+  uid?: string;
+  initialTab?: PrefsTab;
   prefs: PosLocalPrefs;
   onChange: (next: PosLocalPrefs) => void;
   onReset: () => void;
@@ -43,7 +49,7 @@ interface PosLocalPrefsModalProps {
   onClose: () => void;
 }
 
-type PrefsTab = 'view' | 'flow' | 'sound' | 'print' | 'tools';
+export type PrefsTab = 'view' | 'flow' | 'sound' | 'print' | 'security' | 'tools';
 
 const SHORTCUT_LABELS: { key: keyof PosShortcutsConfig; label: string; hint: string }[] = [
   { key: 'focusSearch', label: 'Enfocar buscador', hint: 'Lleva el cursor a la barra de búsqueda' },
@@ -57,19 +63,105 @@ const SHORTCUT_LABELS: { key: keyof PosShortcutsConfig; label: string; hint: str
 
 export function PosLocalPrefsModal({
   open,
+  uid,
+  initialTab,
   prefs,
   onChange,
   onReset,
   onClearRecents,
   onClose,
 }: PosLocalPrefsModalProps) {
-  const [tab, setTab] = useState<PrefsTab>('view');
+  const [tab, setTab] = useState<PrefsTab>(initialTab || 'view');
   const [newBillInput, setNewBillInput] = useState('');
   const [recordingKey, setRecordingKey] = useState<keyof PosShortcutsConfig | null>(null);
   const [ioFeedback, setIoFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinMode, setPinMode] = useState<'idle' | 'change' | 'disable' | 'remove'>('idle');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    if (open && initialTab) {
+      setTab(initialTab);
+      setIoFeedback(null);
+      setPinMode('idle');
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setConfirmPinInput('');
+    }
+  }, [open, initialTab]);
+
   if (!open) return null;
+
+  const hasSavedPin = Boolean(prefs.lockPinHash);
+
+  const clearPinFields = () => {
+    setCurrentPinInput('');
+    setNewPinInput('');
+    setConfirmPinInput('');
+    setPinMode('idle');
+  };
+
+  const handleSaveNewPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanNew = newPinInput.replace(/\D/g, '');
+    const cleanConfirm = confirmPinInput.replace(/\D/g, '');
+    if (cleanNew.length < 4 || cleanNew.length > 6) {
+      setIoFeedback({ type: 'err', text: 'El PIN debe tener entre 4 y 6 dígitos numéricos.' });
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setIoFeedback({ type: 'err', text: 'El PIN y la confirmación no coinciden.' });
+      return;
+    }
+    setPinBusy(true);
+    try {
+      if (hasSavedPin) {
+        const ok = await verifyPosLockPin(currentPinInput, prefs.lockPinHash, uid);
+        if (!ok) {
+          setIoFeedback({ type: 'err', text: 'El PIN actual ingresado es incorrecto.' });
+          return;
+        }
+      }
+      const nextHash = await hashPosLockPin(cleanNew, uid);
+      onChange({ ...prefs, lockPinHash: nextHash, lockPinEnabled: true });
+      clearPinFields();
+      setIoFeedback({
+        type: 'ok',
+        text: hasSavedPin
+          ? 'PIN de bloqueo actualizado correctamente.'
+          : 'PIN de bloqueo activado correctamente.',
+      });
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const handleVerifyCurrentAction = async (action: 'disable' | 'remove') => {
+    setPinBusy(true);
+    try {
+      const ok = await verifyPosLockPin(currentPinInput, prefs.lockPinHash, uid);
+      if (!ok) {
+        setIoFeedback({ type: 'err', text: 'El PIN actual ingresado es incorrecto.' });
+        return;
+      }
+      if (action === 'disable') {
+        onChange({ ...prefs, lockPinEnabled: false });
+        setIoFeedback({
+          type: 'ok',
+          text: 'Bloqueo con PIN desactivado. Puedes volver a activarlo cuando quieras.',
+        });
+      } else {
+        onChange({ ...prefs, lockPinEnabled: false, lockPinHash: '' });
+        setIoFeedback({ type: 'ok', text: 'PIN de bloqueo eliminado correctamente.' });
+      }
+      clearPinFields();
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   const update = <K extends keyof PosLocalPrefs>(key: K, value: PosLocalPrefs[K]) => {
     onChange({ ...prefs, [key]: value });
@@ -116,7 +208,11 @@ export function PosLocalPrefsModal({
     try {
       const text = await file.text();
       const imported = parsePosLocalPrefsJson(text);
-      onChange(imported);
+      onChange({
+        ...imported,
+        lockPinEnabled: prefs.lockPinEnabled,
+        lockPinHash: prefs.lockPinHash,
+      });
       setIoFeedback({ type: 'ok', text: 'Preferencias importadas y aplicadas correctamente.' });
     } catch {
       setIoFeedback({ type: 'err', text: 'El archivo seleccionado no es una configuración válida.' });
@@ -128,6 +224,7 @@ export function PosLocalPrefsModal({
     { id: 'flow', label: 'Flujo', icon: <Zap className="w-3.5 h-3.5" /> },
     { id: 'sound', label: 'Sonidos', icon: <Volume2 className="w-3.5 h-3.5" /> },
     { id: 'print', label: 'Impresión', icon: <Printer className="w-3.5 h-3.5" /> },
+    { id: 'security', label: 'Bloqueo PIN', icon: <Lock className="w-3.5 h-3.5" /> },
     { id: 'tools', label: 'Atajos y Datos', icon: <Wrench className="w-3.5 h-3.5" /> },
   ];
 
@@ -680,6 +777,257 @@ export function PosLocalPrefsModal({
                   onToggle={(v) => update('showReceiptPreview', v)}
                 />
               </div>
+            </div>
+          )}
+
+          {tab === 'security' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border ${
+                      hasSavedPin && prefs.lockPinEnabled
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {hasSavedPin && prefs.lockPinEnabled ? (
+                      <ShieldCheck className="w-4 h-4" />
+                    ) : (
+                      <Lock className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-slate-900">
+                      Bloqueo visual de pantalla con PIN
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      {hasSavedPin && prefs.lockPinEnabled
+                        ? 'Activo: al bloquear la pantalla con el candado del POS, nadie podrá desbloquearla sin ingresar tu PIN.'
+                        : hasSavedPin
+                          ? 'Tienes un PIN guardado, pero actualmente está desactivado.'
+                          : 'Sin PIN configurado: al bloquear la pantalla, cualquiera puede presionar “Desbloquear pantalla”.'}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[10.5px] font-semibold rounded border shrink-0 ${
+                    hasSavedPin && prefs.lockPinEnabled
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-white border-slate-300 text-slate-600'
+                  }`}
+                >
+                  {hasSavedPin && prefs.lockPinEnabled ? 'Activo' : 'Desactivado'}
+                </span>
+              </div>
+
+              {!hasSavedPin && (
+                <form onSubmit={(e) => void handleSaveNewPin(e)} className="space-y-3 p-4 rounded-xl border border-slate-200 bg-white">
+                  <p className="font-semibold text-slate-900">Configurar nuevo PIN (4 a 6 dígitos)</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Nuevo PIN *</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="new-password"
+                        maxLength={6}
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Ej. 1234"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.25em] bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Confirmar PIN *</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="new-password"
+                        maxLength={6}
+                        value={confirmPinInput}
+                        onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="Repetir PIN"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.25em] bg-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      disabled={pinBusy || newPinInput.length < 4 || confirmPinInput.length < 4}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {pinBusy ? 'Guardando...' : 'Guardar y activar PIN'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {hasSavedPin && (
+                <div className="space-y-3">
+                  <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                    <ToggleRow
+                      label="Requerir PIN al desbloquear pantalla"
+                      hint={
+                        prefs.lockPinEnabled
+                          ? 'Para desactivar se te pedirá confirmar tu PIN actual.'
+                          : 'Activa esta opción para volver a proteger el candado del POS con tu PIN guardado.'
+                      }
+                      checked={prefs.lockPinEnabled}
+                      onToggle={(nextVal) => {
+                        setIoFeedback(null);
+                        if (nextVal) {
+                          onChange({ ...prefs, lockPinEnabled: true });
+                          setPinMode('idle');
+                          setIoFeedback({ type: 'ok', text: 'Bloqueo con PIN activado.' });
+                        } else {
+                          setCurrentPinInput('');
+                          setPinMode('disable');
+                        }
+                      }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIoFeedback(null);
+                        setCurrentPinInput('');
+                        setNewPinInput('');
+                        setConfirmPinInput('');
+                        setPinMode(pinMode === 'change' ? 'idle' : 'change');
+                      }}
+                      className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-800 font-medium hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cambiar PIN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIoFeedback(null);
+                        setCurrentPinInput('');
+                        setPinMode(pinMode === 'remove' ? 'idle' : 'remove');
+                      }}
+                      className="px-3 py-2 rounded-lg border border-red-200 bg-red-50 text-red-700 font-medium hover:bg-red-100 cursor-pointer"
+                    >
+                      Eliminar PIN
+                    </button>
+                  </div>
+
+                  {pinMode === 'change' && (
+                    <form onSubmit={(e) => void handleSaveNewPin(e)} className="space-y-3 p-4 rounded-xl border border-slate-200 bg-white">
+                      <p className="font-semibold text-slate-900">Cambiar PIN de bloqueo</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">PIN actual *</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="off"
+                            maxLength={6}
+                            value={currentPinInput}
+                            onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.2em]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Nuevo PIN *</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="new-password"
+                            maxLength={6}
+                            value={newPinInput}
+                            onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.2em]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-medium text-slate-700 mb-1">Confirmar *</label>
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            autoComplete="new-password"
+                            maxLength={6}
+                            value={confirmPinInput}
+                            onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.2em]"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={clearPinFields}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={pinBusy || currentPinInput.length < 4 || newPinInput.length < 4 || confirmPinInput.length < 4}
+                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          {pinBusy ? 'Actualizando...' : 'Guardar nuevo PIN'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {(pinMode === 'disable' || pinMode === 'remove') && (
+                    <div className="space-y-3 p-4 rounded-xl border border-amber-200 bg-amber-50/70">
+                      <p className="font-semibold text-amber-900">
+                        {pinMode === 'disable'
+                          ? 'Confirma tu PIN actual para desactivar la protección'
+                          : 'Confirma tu PIN actual para eliminar el PIN guardado'}
+                      </p>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          autoComplete="off"
+                          maxLength={6}
+                          value={currentPinInput}
+                          onChange={(e) => setCurrentPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="PIN actual"
+                          className="sm:w-44 px-3 py-2 border border-slate-300 rounded-lg font-mono tracking-[0.25em] bg-white"
+                        />
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleVerifyCurrentAction(pinMode)}
+                            disabled={pinBusy || currentPinInput.length < 4}
+                            className={`px-3.5 py-2 rounded-lg text-white font-semibold disabled:opacity-50 cursor-pointer ${
+                              pinMode === 'remove'
+                                ? 'bg-red-600 hover:bg-red-700'
+                                : 'bg-slate-900 hover:bg-slate-800'
+                            }`}
+                          >
+                            {pinBusy
+                              ? 'Verificando...'
+                              : pinMode === 'remove'
+                                ? 'Confirmar eliminación'
+                                : 'Confirmar y desactivar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearPinFields}
+                            className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500">
+                El PIN se guarda cifrado únicamente para tu usuario en este equipo y no se incluye al exportar ajustes. Si lo olvidas, puedes desbloquear cerrando sesión con tu contraseña.
+              </p>
             </div>
           )}
 

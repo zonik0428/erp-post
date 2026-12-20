@@ -61,13 +61,15 @@ import {
   eventMatchesShortcut,
   loadPosLocalPrefs,
   loadPosRecentProductIds,
+  loadPosScreenLocked,
   playPosSound,
   pushPosRecentProductId,
   resetPosLocalPrefs,
   savePosLocalPrefs,
+  savePosScreenLocked,
   type PosLocalPrefs,
 } from '../lib/posLocalPrefs.ts';
-import { PosLocalPrefsModal } from './PosLocalPrefsModal.tsx';
+import { PosLocalPrefsModal, type PrefsTab } from './PosLocalPrefsModal.tsx';
 import {
   PosQuickCalculatorModal,
   PosShortcutsHelpModal,
@@ -288,7 +290,7 @@ export function PosTerminalView({
   onExitPos,
   onGoToCashHistory,
 }: PosTerminalViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, logout } = useAuth();
   const { companySettings, uiPreferences } = useUiSettings();
   const posGridColumns = uiPreferences.posGridColumns || 'auto';
   const globalPosCardSize = uiPreferences.posCardSize || 'large';
@@ -299,9 +301,15 @@ export function PosTerminalView({
     loadPosRecentProductIds(profile?.uid)
   );
   const [prefsModalOpen, setPrefsModalOpen] = useState(false);
+  const [prefsInitialTab, setPrefsInitialTab] = useState<PrefsTab | undefined>(undefined);
   const [calcModalOpen, setCalcModalOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
-  const [screenLocked, setScreenLocked] = useState(false);
+  const [screenLocked, setScreenLocked] = useState<boolean>(() => {
+    const prefs = loadPosLocalPrefs(profile?.uid);
+    return prefs.lockPinEnabled && Boolean(prefs.lockPinHash)
+      ? loadPosScreenLocked(profile?.uid)
+      : false;
+  });
   const [confirmClearCartOpen, setConfirmClearCartOpen] = useState(false);
   const [lastCompletedSale, setLastCompletedSale] = useState<SaleRecord | null>(null);
   const [committedEnterQuery, setCommittedEnterQuery] = useState('');
@@ -366,16 +374,39 @@ export function PosTerminalView({
     const loaded = loadPosLocalPrefs(uid ?? undefined);
     setLocalPrefs(loaded);
     setRecentProductIds(loadPosRecentProductIds(uid ?? undefined));
+    setScreenLocked(
+      loaded.lockPinEnabled && Boolean(loaded.lockPinHash)
+        ? loadPosScreenLocked(uid ?? undefined)
+        : false
+    );
   }, [profile?.uid]);
+
+  const setPosLocked = (locked: boolean) => {
+    setScreenLocked(locked);
+    if (localPrefs.lockPinEnabled && localPrefs.lockPinHash) {
+      savePosScreenLocked(profile?.uid, locked);
+    } else if (!locked) {
+      savePosScreenLocked(profile?.uid, false);
+    }
+  };
 
   const updateLocalPrefs = (next: PosLocalPrefs) => {
     setLocalPrefs(next);
     savePosLocalPrefs(profile?.uid, next);
+    if (!next.lockPinEnabled || !next.lockPinHash) {
+      savePosScreenLocked(profile?.uid, false);
+    }
   };
 
   const handleResetLocalPrefs = () => {
     const clean = resetPosLocalPrefs(profile?.uid);
-    setLocalPrefs(clean);
+    const preserved: PosLocalPrefs = {
+      ...clean,
+      lockPinEnabled: localPrefs.lockPinEnabled,
+      lockPinHash: localPrefs.lockPinHash,
+    };
+    setLocalPrefs(preserved);
+    savePosLocalPrefs(profile?.uid, preserved);
   };
 
   const handleClearRecentProducts = () => {
@@ -3162,9 +3193,17 @@ export function PosTerminalView({
 
           <button
             type="button"
-            onClick={() => setScreenLocked(true)}
-            title="Bloqueo visual de pantalla"
-            className="p-2 text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer shrink-0"
+            onClick={() => setPosLocked(true)}
+            title={
+              localPrefs.lockPinEnabled && localPrefs.lockPinHash
+                ? 'Bloquear pantalla con PIN'
+                : 'Bloqueo visual de pantalla (sin PIN configurado)'
+            }
+            className={`p-2 bg-white border rounded-lg hover:bg-slate-50 cursor-pointer shrink-0 ${
+              localPrefs.lockPinEnabled && localPrefs.lockPinHash
+                ? 'text-emerald-700 border-emerald-300'
+                : 'text-slate-700 border-slate-300'
+            }`}
             aria-label="Bloquear pantalla"
           >
             <Lock className="w-4 h-4" />
@@ -6440,11 +6479,16 @@ export function PosTerminalView({
 
       <PosLocalPrefsModal
         open={prefsModalOpen}
+        uid={profile?.uid}
+        initialTab={prefsInitialTab}
         prefs={localPrefs}
         onChange={updateLocalPrefs}
         onReset={handleResetLocalPrefs}
         onClearRecents={handleClearRecentProducts}
-        onClose={() => setPrefsModalOpen(false)}
+        onClose={() => {
+          setPrefsModalOpen(false);
+          setPrefsInitialTab(undefined);
+        }}
       />
 
       <PosQuickCalculatorModal
@@ -6456,7 +6500,10 @@ export function PosTerminalView({
       <PosShortcutsHelpModal
         open={shortcutsHelpOpen}
         shortcuts={localPrefs.shortcuts}
-        onOpenPrefs={() => setPrefsModalOpen(true)}
+        onOpenPrefs={() => {
+          setPrefsInitialTab('tools');
+          setPrefsModalOpen(true);
+        }}
         onClose={() => setShortcutsHelpOpen(false)}
       />
 
@@ -6464,7 +6511,19 @@ export function PosTerminalView({
         locked={screenLocked}
         cashierName={profile?.fullName || 'Cajero'}
         registerCode={activeRegister?.code || ''}
-        onUnlock={() => setScreenLocked(false)}
+        uid={profile?.uid}
+        pinRequired={localPrefs.lockPinEnabled}
+        pinHash={localPrefs.lockPinHash}
+        onUnlock={() => setPosLocked(false)}
+        onOpenPinSettings={() => {
+          setPrefsInitialTab('security');
+          setPrefsModalOpen(true);
+        }}
+        onLogout={() => {
+          savePosScreenLocked(profile?.uid, false);
+          setScreenLocked(false);
+          void logout();
+        }}
       />
     </div>
   );

@@ -74,6 +74,10 @@ export interface PosLocalPrefs {
   shortcuts: PosShortcutsConfig;
   showRecentProducts: boolean;
   maxRecentProducts: number;
+
+  // 6. Seguridad local (bloqueo de pantalla con PIN)
+  lockPinEnabled: boolean;
+  lockPinHash: string;
 }
 
 export const DEFAULT_POS_SHORTCUTS: PosShortcutsConfig = {
@@ -121,10 +125,14 @@ export const DEFAULT_POS_LOCAL_PREFS: PosLocalPrefs = {
   shortcuts: { ...DEFAULT_POS_SHORTCUTS },
   showRecentProducts: true,
   maxRecentProducts: 8,
+
+  lockPinEnabled: false,
+  lockPinHash: '',
 };
 
 const PREFS_KEY_PREFIX = 'erp_pos_local_prefs_v1_';
 const RECENT_KEY_PREFIX = 'erp_pos_recent_products_v1_';
+const LOCK_KEY_PREFIX = 'erp_pos_screen_locked_v1_';
 const VALID_METHODS = new Set([
   'efectivo',
   'yape',
@@ -248,6 +256,14 @@ export function sanitizePosLocalPrefs(raw: unknown): PosLocalPrefs {
     showRecentProducts: typeof src.showRecentProducts === 'boolean' ? src.showRecentProducts : true,
     maxRecentProducts:
       Number.isFinite(maxRecent) && maxRecent >= 4 && maxRecent <= 16 ? maxRecent : 8,
+
+    lockPinHash: typeof src.lockPinHash === 'string' && src.lockPinHash.length <= 128 ? src.lockPinHash : '',
+    lockPinEnabled:
+      typeof src.lockPinEnabled === 'boolean' &&
+      typeof src.lockPinHash === 'string' &&
+      src.lockPinHash.length > 0
+        ? src.lockPinEnabled
+        : false,
   };
 }
 
@@ -282,7 +298,10 @@ export function resetPosLocalPrefs(uid: string | undefined): PosLocalPrefs {
 }
 
 export function exportPosLocalPrefsJson(prefs: PosLocalPrefs): string {
-  return JSON.stringify({ version: 1, app: 'pos_local_prefs', prefs }, null, 2);
+  const { lockPinEnabled: _e, lockPinHash: _h, ...safePrefs } = prefs;
+  void _e;
+  void _h;
+  return JSON.stringify({ version: 1, app: 'pos_local_prefs', prefs: safePrefs }, null, 2);
 }
 
 export function parsePosLocalPrefsJson(jsonText: string): PosLocalPrefs {
@@ -331,6 +350,71 @@ export function clearPosRecentProductIds(uid: string | undefined): void {
   } catch {
     // ignorar
   }
+}
+
+export function loadPosScreenLocked(uid: string | undefined): boolean {
+  if (typeof window === 'undefined' || !uid) return false;
+  try {
+    return window.localStorage.getItem(`${LOCK_KEY_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function savePosScreenLocked(uid: string | undefined, locked: boolean): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    if (locked) {
+      window.localStorage.setItem(`${LOCK_KEY_PREFIX}${uid}`, '1');
+    } else {
+      window.localStorage.removeItem(`${LOCK_KEY_PREFIX}${uid}`);
+    }
+  } catch {
+    // ignorar
+  }
+}
+
+function fallbackPinHash(material: string): string {
+  let h1 = 0xdeadbeef ^ material.length;
+  let h2 = 0x41c6ce57 ^ material.length;
+  for (let i = 0; i < material.length; i += 1) {
+    const ch = material.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `fb1_${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export async function hashPosLockPin(pin: string, uid?: string): Promise<string> {
+  const cleanPin = pin.replace(/\D/g, '');
+  const material = `erp-pos-lock-v1:${uid || 'local'}:${cleanPin}`;
+  try {
+    if (typeof window !== 'undefined' && window.crypto?.subtle) {
+      const bytes = new TextEncoder().encode(material);
+      const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `sha256_${hex}`;
+    }
+  } catch {
+    // usar fallback determinista si SubtleCrypto no está disponible
+  }
+  return fallbackPinHash(material);
+}
+
+export async function verifyPosLockPin(
+  candidatePin: string,
+  storedHash: string,
+  uid?: string
+): Promise<boolean> {
+  if (!storedHash) return false;
+  const cleanPin = candidatePin.replace(/\D/g, '');
+  if (cleanPin.length < 4 || cleanPin.length > 6) return false;
+  const expected = await hashPosLockPin(cleanPin, uid);
+  return expected === storedHash;
 }
 
 export function eventMatchesShortcut(e: KeyboardEvent, binding: string): boolean {
