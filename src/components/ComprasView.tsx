@@ -6,6 +6,7 @@ import {
   Building2,
   Calculator,
   ClipboardList,
+  Download,
   ImagePlus,
   Loader2,
   Package,
@@ -15,6 +16,7 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  TrendingUp,
   Truck,
   X,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   loadPosCatalogCache,
 } from '../lib/posCatalogCache.ts';
 import { filterAndRankProducts } from '../lib/productSearch.ts';
+import { computePurchaseFinancials, downloadPurchasePdf } from '../lib/purchasePdf.ts';
 import {
   saveProduct,
   searchProductsServer,
@@ -91,7 +94,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   supplierReturns,
 }) => {
   const { firebaseUser: user, profile, can } = useAuth();
-  const { accent, radiusClass } = useUiSettings();
+  const { accent, radiusClass, companySettings } = useUiSettings();
 
   const canCreate = Boolean(profile?.isSuperAdmin) || can('compras', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('compras', 'editar');
@@ -99,6 +102,8 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const canVoid = Boolean(profile?.isSuperAdmin) || can('compras', 'anular');
   const canCreateProduct =
     Boolean(profile?.isSuperAdmin) || can('productos', 'crear') || can('compras', 'crear');
+  const canEditSalePrice =
+    Boolean(profile?.isSuperAdmin) || can('productos', 'editar');
 
   const allowedBranches = useMemo(
     () =>
@@ -231,6 +236,23 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     return Array.from(map.values());
   }, [cachedCatalog, products, purchaseServerHits, poServerHits]);
 
+  const productsById = useMemo(() => {
+    const map = new Map<string, Product>();
+    mergedProducts.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [mergedProducts]);
+
+  const handleDownloadPurchasePdf = (p: PurchaseRecord) => {
+    const br = branches.find((b) => b.id === p.branchId || b.code === p.branchCode);
+    const wh = warehouses.find((w) => w.id === p.warehouseId || w.code === p.warehouseCode);
+    downloadPurchasePdf(p, {
+      company: companySettings,
+      branchName: br?.name || p.branchCode,
+      warehouseName: wh?.name || p.warehouseCode,
+      productsById,
+    });
+  };
+
   useEffect(() => {
     const term = productSearch.trim();
     if (!profile || term.length < 2) {
@@ -278,7 +300,15 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       if (idx >= 0) {
         return prev.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
       }
-      return [...prev, { product: prod, quantity: 1, unitInvoiceCostOriginal: prod.purchasePrice }];
+      return [
+        ...prev,
+        {
+          product: prod,
+          quantity: 1,
+          unitInvoiceCostOriginal: prod.purchasePrice,
+          salePricePen: prod.salePrice,
+        },
+      ];
     });
   };
 
@@ -382,7 +412,12 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       if (quickProdTarget === 'purchase') {
         setLines((prev) => [
           ...prev,
-          { product: created, quantity: qtyNum, unitInvoiceCostOriginal: purchaseNum },
+          {
+            product: created,
+            quantity: qtyNum,
+            unitInvoiceCostOriginal: purchaseNum,
+            salePricePen: saleNum,
+          },
         ]);
         setFeedback({
           type: 'ok',
@@ -419,6 +454,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           product: prod,
           quantity: it.quantity,
           unitInvoiceCostOriginal: it.estimatedUnitCostPen,
+          salePricePen: prod.salePrice,
         });
       }
     }
@@ -460,7 +496,24 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
         lines,
         orderId: selectedOrderId || undefined,
         notes,
+        canUpdateCatalogSalePrice: canEditSalePrice,
       });
+      if (created.items.length > 0) {
+        const updatedMap = new Map(created.items.map((it) => [it.productId, it]));
+        setCachedCatalog((prev) =>
+          prev.map((prod) => {
+            const it = updatedMap.get(prod.id);
+            if (!it) return prod;
+            return {
+              ...prod,
+              purchasePrice: Math.round(it.landedUnitCostPen * 100) / 100,
+              ...(canEditSalePrice && typeof it.salePricePen === 'number'
+                ? { salePrice: it.salePricePen }
+                : {}),
+            };
+          })
+        );
+      }
       setDocumentNumber('');
       setLines([]);
       setSelectedOrderId('');
@@ -468,7 +521,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       setNotes('');
       setFeedback({
         type: 'ok',
-        text: `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Costo total aterrizado: S/ ${created.totalLandedPen.toFixed(2)}.`,
+        text: `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`,
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al registrar compra.' });
@@ -1066,27 +1119,36 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-50 text-[11px] text-slate-600">
                         <tr>
-                          <th className="px-3 py-2">Producto</th>
-                          <th className="px-2 py-2 text-right">Cant.</th>
-                          <th className="px-2 py-2 text-right">Costo (S/)</th>
-                          <th className="px-2 py-2 text-right">Prorrateo/u</th>
-                          <th className="px-2 py-2 text-right">Costo Final S/</th>
-                          <th className="px-2 py-2 text-right">Subtotal S/</th>
-                          <th className="px-2 py-2" />
+                          <th className="px-2.5 py-2">Producto</th>
+                          <th className="px-1.5 py-2 text-right">Cant.</th>
+                          <th className="px-1.5 py-2 text-right">Costo Compra</th>
+                          <th className="px-1.5 py-2 text-right">Prorrat./u</th>
+                          <th className="px-1.5 py-2 text-right">P. Venta (S/)</th>
+                          <th className="px-1.5 py-2 text-right">Inversión</th>
+                          <th className="px-1.5 py-2 text-right">Ganancia</th>
+                          <th className="px-1.5 py-2" />
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {lines.map((line, idx) => {
                           const calc = prorationPreview.items[idx];
+                          const unitSale =
+                            line.salePricePen !== undefined
+                              ? line.salePricePen
+                              : line.product.salePrice;
+                          const lineRev = Math.round(line.quantity * unitSale * 100) / 100;
+                          const lineCost = calc?.lineTotalPen || 0;
+                          const lineProfit = Math.round((lineRev - lineCost) * 100) / 100;
+                          const isLoss = line.quantity > 0 && lineProfit < 0;
                           return (
-                            <tr key={line.product.id}>
-                              <td className="px-3 py-2">
-                                <p className="font-medium text-slate-900">{line.product.name}</p>
+                            <tr key={line.product.id} className={isLoss ? 'bg-rose-50/40' : ''}>
+                              <td className="px-2.5 py-2">
+                                <p className="font-medium text-slate-900 leading-tight">{line.product.name}</p>
                                 <p className="font-mono text-[10px] text-slate-500">
-                                  {line.product.internalCode}
+                                  {line.product.internalCode || 'SIN SKU'}
                                 </p>
                               </td>
-                              <td className="px-2 py-2 text-right">
+                              <td className="px-1.5 py-2 text-right">
                                 <input
                                   type="number"
                                   step="0.01"
@@ -1099,10 +1161,10 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                                       )
                                     )
                                   }
-                                  className="w-16 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
+                                  className="w-14 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
                                 />
                               </td>
-                              <td className="px-2 py-2 text-right">
+                              <td className="px-1.5 py-2 text-right">
                                 <input
                                   type="number"
                                   step="0.01"
@@ -1117,19 +1179,50 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                                       )
                                     )
                                   }
-                                  className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
+                                  className="w-18 rounded border border-slate-200 px-1.5 py-1 text-right font-mono text-xs"
                                 />
                               </td>
-                              <td className="px-2 py-2 text-right font-mono text-slate-600 tabular-nums">
-                                +S/ {(calc?.proratedExtraPerUnitPen || 0).toFixed(2)}
+                              <td className="px-1.5 py-2 text-right font-mono text-slate-500 tabular-nums">
+                                +{(calc?.proratedExtraPerUnitPen || 0).toFixed(2)}
                               </td>
-                              <td className="px-2 py-2 text-right font-mono font-semibold text-emerald-700 tabular-nums">
-                                S/ {(calc?.landedUnitCostPen || 0).toFixed(2)}
+                              <td className="px-1.5 py-2 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={unitSale}
+                                  onChange={(e) =>
+                                    setLines((prev) =>
+                                      prev.map((l, i) =>
+                                        i === idx
+                                          ? { ...l, salePricePen: Math.max(0, Number(e.target.value) || 0) }
+                                          : l
+                                      )
+                                    )
+                                  }
+                                  className={`w-18 rounded border px-1.5 py-1 text-right font-mono text-xs font-semibold ${
+                                    isLoss
+                                      ? 'border-rose-300 bg-rose-50 text-rose-700'
+                                      : 'border-emerald-200 bg-emerald-50/40 text-emerald-800'
+                                  }`}
+                                  title={
+                                    canEditSalePrice
+                                      ? 'Al confirmar la compra, si cambias este precio se actualizará también en el catálogo.'
+                                      : 'Se guarda en la compra para calcular la ganancia estimada (no modifica el catálogo).'
+                                  }
+                                />
                               </td>
-                              <td className="px-2 py-2 text-right font-mono font-medium text-slate-900 tabular-nums">
-                                S/ {(calc?.lineTotalPen || 0).toFixed(2)}
+                              <td className="px-1.5 py-2 text-right font-mono font-medium text-slate-900 tabular-nums whitespace-nowrap">
+                                S/ {lineCost.toFixed(2)}
                               </td>
-                              <td className="px-2 py-2 text-right">
+                              <td
+                                className={`px-1.5 py-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                                  isLoss ? 'text-rose-700' : 'text-emerald-700'
+                                }`}
+                              >
+                                {lineProfit > 0 ? '+' : ''}S/ {lineProfit.toFixed(2)}
+                              </td>
+                              <td className="px-1.5 py-2 text-right">
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1145,14 +1238,90 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                         })}
                         {lines.length === 0 && (
                           <tr>
-                            <td colSpan={7} className="px-4 py-8 text-center text-xs text-slate-400">
-                              Selecciona productos a la izquierda para calcular el prorrateo e ingresar mercadería.
+                            <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
+                              Selecciona productos a la izquierda para calcular costos, inversión y ganancia estimada.
                             </td>
                           </tr>
                         )}
                       </tbody>
                     </table>
                   </div>
+
+                  {lines.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          Inversión total
+                        </p>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 tabular-nums">
+                          S/ {prorationPreview.totalLandedPen.toFixed(2)}
+                        </p>
+                        <p className="text-[10px] text-slate-500 tabular-nums">
+                          Merc. {prorationPreview.subtotalGoodsPen.toFixed(2)} + G.{' '}
+                          {prorationPreview.extraCostsTotalPen.toFixed(2)}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                          Venta proyectada
+                        </p>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-slate-900 tabular-nums">
+                          S/ {prorationPreview.projectedSalesPen.toFixed(2)}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          {prorationPreview.extraCostsTotalPen === 0
+                            ? 'Sin gastos adicionales'
+                            : 'Incluye flete/gastos'}
+                        </p>
+                      </div>
+                      <div
+                        className={`rounded-lg border px-3 py-2 ${
+                          prorationPreview.estimatedProfitPen >= 0
+                            ? 'border-emerald-200 bg-emerald-50/70'
+                            : 'border-rose-200 bg-rose-50/70'
+                        }`}
+                      >
+                        <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                          <TrendingUp className="h-3 w-3" />
+                          Ganancia estimada
+                        </p>
+                        <p
+                          className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
+                            prorationPreview.estimatedProfitPen >= 0
+                              ? 'text-emerald-700'
+                              : 'text-rose-700'
+                          }`}
+                        >
+                          {prorationPreview.estimatedProfitPen > 0 ? '+' : ''}S/{' '}
+                          {prorationPreview.estimatedProfitPen.toFixed(2)}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          {canEditSalePrice
+                            ? 'Actualiza P. Venta en catálogo'
+                            : 'Solo cálculo en compra'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-sky-200 bg-sky-50/60 px-3 py-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-sky-700">
+                          Margen / ROI
+                        </p>
+                        <p className="mt-0.5 font-mono text-sm font-bold text-sky-900 tabular-nums">
+                          {prorationPreview.profitMarginPct.toFixed(1)}%
+                        </p>
+                        <p className="text-[10px] text-sky-700 tabular-nums">
+                          ROI s/ inv.:{' '}
+                          {prorationPreview.totalLandedPen > 0
+                            ? (
+                                (prorationPreview.estimatedProfitPen /
+                                  prorationPreview.totalLandedPen) *
+                                100
+                              ).toFixed(1)
+                            : '0.0'}
+                          %
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1193,13 +1362,15 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     <th className="px-3 py-2">Sede · Almacén</th>
                     <th className="px-3 py-2 text-right">Mercadería</th>
                     <th className="px-3 py-2 text-right">Gastos Prorrat.</th>
-                    <th className="px-3 py-2 text-right">Total S/</th>
-                    <th className="px-3 py-2 text-right">Detalle</th>
+                    <th className="px-3 py-2 text-right">Inversión S/</th>
+                    <th className="px-3 py-2 text-right">Ganancia Est.</th>
+                    <th className="px-3 py-2 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {purchases.map((p) => {
                     const isVoided = p.status === 'anulada';
+                    const fin = computePurchaseFinancials(p, productsById);
                     return (
                       <tr key={p.id} className={isVoided ? 'bg-rose-50/40 opacity-75' : 'hover:bg-slate-50/60'}>
                         <td className="px-3 py-2.5">
@@ -1245,6 +1416,23 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                           S/ {p.totalLandedPen.toFixed(2)}
                         </td>
                         <td className="px-3 py-2.5 text-right">
+                          <p
+                            className={`font-mono font-semibold tabular-nums ${
+                              isVoided
+                                ? 'line-through text-slate-400'
+                                : fin.gananciaEstimadaPen >= 0
+                                  ? 'text-emerald-700'
+                                  : 'text-rose-700'
+                            }`}
+                          >
+                            {fin.gananciaEstimadaPen > 0 ? '+' : ''}S/{' '}
+                            {fin.gananciaEstimadaPen.toFixed(2)}
+                          </p>
+                          <p className="text-[10px] text-slate-500 tabular-nums">
+                            {fin.margenPct.toFixed(1)}% mg.{fin.hasFallbackPrices ? '*' : ''}
+                          </p>
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
@@ -1252,6 +1440,15 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                               className="rounded border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
                             >
                               Ver ítems
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPurchasePdf(p)}
+                              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer"
+                              title="Descargar PDF con detalle, inversión y ganancia"
+                            >
+                              <Download className="h-3 w-3" />
+                              PDF
                             </button>
                             {!isVoided && canVoid && (
                               <button
@@ -1271,7 +1468,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   })}
                   {purchases.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-xs text-slate-400">
+                      <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-400">
                         Aún no hay compras registradas.
                       </td>
                     </tr>
@@ -1857,128 +2054,200 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       )}
 
       {/* Modal detalle de compra prorrateada */}
-      {detailPurchase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className={`${radiusClass} w-full max-w-3xl bg-white p-6 shadow-xl space-y-4`}>
-            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
-              <div>
+      {detailPurchase && (() => {
+        const fin = computePurchaseFinancials(detailPurchase, productsById);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+            <div className={`${radiusClass} w-full max-w-4xl bg-white p-6 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto`}>
+              <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <p className="font-mono text-xs text-slate-500">
+                      {detailPurchase.code} · {detailPurchase.documentType.toUpperCase()}{' '}
+                      {detailPurchase.documentNumber}
+                    </p>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                        detailPurchase.status === 'anulada'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-emerald-50 text-emerald-700'
+                      }`}
+                    >
+                      {detailPurchase.status === 'anulada' ? 'Anulada' : 'Confirmada'}
+                    </span>
+                  </div>
+                  <h4 className="text-lg font-semibold text-slate-900">
+                    {detailPurchase.supplierName}
+                  </h4>
+                </div>
                 <div className="flex items-center gap-2">
-                  <p className="font-mono text-xs text-slate-500">
-                    {detailPurchase.code} · {detailPurchase.documentType.toUpperCase()}{' '}
-                    {detailPurchase.documentNumber}
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadPurchasePdf(detailPurchase)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Descargar PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailPurchase(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
+
+              {detailPurchase.status === 'anulada' && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-0.5">
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <Ban className="h-3.5 w-3.5" />
+                    Compra anulada — Stock y costo promedio revertidos en {detailPurchase.warehouseCode}
                   </p>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                      detailPurchase.status === 'anulada'
-                        ? 'bg-rose-100 text-rose-700'
-                        : 'bg-emerald-50 text-emerald-700'
+                  <p>
+                    Motivo: {detailPurchase.voidReason || 'Sin detalle'}{' '}
+                    {detailPurchase.voidedByName ? `· Por ${detailPurchase.voidedByName}` : ''}
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Inversión Total
+                  </p>
+                  <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                    S/ {fin.inversionPen.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-slate-500 tabular-nums">
+                    Merc. S/ {detailPurchase.subtotalGoodsPen.toFixed(2)} + G. S/{' '}
+                    {detailPurchase.extraCostsTotalPen.toFixed(2)}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                    Venta Proyectada
+                  </p>
+                  <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
+                    S/ {fin.ventaProyectadaPen.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    {fin.totalQty} und. × P. Venta
+                  </p>
+                </div>
+                <div
+                  className={`rounded-lg border p-3 ${
+                    fin.gananciaEstimadaPen >= 0
+                      ? 'border-emerald-200 bg-emerald-50/70'
+                      : 'border-rose-200 bg-rose-50/70'
+                  }`}
+                >
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-600">
+                    Ganancia Estimada
+                  </p>
+                  <p
+                    className={`mt-1 font-mono text-base font-bold tabular-nums ${
+                      fin.gananciaEstimadaPen >= 0 ? 'text-emerald-700' : 'text-rose-700'
                     }`}
                   >
-                    {detailPurchase.status === 'anulada' ? 'Anulada' : 'Confirmada'}
-                  </span>
+                    {fin.gananciaEstimadaPen > 0 ? '+' : ''}S/ {fin.gananciaEstimadaPen.toFixed(2)}
+                  </p>
+                  <p className="text-[10px] text-slate-500">
+                    {fin.gananciaEstimadaPen >= 0 ? 'Utilidad bruta est.' : 'Pérdida estimada'}
+                  </p>
                 </div>
-                <h4 className="text-lg font-semibold text-slate-900">
-                  {detailPurchase.supplierName}
-                </h4>
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-sky-700">
+                    Margen / ROI
+                  </p>
+                  <p className="mt-1 font-mono text-base font-bold text-sky-900 tabular-nums">
+                    {fin.margenPct.toFixed(1)}%
+                  </p>
+                  <p className="text-[10px] text-sky-700 tabular-nums">
+                    ROI s/ inv.: {fin.roiPct.toFixed(1)}%
+                  </p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setDetailPurchase(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
 
-            {detailPurchase.status === 'anulada' && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 space-y-0.5">
-                <p className="font-semibold flex items-center gap-1.5">
-                  <Ban className="h-3.5 w-3.5" />
-                  Compra anulada — Stock y costo promedio revertidos en {detailPurchase.warehouseCode}
-                </p>
-                <p>
-                  Motivo: {detailPurchase.voidReason || 'Sin detalle'}{' '}
-                  {detailPurchase.voidedByName ? `· Por ${detailPurchase.voidedByName}` : ''}
-                </p>
-              </div>
-            )}
-
-            <div className="grid grid-cols-3 gap-3 rounded-lg bg-slate-50 p-3 text-xs">
-              <div>
-                <span className="text-slate-500">Mercadería:</span>{' '}
-                <strong className="font-mono">S/ {detailPurchase.subtotalGoodsPen.toFixed(2)}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Gastos Prorrateados:</span>{' '}
-                <strong className="font-mono">S/ {detailPurchase.extraCostsTotalPen.toFixed(2)}</strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Total Ingreso:</span>{' '}
-                <strong className="font-mono text-emerald-700">
-                  S/ {detailPurchase.totalLandedPen.toFixed(2)}
-                </strong>
-              </div>
-            </div>
-
-            <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[11px] text-slate-600">
-                  <tr>
-                    <th className="px-3 py-2">Producto</th>
-                    <th className="px-2 py-2 text-right">Cant.</th>
-                    <th className="px-2 py-2 text-right">Costo Unit. (S/)</th>
-                    <th className="px-2 py-2 text-right">Prorrateo/u</th>
-                    <th className="px-2 py-2 text-right">Costo Final S/</th>
-                    <th className="px-2 py-2 text-right">Total S/</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {detailPurchase.items.map((it) => (
-                    <tr key={it.productId}>
-                      <td className="px-3 py-2">
-                        {it.productCode} · {it.productName}
-                      </td>
-                      <td className="px-2 py-2 text-right font-mono">{it.quantity}</td>
-                      <td className="px-2 py-2 text-right font-mono">
-                        {it.unitInvoiceCostOriginal.toFixed(2)}
-                      </td>
-                      <td className="px-2 py-2 text-right font-mono">
-                        +S/ {it.proratedExtraPerUnitPen.toFixed(2)}
-                      </td>
-                      <td className="px-2 py-2 text-right font-mono font-semibold text-emerald-700">
-                        S/ {it.landedUnitCostPen.toFixed(2)}
-                      </td>
-                      <td className="px-2 py-2 text-right font-mono">S/ {it.lineTotalPen.toFixed(2)}</td>
+              <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-[11px] text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">Producto</th>
+                      <th className="px-2 py-2 text-right">Cant.</th>
+                      <th className="px-2 py-2 text-right">Costo Compra</th>
+                      <th className="px-2 py-2 text-right">Prorrat./u</th>
+                      <th className="px-2 py-2 text-right">P. Venta</th>
+                      <th className="px-2 py-2 text-right">Inversión</th>
+                      <th className="px-2 py-2 text-right">Ganancia</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {fin.rows.map((row) => (
+                      <tr key={row.item.productId}>
+                        <td className="px-3 py-2">
+                          <span className="font-mono text-slate-500">{row.item.productCode}</span> ·{' '}
+                          {row.item.productName}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono">{row.item.quantity}</td>
+                        <td className="px-2 py-2 text-right font-mono">
+                          {row.item.unitInvoiceCostOriginal.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono text-slate-500">
+                          +{row.item.proratedExtraPerUnitPen.toFixed(2)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono">
+                          S/ {row.salePricePen.toFixed(2)}
+                          {row.usedFallbackPrice ? '*' : ''}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono font-medium">
+                          S/ {row.item.lineTotalPen.toFixed(2)}
+                        </td>
+                        <td
+                          className={`px-2 py-2 text-right font-mono font-semibold ${
+                            row.lineProfitPen >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {row.lineProfitPen > 0 ? '+' : ''}S/ {row.lineProfitPen.toFixed(2)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {fin.hasFallbackPrices && (
+                <p className="text-[11px] italic text-slate-500">
+                  * Esta compra se registró antes de guardar el precio de venta por línea; se calcula usando el precio de venta actual del catálogo.
+                </p>
+              )}
+
+              {detailPurchase.extraCosts.length > 0 && (
+                <div className="text-xs text-slate-600">
+                  <span className="font-medium text-slate-800">Desglose gastos:</span>{' '}
+                  {detailPurchase.extraCosts
+                    .map((c) => `${c.label}: S/ ${c.amountPen.toFixed(2)}`)
+                    .join(' · ')}
+                </div>
+              )}
+
+              {detailPurchase.status !== 'anulada' && canVoid && (
+                <div className="flex justify-end border-t border-slate-200 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => openVoidModal(detailPurchase)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Ban className="h-3.5 w-3.5" />
+                    Anular compra y revertir stock
+                  </button>
+                </div>
+              )}
             </div>
-
-            {detailPurchase.extraCosts.length > 0 && (
-              <div className="text-xs text-slate-600">
-                <span className="font-medium text-slate-800">Desglose gastos:</span>{' '}
-                {detailPurchase.extraCosts
-                  .map((c) => `${c.label}: S/ ${c.amountPen.toFixed(2)}`)
-                  .join(' · ')}
-              </div>
-            )}
-
-            {detailPurchase.status !== 'anulada' && canVoid && (
-              <div className="flex justify-end border-t border-slate-200 pt-3">
-                <button
-                  type="button"
-                  onClick={() => openVoidModal(detailPurchase)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
-                >
-                  <Ban className="h-3.5 w-3.5" />
-                  Anular compra y revertir stock
-                </button>
-              </div>
-            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal confirmar anulación de compra */}
       {voidTarget && (
@@ -2225,7 +2494,9 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Cant. compra *</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Stock inicial / Cant. *
+                  </label>
                   <input
                     type="number"
                     min="0.01"
@@ -2234,6 +2505,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     value={qpQty}
                     onChange={(e) => setQpQty(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
+                    title="Unidades que ingresarán al almacén al confirmar la compra"
                   />
                 </div>
                 <div>

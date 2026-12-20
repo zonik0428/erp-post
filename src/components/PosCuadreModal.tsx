@@ -15,6 +15,7 @@ import {
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
 import {
   computePosCuadreAnalysis,
+  computeTotalSalesGross,
   deletePosLocalCuadre,
   downloadPosCuadrePdf,
   formatCuadreSigned,
@@ -363,6 +364,7 @@ export function PosCuadreModal({
     if (!activeRecord) {
       return {
         netMov: 0,
+        totalSalesGross: 0,
         maxAmtLen: 6,
         lblPct: 30,
         numPct: 23.33,
@@ -371,6 +373,7 @@ export function PosCuadreModal({
       };
     }
     const netMov = round2(activeRecord.cashInSystem - activeRecord.cashOutSystem);
+    const totalSalesGross = computeTotalSalesGross(activeRecord);
     const maxAmtLen = Math.max(
       ...[
         ...activeRecord.rows.flatMap((r) => [
@@ -402,7 +405,7 @@ export function PosCuadreModal({
           ? 'text-[10.5px]'
           : 'text-xs';
     const cellPadClass = is58 ? 'px-0.5' : maxAmtLen >= 10 ? 'px-1' : 'px-1.5';
-    return { netMov, maxAmtLen, lblPct, numPct, tableTextClass, cellPadClass };
+    return { netMov, totalSalesGross, maxAmtLen, lblPct, numPct, tableTextClass, cellPadClass };
   })();
 
   return (
@@ -833,7 +836,7 @@ export function PosCuadreModal({
                         </tr>
                       ))}
                       <tr className="bg-slate-50 font-bold border-t border-slate-200">
-                        <td className="px-4 py-2.5 text-slate-900">TOTAL GENERAL</td>
+                        <td className="px-4 py-2.5 text-slate-900">TOTAL</td>
                         <td className="px-4 py-2.5 text-right font-mono tabular-nums">
                           {formatPEN(analysis.totalSystem)}
                         </td>
@@ -859,6 +862,14 @@ export function PosCuadreModal({
                             : analysis.netDifference > 0
                               ? 'Sobrante'
                               : 'Faltante'}
+                        </td>
+                      </tr>
+                      <tr className="bg-slate-100/80 font-bold border-t border-slate-300">
+                        <td colSpan={3} className="px-4 py-2 text-slate-900">
+                          TOTAL GENERAL (Ventas)
+                        </td>
+                        <td colSpan={2} className="px-4 py-2 text-right font-mono tabular-nums text-slate-900">
+                          {formatPEN(totalSalesGrossSystem)}
                         </td>
                       </tr>
                     </tbody>
@@ -1053,6 +1064,20 @@ export function PosCuadreModal({
                         </td>
                         <td className={`border border-black ${receiptMetrics.cellPadClass} py-1 text-right tabular-nums tracking-tight whitespace-nowrap`}>
                           {formatCuadreSigned(activeRecord.netDifference)}
+                        </td>
+                      </tr>
+                      <tr className="font-bold break-inside-avoid">
+                        <td
+                          colSpan={2}
+                          className={`border border-black border-t-2 border-r-0 ${receiptMetrics.cellPadClass} py-1 text-left uppercase`}
+                        >
+                          TOTAL GENERAL
+                        </td>
+                        <td
+                          colSpan={2}
+                          className={`border border-black border-t-2 border-l-0 ${receiptMetrics.cellPadClass} py-1 text-right tabular-nums tracking-tight whitespace-nowrap`}
+                        >
+                          {formatPEN(receiptMetrics.totalSalesGross)}
                         </td>
                       </tr>
                     </tbody>

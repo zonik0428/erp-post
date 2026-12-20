@@ -1141,6 +1141,7 @@ export interface ProrationLineInput {
   product: Product;
   quantity: number;
   unitInvoiceCostOriginal: number;
+  salePricePen?: number;
 }
 
 export interface ProrationPreviewResult {
@@ -1148,6 +1149,9 @@ export interface ProrationPreviewResult {
   subtotalGoodsPen: number;
   extraCostsTotalPen: number;
   totalLandedPen: number;
+  projectedSalesPen: number;
+  estimatedProfitPen: number;
+  profitMarginPct: number;
 }
 
 export function computePurchaseProration(params: {
@@ -1167,7 +1171,12 @@ export function computePurchaseProration(params: {
     const unitOrig = round4(Math.max(0, l.unitInvoiceCostOriginal));
     const unitPen = round4(unitOrig * fx);
     const baseLinePen = round2(qty * unitPen);
-    return { l, qty, unitOrig, unitPen, baseLinePen };
+    const rawSale =
+      l.salePricePen !== undefined && Number.isFinite(l.salePricePen)
+        ? l.salePricePen
+        : l.product.salePrice;
+    const salePricePen = round2(Math.max(0, rawSale));
+    return { l, qty, unitOrig, unitPen, baseLinePen, salePricePen };
   });
 
   const subtotalGoodsPen = round2(baseGoods.reduce((acc, r) => acc + r.baseLinePen, 0));
@@ -1205,14 +1214,26 @@ export function computePurchaseProration(params: {
       proratedExtraPerUnitPen,
       landedUnitCostPen,
       lineTotalPen,
+      salePricePen: row.salePricePen,
     };
   });
+
+  const totalLandedPen = round2(subtotalGoodsPen + extraCostsTotalPen);
+  const projectedSalesPen = round2(
+    items.reduce((acc, it) => acc + it.quantity * (it.salePricePen ?? 0), 0)
+  );
+  const estimatedProfitPen = round2(projectedSalesPen - totalLandedPen);
+  const profitMarginPct =
+    projectedSalesPen > 0 ? round2((estimatedProfitPen / projectedSalesPen) * 100) : 0;
 
   return {
     items,
     subtotalGoodsPen,
     extraCostsTotalPen,
-    totalLandedPen: round2(subtotalGoodsPen + extraCostsTotalPen),
+    totalLandedPen,
+    projectedSalesPen,
+    estimatedProfitPen,
+    profitMarginPct,
   };
 }
 
@@ -1232,6 +1253,7 @@ export async function confirmPurchaseWithProration(params: {
   lines: ProrationLineInput[];
   orderId?: string;
   notes: string;
+  canUpdateCatalogSalePrice?: boolean;
 }): Promise<PurchaseRecord> {
   if (params.lines.length === 0) {
     throw new Error('Agrega al menos un producto en el comprobante de compra.');
@@ -1273,6 +1295,7 @@ export async function confirmPurchaseWithProration(params: {
         quantity: totalQty,
         landedUnitCostPen: landedAvg,
         lineTotalPen: totalLine,
+        salePricePen: it.salePricePen ?? prev.salePricePen,
       });
     }
   }
@@ -1347,14 +1370,29 @@ export async function confirmPurchaseWithProration(params: {
           });
         }
 
-        // Actualizar costo de compra y costo promedio ponderado en maestro de productos
+        // Actualizar costo de compra, costo promedio ponderado y (si tiene permiso) precio de venta
+        const requestedSalePrice =
+          typeof item.salePricePen === 'number' && Number.isFinite(item.salePricePen)
+            ? round2(Math.max(0, item.salePricePen))
+            : prodData.salePrice;
+        const shouldUpdateSalePrice =
+          Boolean(params.canUpdateCatalogSalePrice) &&
+          Math.abs(prodData.salePrice - requestedSalePrice) >= 0.01;
+        const effectiveNewSalePrice = shouldUpdateSalePrice
+          ? requestedSalePrice
+          : prodData.salePrice;
+
         tx.update(prodRef, {
           purchasePrice: landedRounded,
           averageCost: newAvgCost,
+          ...(shouldUpdateSalePrice ? { salePrice: effectiveNewSalePrice } : {}),
           updatedAt: serverTimestamp(),
         });
 
-        if (Math.abs(prodData.purchasePrice - landedRounded) >= 0.01) {
+        if (
+          Math.abs(prodData.purchasePrice - landedRounded) >= 0.01 ||
+          shouldUpdateSalePrice
+        ) {
           const histRef = doc(collection(db, 'price_history'));
           tx.set(histRef, {
             productId: item.productId,
@@ -1362,12 +1400,17 @@ export async function confirmPurchaseWithProration(params: {
             productName: truncate(prodData.name, 160),
             branchCode: truncate(params.branch.code, 32),
             previousSalePrice: prodData.salePrice,
-            newSalePrice: prodData.salePrice,
+            newSalePrice: effectiveNewSalePrice,
             previousPurchasePrice: prodData.purchasePrice,
             newPurchasePrice: landedRounded,
             actorUid: params.actorUid,
             actorName: truncate(params.actorName, 120),
-            reason: truncate(`Compra ${code} (${params.purchaseType}) costo aterrizado`, 200),
+            reason: truncate(
+              shouldUpdateSalePrice
+                ? `Compra ${code} (${params.purchaseType}) costo aterrizado y P. Venta actualizado`
+                : `Compra ${code} (${params.purchaseType}) costo aterrizado`,
+              200
+            ),
             createdAt: serverTimestamp(),
           });
         }

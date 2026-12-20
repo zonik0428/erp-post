@@ -97,6 +97,12 @@ export function formatCuadreSigned(amount: number): string {
   return `${n > 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
+export function computeTotalSalesGross(
+  record: Pick<PosLocalCuadreRecord, 'cashSalesSystem' | 'yapeSystem' | 'tarjetaSystem'>
+): number {
+  return round2(record.cashSalesSystem + record.yapeSystem + record.tarjetaSystem);
+}
+
 export function computePosCuadreAnalysis(params: {
   efectivoSystem: number;
   yapeSystem: number;
@@ -215,6 +221,7 @@ export function downloadPosCuadrePdf(
   const isTicket = format === 'ticket80' || format === 'ticket58';
   const netMov = round2(record.cashInSystem - record.cashOutSystem);
   const netMovStr = formatCuadreSigned(netMov);
+  const totalSalesGross = computeTotalSalesGross(record);
   const maxAmtLen = Math.max(
     ...[
       ...record.rows.flatMap((r) => [
@@ -402,6 +409,22 @@ export function downloadPosCuadrePdf(
         ],
         { bold: true, rowH: is58 ? 4.9 : 5.5 }
       );
+      {
+        const totalGenH = is58 ? 5.1 : 5.7;
+        const totalGenFont = is58 ? tblFontSize + 0.3 : tblFontSize + 0.4;
+        if (draw) {
+          doc.setLineWidth(0.4);
+          doc.setDrawColor(0, 0, 0);
+          doc.rect(margin, y, contentWidth, totalGenH, 'D');
+          doc.setTextColor(0, 0, 0);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(totalGenFont);
+          const textY = y + totalGenH / 2 + totalGenFont * 0.13;
+          doc.text('TOTAL GENERAL', margin + cellPad, textY);
+          doc.text(formatPEN(totalSalesGross), widthMm - margin - cellPad, textY, { align: 'right' });
+        }
+        y += totalGenH;
+      }
 
       y += 1.6;
       const netTag =
@@ -587,7 +610,7 @@ export function downloadPosCuadrePdf(
         : 'Faltante';
   drawRow(
     [
-      'TOTAL GENERAL',
+      'TOTAL',
       formatPEN(record.totalSystem),
       formatPEN(record.totalReal),
       `${record.netDifference > 0 ? '+' : ''}${formatPEN(record.netDifference)}`,
@@ -596,6 +619,14 @@ export function downloadPosCuadrePdf(
     ['left', 'right', 'right', 'right', 'right'],
     true
   );
+  ensureSpace(6.5);
+  doc.setDrawColor(15, 23, 42);
+  doc.line(margin, y - 2, pageW - margin, y - 2);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(a4RowSize + 0.4);
+  doc.text('TOTAL GENERAL (Ventas)', margin + 1, y + 1);
+  doc.text(formatPEN(totalSalesGross), pageW - margin - 1, y + 1, { align: 'right' });
+  y += 6.4;
 
   if (record.crossAlerts.length > 0) {
     y += 4;

@@ -844,6 +844,7 @@ export interface PurchaseItem {
   proratedExtraPerUnitPen: number;
   landedUnitCostPen: number;
   lineTotalPen: number;
+  salePricePen?: number;
 }
 
 export interface PurchaseRecord {
