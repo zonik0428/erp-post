@@ -2338,6 +2338,36 @@ export async function fetchSalesBySessionId(params: {
     });
 }
 
+export async function fetchCashMovementsBySessionId(params: {
+  sessionId: string;
+  branchCode: string;
+  isAdminUser: boolean;
+  branchScope: string[];
+  maxResults?: number;
+}): Promise<CashMovement[]> {
+  const cleanSessionId = params.sessionId.trim();
+  if (!cleanSessionId) return [];
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  if (!hasGlobal && !params.branchCode) return [];
+
+  const maxResults = params.maxResults ?? 300;
+  const constraints: QueryConstraint[] = [];
+  if (!hasGlobal) {
+    constraints.push(where('branchCode', '==', params.branchCode));
+  }
+  constraints.push(where('sessionId', '==', cleanSessionId));
+  constraints.push(limit(maxResults));
+
+  const snap = await getDocs(query(collection(db, 'cash_movements'), ...constraints));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<CashMovement, 'id'>) }))
+    .sort((a, b) => {
+      const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+      const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+      return am - bm;
+    });
+}
+
 export async function fetchCustomersPage(params: {
   isAdminUser: boolean;
   pageSize?: number;

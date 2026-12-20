@@ -9,6 +9,7 @@ import {
   Building2,
   Calculator,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   CreditCard,
   Download,
@@ -69,6 +70,7 @@ import {
   savePosScreenLocked,
   type PosLocalPrefs,
 } from '../lib/posLocalPrefs.ts';
+import { PosCuadreModal } from './PosCuadreModal.tsx';
 import { PosLocalPrefsModal, type PrefsTab } from './PosLocalPrefsModal.tsx';
 import {
   PosQuickCalculatorModal,
@@ -302,6 +304,7 @@ export function PosTerminalView({
   );
   const [prefsModalOpen, setPrefsModalOpen] = useState(false);
   const [prefsInitialTab, setPrefsInitialTab] = useState<PrefsTab | undefined>(undefined);
+  const [cuadreModalOpen, setCuadreModalOpen] = useState(false);
   const [calcModalOpen, setCalcModalOpen] = useState(false);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const [screenLocked, setScreenLocked] = useState<boolean>(() => {
@@ -2033,7 +2036,7 @@ export function PosTerminalView({
   // Atajos de teclado POS personalizables
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (prefsModalOpen || screenLocked) return;
+      if (prefsModalOpen || cuadreModalOpen || screenLocked) return;
       if (e.key === 'Escape') {
         if (confirmClearCartOpen) {
           e.preventDefault();
@@ -3235,6 +3238,15 @@ export function PosTerminalView({
               </button>
               <button
                 type="button"
+                onClick={() => setCuadreModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                title="Abrir Cuadre de Caja (Sistema vs. Real, guardado local)"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                Cuadre
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setDeclaredCashInput(String(activeSession.expectedCash));
                   setClosingNotesInput('');
@@ -3249,14 +3261,25 @@ export function PosTerminalView({
           ) : (
             activeRegister &&
             canCreateSale && (
-              <button
-                type="button"
-                onClick={() => setOpenShiftModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
-              >
-                <Unlock className="w-3.5 h-3.5" />
-                Abrir turno
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCuadreModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  title="Ver historial local de cuadres de caja"
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Cuadres
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOpenShiftModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer whitespace-nowrap"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  Abrir turno
+                </button>
+              </div>
             )
           )}
         </div>
@@ -6523,6 +6546,23 @@ export function PosTerminalView({
           savePosScreenLocked(profile?.uid, false);
           setScreenLocked(false);
           void logout();
+        }}
+      />
+      <PosCuadreModal
+        open={cuadreModalOpen}
+        uid={profile?.uid}
+        cashierName={profile?.fullName || 'Cajero'}
+        isAdminUser={isAdmin}
+        branchScope={profile?.branchScope || []}
+        branch={activeBranch}
+        register={activeRegister}
+        session={activeSession}
+        company={activeFiscalCompany}
+        onClose={() => setCuadreModalOpen(false)}
+        onProceedToCloseShift={(declaredCash, closingNote) => {
+          setDeclaredCashInput(declaredCash.toFixed(2));
+          if (closingNote) setClosingNotesInput(closingNote);
+          setCloseShiftModal(true);
         }}
       />
     </div>
