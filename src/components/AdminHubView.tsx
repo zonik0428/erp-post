@@ -4,19 +4,16 @@ import {
   Building2,
   FileSearch,
   Shield,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { AuditLogsView } from './AuditLogsView.tsx';
 import { BranchesOrganizationView } from './BranchesOrganizationView.tsx';
-import { RbacSimulatorView } from './RbacSimulatorView.tsx';
 import { RolesMatrixView } from './RolesMatrixView.tsx';
 import { SessionsView } from './SessionsView.tsx';
 import { UsersManagementView } from './UsersManagementView.tsx';
 import type {
-  AuditLogEntry,
   Branch,
   CashRegister,
   DocumentSeries,
@@ -27,7 +24,7 @@ import type {
   Warehouse,
 } from '../types/erp.ts';
 
-export type AdminHubSubTab = 'branches' | 'users' | 'roles' | 'sessions' | 'audit' | 'rbac';
+export type AdminHubSubTab = 'branches' | 'users' | 'roles' | 'sessions' | 'audit';
 
 interface AdminHubViewProps {
   branches: Branch[];
@@ -38,7 +35,6 @@ interface AdminHubViewProps {
   supervisorPins: SupervisorPin[];
   roles: ErpRole[];
   sessions: UserSession[];
-  auditLogs: AuditLogEntry[];
   preferredSubTab?: AdminHubSubTab;
 }
 
@@ -51,7 +47,6 @@ export function AdminHubView({
   supervisorPins,
   roles,
   sessions,
-  auditLogs,
   preferredSubTab,
 }: AdminHubViewProps) {
   const { profile, can } = useAuth();
@@ -90,12 +85,6 @@ export function AdminHubView({
           label: 'Auditoría',
           icon: <FileSearch className="w-3.5 h-3.5" />,
           visible: isAdmin || can('auditoria', 'ver'),
-        },
-        {
-          id: 'rbac' as AdminHubSubTab,
-          label: 'Verificador RBAC',
-          icon: <ShieldCheck className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('usuarios_roles', 'ver'),
         },
       ].filter((t) => t.visible),
     [isAdmin, can]
@@ -156,15 +145,7 @@ export function AdminHubView({
       )}
       {subTab === 'roles' && <RolesMatrixView roles={roles} />}
       {subTab === 'sessions' && <SessionsView sessions={sessions} />}
-      {subTab === 'audit' && <AuditLogsView logs={auditLogs} />}
-      {subTab === 'rbac' && (
-        <RbacSimulatorView
-          users={users}
-          roles={roles}
-          branches={branches}
-          registers={registers}
-        />
-      )}
+      {subTab === 'audit' && <AuditLogsView />}
     </div>
   );
 }

@@ -38,7 +38,6 @@ import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
 import {
   ensureInitialRolesSeeded,
   saveSupervisorPin,
-  subscribeAuditLogs,
   subscribeRoles,
   subscribeSessions,
   subscribeSupervisorPins,
@@ -84,7 +83,6 @@ import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
   INITIAL_ROLES_SEED,
-  type AuditLogEntry,
   type Branch,
   type BranchProductConfig,
   type Brand,
@@ -132,7 +130,6 @@ interface WorkspaceData {
   users: UserProfile[];
   supervisorPins: SupervisorPin[];
   sessions: UserSession[];
-  auditLogs: AuditLogEntry[];
   branches: Branch[];
   warehouses: Warehouse[];
   registers: CashRegister[];
@@ -974,7 +971,6 @@ function ErpWorkspaceShell({
                 users={data.users}
                 roles={data.roles}
                 sessions={data.sessions}
-                auditLogs={data.auditLogs}
                 branches={data.branches}
                 warehouses={data.warehouses}
                 registers={data.registers}
@@ -1057,7 +1053,6 @@ function ErpWorkspaceShell({
                 supervisorPins={data.supervisorPins}
                 roles={data.roles}
                 sessions={data.sessions}
-                auditLogs={data.auditLogs}
                 preferredSubTab={adminSubTab}
               />
             )}
@@ -1266,7 +1261,6 @@ function ErpWorkspace() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [supervisorPins, setSupervisorPins] = useState<SupervisorPin[]>([]);
   const [sessions, setSessions] = useState<UserSession[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [branches, setBranches] = useState<Branch[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
@@ -1355,7 +1349,6 @@ function ErpWorkspace() {
       (can('panel_admin', 'ver') || can('panel_admin', 'reportes') || can('reportes', 'ver')));
   const canViewAdminSessions =
     profileIsSuperAdmin || (roleReady && (can('panel_admin', 'ver') || can('usuarios_roles', 'ver')));
-  const canViewAuditLogs = profileIsSuperAdmin || (roleReady && can('auditoria', 'ver'));
   const canAuthorizeOrReport =
     profileIsSuperAdmin ||
     (roleReady &&
@@ -1435,28 +1428,6 @@ function ErpWorkspace() {
     visitedTabs.admin_hub,
     canViewOverviewData,
     canViewAdminSessions,
-    profileIsSuperAdmin,
-    profileUid,
-  ]);
-
-  useEffect(() => {
-    const needAudit =
-      workspaceReady &&
-      canViewAuditLogs &&
-      ((Boolean(visitedTabs.overview) && canViewOverviewData) || Boolean(visitedTabs.admin_hub));
-    if (!needAudit) {
-      setAuditLogs([]);
-      return;
-    }
-    return subscribeAuditLogs(profileIsSuperAdmin, profileUid, setAuditLogs, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [
-    workspaceReady,
-    visitedTabs.overview,
-    visitedTabs.admin_hub,
-    canViewOverviewData,
-    canViewAuditLogs,
     profileIsSuperAdmin,
     profileUid,
   ]);
@@ -1859,7 +1830,6 @@ function ErpWorkspace() {
             users,
             supervisorPins,
             sessions,
-            auditLogs,
             branches,
             warehouses,
             registers,

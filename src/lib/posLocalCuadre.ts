@@ -215,7 +215,6 @@ export function downloadPosCuadrePdf(
   const isTicket = format === 'ticket80' || format === 'ticket58';
   const netMov = round2(record.cashInSystem - record.cashOutSystem);
   const netMovStr = formatCuadreSigned(netMov);
-  const hasMovTotals = record.cashInSystem > 0 || record.cashOutSystem > 0;
   const maxAmtLen = Math.max(
     ...[
       ...record.rows.flatMap((r) => [
@@ -286,7 +285,7 @@ export function downloadPosCuadrePdf(
         y += 0.8;
         if (draw) {
           doc.setDrawColor(0, 0, 0);
-          doc.setLineWidth(0.2);
+          doc.setLineWidth(solid ? 0.38 : 0.28);
           if (!solid) doc.setLineDashPattern([1, 1], 0);
           doc.line(margin, y, widthMm - margin, y);
           doc.setLineDashPattern([], 0);
@@ -349,10 +348,9 @@ export function downloadPosCuadrePdf(
       ) => {
         const isHdr = Boolean(opts?.header);
         const isBold = isHdr || Boolean(opts?.bold);
-        const hasSub = Boolean(opts?.subLeft);
-        const rowH = opts?.rowH ?? (hasSub ? (is58 ? 6.0 : 6.6) : is58 ? 4.3 : 4.8);
+        const rowH = opts?.rowH ?? (is58 ? 4.4 : 4.9);
         if (draw) {
-          doc.setLineWidth(0.2);
+          doc.setLineWidth(0.32);
           doc.setDrawColor(0, 0, 0);
           if (isHdr) {
             doc.setFillColor(0, 0, 0);
@@ -368,17 +366,10 @@ export function downloadPosCuadrePdf(
             doc.setTextColor(isHdr ? 255 : 0, isHdr ? 255 : 0, isHdr ? 255 : 0);
             doc.setFont('helvetica', isBold ? 'bold' : 'normal');
             doc.setFontSize(tblFontSize);
-            const textY = hasSub && i === 0 ? y + (is58 ? 2.6 : 2.9) : y + rowH / 2 + tblFontSize * 0.12;
+            const textY = y + rowH / 2 + tblFontSize * 0.13;
             const textToDraw = fitCellText(cells[i], innerW, tblFontSize, isBold);
             if (i === 0) {
               doc.text(textToDraw, cx + cellPad, textY);
-              if (hasSub && opts?.subLeft) {
-                const subSize = Math.max(4.4, tblFontSize - 1.2);
-                doc.setFont('helvetica', 'normal');
-                doc.setFontSize(subSize);
-                const subText = fitCellText(opts.subLeft, innerW, subSize, false);
-                doc.text(subText, cx + cellPad, y + rowH - (is58 ? 1.1 : 1.3));
-              }
             } else {
               doc.text(textToDraw, cx + cw - cellPad, textY, { align: 'right' });
             }
@@ -391,21 +382,17 @@ export function downloadPosCuadrePdf(
 
       drawTableRow(['Medio', 'Sist.', 'Real', 'Dif.'], { header: true });
       for (const r of record.rows) {
-        drawTableRow([
-          shortCuadreChannelLabel(r.key),
-          r.systemAmount.toFixed(2),
-          r.realAmount.toFixed(2),
-          formatCuadreSigned(r.difference),
-        ]);
+        drawTableRow(
+          [
+            shortCuadreChannelLabel(r.key),
+            r.systemAmount.toFixed(2),
+            r.realAmount.toFixed(2),
+            formatCuadreSigned(r.difference),
+          ],
+          { bold: true }
+        );
       }
-      drawTableRow(
-        ['Mov.', netMovStr, '-', '-'],
-        {
-          subLeft: hasMovTotals
-            ? `+${Number.isInteger(record.cashInSystem) ? record.cashInSystem.toFixed(0) : record.cashInSystem.toFixed(2)}/-${Number.isInteger(record.cashOutSystem) ? record.cashOutSystem.toFixed(0) : record.cashOutSystem.toFixed(2)} Ef.`
-            : 'en Efec.',
-        }
-      );
+      drawTableRow(['Mov.', netMovStr, '-', '-'], { bold: true });
       drawTableRow(
         [
           'TOTAL',
@@ -413,7 +400,7 @@ export function downloadPosCuadrePdf(
           record.totalReal.toFixed(2),
           formatCuadreSigned(record.netDifference),
         ],
-        { bold: true, rowH: is58 ? 4.8 : 5.4 }
+        { bold: true, rowH: is58 ? 4.9 : 5.5 }
       );
 
       y += 1.6;
@@ -437,40 +424,48 @@ export function downloadPosCuadrePdf(
           ) as string[];
           alertLines.push(...lines);
         }
-        const boxH = 4.2 + alertLines.length * (gap - 0.3) + 1.4;
+        const boxH = 4.2 + alertLines.length * (gap - 0.2) + 1.5;
         if (draw) {
-          doc.setLineWidth(0.25);
+          doc.setLineWidth(0.35);
           doc.setDrawColor(0, 0, 0);
           doc.rect(margin, y, contentWidth, boxH, 'D');
           doc.setFont('helvetica', 'bold');
-          doc.setFontSize(base - 0.3);
+          doc.setFontSize(base - 0.2);
           doc.text('CRUCES DETECTADOS:', margin + 1.5, y + 3.2);
-          doc.setFont('helvetica', 'normal');
-          doc.setFontSize(base - 0.5);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(base - 0.45);
           let ay = y + 6.2;
           for (const al of alertLines) {
             doc.text(al, margin + 1.5, ay);
-            ay += gap - 0.3;
+            ay += gap - 0.2;
           }
         }
         y += boxH + 1.6;
       }
 
       div();
-      left('RESUMEN EFECTIVO', base - 0.2, true);
-      row('Fondo inicial:', formatPEN(record.openingAmount), base - 0.3);
-      row('Ventas efectivo:', formatPEN(record.cashSalesSystem), base - 0.3);
-      row('Ingresos manuales (+):', formatPEN(record.cashInSystem), base - 0.3);
-      row('Gastos / retiros (-):', formatPEN(record.cashOutSystem), base - 0.3);
+      left('CALCULO DEL EFECTIVO', base - 0.1, true);
+      row('Fondo inicial (+):', formatPEN(record.openingAmount), base - 0.25, true);
+      row('Ventas efectivo (+):', formatPEN(record.cashSalesSystem), base - 0.25, true);
+      row('Ingresos a caja (+):', formatPEN(record.cashInSystem), base - 0.25, true);
+      row('Retiros / gastos (-):', formatPEN(record.cashOutSystem), base - 0.25, true);
+      y += 0.4;
+      if (draw) {
+        doc.setLineWidth(0.32);
+        doc.setDrawColor(0, 0, 0);
+        doc.line(margin, y - 1.5, widthMm - margin, y - 1.5);
+      }
+      y += 0.6;
+      row('= Efectivo Sistema:', formatPEN(record.efectivoSystem), base - 0.05, true);
 
       if (record.movements.length > 0) {
-        y += 0.8;
-        left(`DETALLE MOVIMIENTOS (${record.movements.length})`, base - 0.3, true);
+        div();
+        left(`DETALLE MOVIMIENTOS (${record.movements.length})`, base - 0.2, true);
         for (const m of record.movements) {
           const sign = m.type === 'income' ? '+' : '-';
           const tag = m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
-          row(`${tag} ${m.reason}`, `${sign}${formatPEN(m.amount)}`, base - 0.4, true);
-          left(`  ${m.createdAtLabel} · ${m.actorName}`, base - 0.9, false);
+          row(`${tag} ${m.reason}`, `${sign}${formatPEN(m.amount)}`, base - 0.3, true);
+          left(`  ${m.createdAtLabel} · ${m.actorName}`, base - 0.55, false);
         }
       }
 
@@ -578,18 +573,9 @@ export function downloadPosCuadrePdf(
     );
   }
   drawRow(
-    [
-      'Movimientos',
-      `${netMov > 0 ? '+' : ''}${formatPEN(netMov)}`,
-      '—',
-      '—',
-      'en Efec.',
-    ],
+    ['Movimientos', `${netMov > 0 ? '+' : ''}${formatPEN(netMov)}`, '—', '—', '—'],
     ['left', 'right', 'right', 'right', 'right'],
-    false,
-    hasMovTotals
-      ? `Ingresos (+${formatPEN(record.cashInSystem)}) / Retiros (-${formatPEN(record.cashOutSystem)}) · Incluidos en Efectivo`
-      : 'Sin movimientos manuales registrados · Incluidos en Efectivo'
+    false
   );
   doc.setDrawColor(148, 163, 184);
   doc.line(margin, y - 2, pageW - margin, y - 2);
@@ -633,22 +619,26 @@ export function downloadPosCuadrePdf(
   y += 4;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('Composición de Efectivo y Movimientos', margin, y);
+  doc.text('Cómo se calculó el Efectivo del Sistema', margin, y);
   y += 5.5;
-  doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.6);
-  const cashLines: [string, string][] = [
-    ['Fondo inicial', formatPEN(record.openingAmount)],
-    ['Ventas en efectivo', formatPEN(record.cashSalesSystem)],
-    ['Ingresos manuales (+)', `+${formatPEN(record.cashInSystem)}`],
-    ['Gastos / retiros manuales (-)', `-${formatPEN(record.cashOutSystem)}`],
-    ['Efectivo esperado (sistema)', formatPEN(record.efectivoSystem)],
+  const cashLines: [string, string, boolean][] = [
+    ['Fondo inicial (+)', formatPEN(record.openingAmount), false],
+    ['Ventas en efectivo (+)', formatPEN(record.cashSalesSystem), false],
+    ['Ingresos a caja (+)', formatPEN(record.cashInSystem), false],
+    ['Retiros / gastos (-)', formatPEN(record.cashOutSystem), false],
+    ['= Efectivo Sistema', formatPEN(record.efectivoSystem), true],
   ];
-  for (const [k, v] of cashLines) {
-    ensureSpace(5.5);
+  for (const [k, v, isTotal] of cashLines) {
+    ensureSpace(6);
+    if (isTotal) {
+      doc.setDrawColor(15, 23, 42);
+      doc.line(margin, y - 3.4, margin + 94, y - 3.4);
+    }
+    doc.setFont('helvetica', isTotal ? 'bold' : 'normal');
     doc.text(k, margin + 1, y);
     doc.text(v, margin + 92, y, { align: 'right' });
-    y += 4.8;
+    y += 5.0;
   }
 
   if (record.movements.length > 0) {

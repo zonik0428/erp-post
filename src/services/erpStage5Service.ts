@@ -3265,38 +3265,6 @@ export async function saveUiPreferences(params: {
       appearance: loginBrandingPayload,
     });
 
-    await recordAuditLog({
-      actorUid: params.actorUid,
-      actorName: params.actorName,
-      module: 'panel_admin',
-      action: 'UPDATE_UI_PREFERENCES',
-      entityType: 'company_settings',
-      entityId: 'ui_preferences',
-      branchCode: 'ALL',
-      previousValues: {},
-      newValues: {
-        accentColor: params.prefs.accentColor,
-        customAccentHex,
-        darkSidebarHoverHex,
-        sidebarTheme: params.prefs.sidebarTheme,
-        sidebarBlurPx,
-        sidebarTransparency,
-        themeMode,
-        cardStyle,
-        interactiveHoverEffects,
-        density: params.prefs.density,
-        posGridColumns,
-        posCardSize,
-        loginDesign,
-        loginWelcomeEnabled,
-        loginWelcomeAnimation,
-        cloudSyncedAll,
-        publicLoginSynced,
-      },
-      result: 'success',
-      summary: `Apariencia actualizada (tema ${themeMode}, barra ${params.prefs.sidebarTheme}, login ${loginDesign}).`,
-    });
-
     return { cloudSyncedAll, publicLoginSynced };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'company_settings/ui_preferences');

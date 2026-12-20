@@ -474,21 +474,6 @@ export async function openCashSession(params: {
       tx.update(registerRef, registerPatch);
     });
 
-    await recordAuditLog({
-      actorUid: params.actorUid,
-      actorName: params.actorName,
-      module: 'pos_ventas',
-      action: 'OPEN_CASH_SESSION',
-      entityType: 'cash_session',
-      entityId: sessionRef.id,
-      branchCode: params.branch.code,
-      registerCode: params.register.code,
-      previousValues: { registerStatus: params.register.status },
-      newValues: { openingAmount, status: 'open' },
-      result: 'success',
-      summary: `Apertura independiente de ${params.register.code} (${params.branch.code}) por ${params.actorName} con fondo S/ ${openingAmount.toFixed(2)}.`,
-    });
-
     return sessionRef.id;
   } catch (error) {
     if (
@@ -650,21 +635,6 @@ export async function closeCashSession(params: {
           updatedAt: serverTimestamp(),
         });
       }
-    });
-
-    await recordAuditLog({
-      actorUid: params.actorUid,
-      actorName: params.actorName,
-      module: 'pos_ventas',
-      action: 'CLOSE_CASH_SESSION',
-      entityType: 'cash_session',
-      entityId: params.session.id,
-      branchCode: params.session.branchCode,
-      registerCode: params.session.registerCode,
-      previousValues: { status: 'open', expectedCash },
-      newValues: { status: 'closed', declaredCash, differenceAmount },
-      result: 'success',
-      summary: `Cierre de ${params.session.registerCode}: esperado S/ ${expectedCash.toFixed(2)}, declarado S/ ${declaredCash.toFixed(2)}, diferencia S/ ${differenceAmount.toFixed(2)}.`,
     });
 
     return { expectedCash, declaredCash, differenceAmount };
@@ -1337,33 +1307,6 @@ export async function createPosSale(params: {
         updatedAt: Timestamp.now(),
       };
     });
-
-    if (resultSale) {
-      const finalizedSale = resultSale as SaleRecord;
-
-      // Registrar auditoría en segundo plano para no retrasar la emisión del comprobante en POS
-      void recordAuditLog({
-        actorUid: params.actorUid,
-        actorName: params.actorName,
-        module: 'pos_ventas',
-        action: 'CREATE_POS_SALE',
-        entityType: 'sale',
-        entityId: finalizedSale.id,
-        branchCode: params.branch.code,
-        registerCode: params.register.code,
-        previousValues: {},
-        newValues: {
-          fullNumber: finalizedSale.fullNumber,
-          total: finalizedSale.total,
-          itemCount: finalizedSale.items.length,
-          discountTotal: finalizedSale.discountTotal,
-          discountAuthorizedByUid: finalizedSale.discountAuthorizedByUid || '',
-          advanceDepositAmount: finalizedSale.advanceDepositAmount || 0,
-        },
-        result: 'success',
-        summary: `Venta POS ${finalizedSale.fullNumber} por S/ ${finalizedSale.total.toFixed(2)} en ${params.register.code}.`,
-      }).catch(() => undefined);
-    }
 
     if (!resultSale) {
       throw new Error('No se pudo confirmar la venta.');

@@ -347,7 +347,6 @@ export function PosCuadreModal({
     if (!activeRecord) {
       return {
         netMov: 0,
-        hasMovTotals: false,
         maxAmtLen: 6,
         lblPct: 30,
         numPct: 23.33,
@@ -356,7 +355,6 @@ export function PosCuadreModal({
       };
     }
     const netMov = round2(activeRecord.cashInSystem - activeRecord.cashOutSystem);
-    const hasMovTotals = activeRecord.cashInSystem > 0 || activeRecord.cashOutSystem > 0;
     const maxAmtLen = Math.max(
       ...[
         ...activeRecord.rows.flatMap((r) => [
@@ -388,7 +386,7 @@ export function PosCuadreModal({
           ? 'text-[10.5px]'
           : 'text-xs';
     const cellPadClass = is58 ? 'px-0.5' : maxAmtLen >= 10 ? 'px-1' : 'px-1.5';
-    return { netMov, hasMovTotals, maxAmtLen, lblPct, numPct, tableTextClass, cellPadClass };
+    return { netMov, maxAmtLen, lblPct, numPct, tableTextClass, cellPadClass };
   })();
 
   return (
@@ -944,11 +942,11 @@ export function PosCuadreModal({
 
               <div className="bg-slate-100/70 p-3 sm:p-5 rounded-lg print:bg-white print:p-0">
                 <div
-                  className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg shadow-sm font-mono space-y-2.5 print:w-full print:max-w-full print:mx-0 print:border-0 print:rounded-none print:shadow-none print:overflow-visible ${
+                  className={`thermal-receipt-sheet w-full mx-auto bg-white text-black border border-slate-300 rounded-lg shadow-sm font-mono space-y-2.5 print:w-full print:max-w-full print:mx-0 print:border-0 print:rounded-none print:shadow-none print:overflow-visible print:font-semibold ${
                     isTicket
                       ? is58
-                        ? 'max-w-[250px] p-2.5 text-[10px] leading-snug print:px-[0.8mm] print:py-[1mm] print:text-[8.5px]'
-                        : 'max-w-[330px] p-3.5 text-[11px] leading-snug print:px-[1mm] print:py-[1mm] print:text-[9.5px]'
+                        ? 'max-w-[250px] p-2.5 text-[10px] leading-snug print:px-[0.8mm] print:py-[1mm] print:text-[8.8px]'
+                        : 'max-w-[330px] p-3.5 text-[11px] leading-snug print:px-[1mm] print:py-[1mm] print:text-[9.8px]'
                       : 'max-w-2xl p-6 text-xs leading-normal font-sans print:p-0 print:text-[11px]'
                   }`}
                 >
@@ -1011,21 +1009,16 @@ export function PosCuadreModal({
                         </tr>
                       ))}
                       <tr className="break-inside-avoid">
-                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 align-top`}>
-                          <div className="font-medium leading-tight">{isTicket ? 'Mov.' : 'Movimientos'}</div>
-                          <div className={`${is58 ? 'text-[6.5px]' : 'text-[8px]'} leading-tight opacity-80 break-words`}>
-                            {receiptMetrics.hasMovTotals
-                              ? `+${Number.isInteger(activeRecord.cashInSystem) ? activeRecord.cashInSystem.toFixed(0) : activeRecord.cashInSystem.toFixed(2)}/-${Number.isInteger(activeRecord.cashOutSystem) ? activeRecord.cashOutSystem.toFixed(0) : activeRecord.cashOutSystem.toFixed(2)} Ef.`
-                              : '(en Efec.)'}
-                          </div>
+                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 font-semibold`}>
+                          {isTicket ? 'Mov.' : 'Movimientos'}
                         </td>
-                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right align-top tabular-nums tracking-tight whitespace-nowrap`}>
+                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right tabular-nums tracking-tight font-semibold whitespace-nowrap`}>
                           {formatCuadreSigned(receiptMetrics.netMov)}
                         </td>
-                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right align-top`}>
+                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right`}>
                           —
                         </td>
-                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right align-top`}>
+                        <td className={`border border-black ${receiptMetrics.cellPadClass} py-0.5 text-right`}>
                           —
                         </td>
                       </tr>
@@ -1044,7 +1037,7 @@ export function PosCuadreModal({
                     </tbody>
                   </table>
 
-                  <div className="flex justify-between font-bold text-[10.5px] print:text-[9px] pt-0.5">
+                  <div className="flex justify-between font-bold text-[10.5px] print:text-[9.5px] pt-0.5">
                     <span>
                       RESULTADO (
                       {Math.abs(activeRecord.netDifference) < 0.01
@@ -1060,25 +1053,32 @@ export function PosCuadreModal({
                   </div>
 
                   {activeRecord.crossAlerts.length > 0 && (
-                    <div className="border border-black p-1.5 text-[10px] print:text-[8.5px] space-y-0.5 break-inside-avoid">
+                    <div className="border-2 border-black p-1.5 text-[10px] print:text-[9px] space-y-0.5 break-inside-avoid">
                       <p className="font-bold uppercase">Cruces detectados:</p>
                       {activeRecord.crossAlerts.map((c, idx) => (
-                        <p key={idx} className="break-words">
+                        <p key={idx} className="break-words font-semibold">
                           • {formatPEN(c.amount)}: sobra en {shortCuadreChannelLabel(c.overKey)}, falta en {shortCuadreChannelLabel(c.shortKey)}
                         </p>
                       ))}
                     </div>
                   )}
 
-                  <div className="border-t border-dashed border-black pt-1.5 space-y-0.5 text-[10.5px] print:text-[8.5px]">
-                    <div className="flex justify-between gap-2"><span>Fondo inicial:</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.openingAmount)}</span></div>
-                    <div className="flex justify-between gap-2"><span>Ventas efectivo:</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashSalesSystem)}</span></div>
-                    <div className="flex justify-between gap-2"><span>Ingresos manuales (+):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashInSystem)}</span></div>
-                    <div className="flex justify-between gap-2"><span>Gastos / retiros (-):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashOutSystem)}</span></div>
+                  <div className="border-t-2 border-dashed border-black pt-1.5 space-y-0.5 text-[10.5px] print:text-[9px] break-inside-avoid">
+                    <p className="font-bold uppercase tracking-wide">
+                      {isTicket ? 'Cálculo del Efectivo' : 'Cómo se calculó el Efectivo del Sistema'}
+                    </p>
+                    <div className="flex justify-between gap-2"><span>Fondo inicial (+):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.openingAmount)}</span></div>
+                    <div className="flex justify-between gap-2"><span>Ventas efectivo (+):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashSalesSystem)}</span></div>
+                    <div className="flex justify-between gap-2"><span>Ingresos a caja (+):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashInSystem)}</span></div>
+                    <div className="flex justify-between gap-2"><span>Retiros / gastos (-):</span><span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.cashOutSystem)}</span></div>
+                    <div className="flex justify-between gap-2 border-t border-black pt-0.5 mt-0.5 font-bold">
+                      <span>= Efectivo Sistema:</span>
+                      <span className="tabular-nums whitespace-nowrap">{formatPEN(activeRecord.efectivoSystem)}</span>
+                    </div>
                   </div>
 
                   {activeRecord.movements.length > 0 && (
-                    <table className={`w-full table-fixed border-collapse border border-black ${is58 ? 'text-[8px]' : 'text-[9.5px]'}`}>
+                    <table className={`w-full table-fixed border-collapse border border-black ${is58 ? 'text-[8.5px]' : 'text-[9.5px]'}`}>
                       <colgroup>
                         <col style={{ width: is58 ? '20%' : '18%' }} />
                         <col style={{ width: is58 ? '54%' : '58%' }} />
@@ -1094,14 +1094,14 @@ export function PosCuadreModal({
                       <tbody>
                         {activeRecord.movements.map((m) => (
                           <tr key={m.id} className="break-inside-avoid">
-                            <td className="border border-black px-1 py-0.5 align-top font-semibold break-words">
+                            <td className="border border-black px-1 py-0.5 align-top font-bold break-words">
                               {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
                             </td>
                             <td className="border border-black px-1 py-0.5 break-words">
-                              <p className="font-medium leading-tight">{m.reason}</p>
-                              <p className={`${is58 ? 'text-[7px]' : 'text-[8px]'} opacity-80`}>{m.createdAtLabel} · {m.actorName}</p>
+                              <p className="font-semibold leading-tight">{m.reason}</p>
+                              <p className={`${is58 ? 'text-[7.5px]' : 'text-[8.5px]'} leading-tight`}>{m.createdAtLabel} · {m.actorName}</p>
                             </td>
-                            <td className="border border-black px-1 py-0.5 text-right align-top tabular-nums font-semibold whitespace-nowrap">
+                            <td className="border border-black px-1 py-0.5 text-right align-top tabular-nums font-bold whitespace-nowrap">
                               {m.type === 'income' ? '+' : '-'}{m.amount.toFixed(2)}
                             </td>
                           </tr>

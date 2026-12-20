@@ -25,6 +25,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
@@ -646,26 +647,10 @@ export async function bootstrapOrLoadSession(
     lastActivityAt: serverTimestamp(),
   })
     .then(() =>
-      Promise.all([
-        updateDoc(doc(db, 'users', uid), {
-          lastLoginAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        recordAuditLog({
-          actorUid: uid,
-          actorName: profile.fullName,
-          module: 'auditoria',
-          action: 'LOGIN',
-          entityType: 'session',
-          entityId: sessionId,
-          branchCode: profile.branchScope[0] ?? 'ALL',
-          registerCode: profile.registerScope[0] ?? 'ALL',
-          previousValues: {},
-          newValues: { username: profile.username, device: deviceLabel },
-          result: 'success',
-          summary: `Inicio de sesión de ${profile.fullName} (@${profile.username}, ${profile.roleName}).`,
-        }),
-      ])
+      updateDoc(doc(db, 'users', uid), {
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
     )
     .catch(() => {
       clearTabSessionId(uid);
@@ -674,24 +659,12 @@ export async function bootstrapOrLoadSession(
   return { profile, role: loadedRole, sessionId };
 }
 
-export async function endSessionCleanly(sessionId: string, uid: string, actorName: string): Promise<void> {
+export async function endSessionCleanly(sessionId: string, _uid: string, _actorName: string): Promise<void> {
   if (!sessionId || sessionId.startsWith('offline_')) return;
   try {
     await updateDoc(doc(db, 'sessions', sessionId), {
       status: 'ended',
       lastActivityAt: serverTimestamp(),
-    });
-    await recordAuditLog({
-      actorUid: uid,
-      actorName,
-      module: 'auditoria',
-      action: 'LOGOUT',
-      entityType: 'session',
-      entityId: sessionId,
-      previousValues: { status: 'active' },
-      newValues: { status: 'ended' },
-      result: 'success',
-      summary: `Cierre de sesión voluntario de ${actorName}.`,
     });
   } catch {
     // Si la sesión ya fue revocada por el administrador, ignorar actualización en logout.
@@ -985,6 +958,67 @@ export function subscribeAuditLogs(
       }
     }
   );
+}
+
+/** Convierte YYYY-MM-DD (America/Lima, UTC-5 sin horario de verano) al rango Timestamp exacto del día. */
+function limaDateToTimestampRange(dateYmd: string): { start: Timestamp; end: Timestamp } {
+  const start = new Date(`${dateYmd}T00:00:00.000-05:00`);
+  const end = new Date(`${dateYmd}T23:59:59.999-05:00`);
+  return { start: Timestamp.fromDate(start), end: Timestamp.fromDate(end) };
+}
+
+export async function fetchAuditLogsByLimaDate(
+  isAdminUser: boolean,
+  uid: string,
+  dateYmd: string
+): Promise<AuditLogEntry[]> {
+  const path = 'audit_logs';
+  const { start, end } = limaDateToTimestampRange(dateYmd);
+  try {
+    const q = isAdminUser
+      ? query(
+          collection(db, path),
+          where('createdAt', '>=', start),
+          where('createdAt', '<=', end),
+          orderBy('createdAt', 'desc'),
+          limit(500)
+        )
+      : query(
+          collection(db, path),
+          where('actorUid', '==', uid),
+          where('createdAt', '>=', start),
+          where('createdAt', '<=', end),
+          orderBy('createdAt', 'desc'),
+          limit(200)
+        );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as Omit<AuditLogEntry, 'id'>),
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteAuditLogsByIds(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0;
+  const CHUNK_SIZE = 400;
+  let deleted = 0;
+  try {
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'audit_logs', id));
+      }
+      await batch.commit();
+      deleted += chunk.length;
+    }
+    return deleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'audit_logs');
+  }
 }
 
 export async function getUserPrivatePII(uid: string): Promise<UserPrivatePII | null> {

@@ -1,21 +1,95 @@
-import React, { useMemo, useState } from 'react';
-import { Download, Eye, Search, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Calendar, Download, Eye, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { formatLimaDateTime } from '../lib/firestoreErrors.ts';
+import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors.ts';
+import {
+  deleteAuditLogsByIds,
+  fetchAuditLogsByLimaDate,
+  subscribeAuditLogs,
+} from '../services/erpStage1Service.ts';
 import { ERP_MODULES, type AuditLogEntry } from '../types/erp.ts';
 
-interface AuditLogsViewProps {
-  logs: AuditLogEntry[];
+function getTodayLimaYmd(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${y}-${m}-${d}`;
 }
 
-export function AuditLogsView({ logs }: AuditLogsViewProps) {
-  const { can } = useAuth();
+export function AuditLogsView() {
+  const { profile, can } = useAuth();
+  const isAdmin = Boolean(profile?.isSuperAdmin);
+  const uid = profile?.uid ?? '';
+  const canExport = can('auditoria', 'exportar');
+
+  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [feedback, setFeedback] = useState('');
+
   const [search, setSearch] = useState('');
+  const [dateFilter, setDateFilter] = useState(''); // '' = últimos registros en vivo; YYYY-MM-DD = día exacto (Lima)
   const [moduleFilter, setModuleFilter] = useState('all');
   const [resultFilter, setResultFilter] = useState<'all' | 'success' | 'denied' | 'error'>('all');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
 
-  const canExport = can('auditoria', 'exportar');
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  // Carga bajo demanda: solo consulta Firestore mientras esta pestaña está abierta
+  useEffect(() => {
+    if (!uid) {
+      setLogs([]);
+      setLoading(false);
+      return;
+    }
+
+    setErrorMsg('');
+    setLoading(true);
+    setConfirmClearOpen(false);
+
+    if (!dateFilter) {
+      const unsub = subscribeAuditLogs(
+        isAdmin,
+        uid,
+        (items) => {
+          setLogs(items);
+          setLoading(false);
+        },
+        (err) => {
+          setErrorMsg(extractReadableError(err));
+          setLoading(false);
+        }
+      );
+      return () => unsub();
+    }
+
+    let cancelled = false;
+    void fetchAuditLogsByLimaDate(isAdmin, uid, dateFilter)
+      .then((items) => {
+        if (!cancelled) {
+          setLogs(items);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(extractReadableError(err));
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, uid, dateFilter, reloadNonce]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -33,7 +107,18 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
   }, [logs, moduleFilter, resultFilter, search]);
 
   const handleExportCsv = () => {
-    const headers = ['Fecha (Lima)', 'Usuario', 'Módulo', 'Acción', 'Entidad', 'ID Entidad', 'Sede', 'Caja', 'Resultado', 'Resumen'];
+    const headers = [
+      'Fecha (Lima)',
+      'Usuario',
+      'Módulo',
+      'Acción',
+      'Entidad',
+      'ID Entidad',
+      'Sede',
+      'Caja',
+      'Resultado',
+      'Resumen',
+    ];
     const rows = filtered.map((l) => [
       formatLimaDateTime(l.createdAt),
       l.actorName,
@@ -54,36 +139,130 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `auditoria_veronica_valladares_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `auditoria_${dateFilter || new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
+  const handleConfirmClearDate = async () => {
+    if (!isAdmin || !dateFilter || logs.length === 0) return;
+    setClearing(true);
+    setErrorMsg('');
+    setFeedback('');
+    try {
+      const ids = logs.map((l) => l.id);
+      const count = await deleteAuditLogsByIds(ids);
+      setLogs([]);
+      setConfirmClearOpen(false);
+      setFeedback(`Se eliminaron ${count} registro(s) de auditoría del ${dateFilter}.`);
+    } catch (err) {
+      setErrorMsg(extractReadableError(err));
+    } finally {
+      setClearing(false);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <p className="text-xs font-medium text-slate-500">Registro Inalterable de Operaciones Críticas</p>
+          <p className="text-xs font-medium text-slate-500">
+            Solo acciones críticas y de administración · Carga al abrir esta pestaña
+          </p>
           <h1 className="mt-1 text-2xl font-semibold text-slate-900">Historial de Auditoría</h1>
         </div>
-        {canExport && (
+        <div className="flex flex-wrap items-center gap-2">
+          {dateFilter && (
+            <button
+              type="button"
+              onClick={() => setReloadNonce((n) => n + 1)}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Actualizar
+            </button>
+          )}
+          {isAdmin && dateFilter && (
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(true)}
+              disabled={loading || clearing || logs.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Limpiar fecha ({logs.length})
+            </button>
+          )}
+          {canExport && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filtered.length === 0}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Exportar CSV ({filtered.length})
+            </button>
+          )}
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between gap-2">
+          <span>{feedback}</span>
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={filtered.length === 0}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => setFeedback('')}
+            className="text-emerald-700 hover:opacity-75 cursor-pointer"
           >
-            <Download className="w-4 h-4" />
-            Exportar CSV ({filtered.length})
+            <X className="w-4 h-4" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="px-3.5 py-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+          {errorMsg}
+        </div>
+      )}
+
+      {confirmClearOpen && isAdmin && dateFilter && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-red-900">
+            <p className="font-semibold">
+              ¿Eliminar los {logs.length} registro(s) de auditoría del {dateFilter}?
+            </p>
+            <p className="text-red-700 mt-0.5">
+              Esta acción borra permanentemente los registros de esa fecha en Firebase. No afecta ventas ni reportes.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={clearing}
+              onClick={() => setConfirmClearOpen(false)}
+              className="px-3 py-1.5 text-xs font-medium bg-white text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={clearing}
+              onClick={() => void handleConfirmClearDate()}
+              className="px-3.5 py-1.5 text-xs font-semibold bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+            >
+              {clearing ? 'Eliminando...' : 'Sí, limpiar fecha'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filtros */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-        <div className="md:col-span-5 relative">
+        <div className="md:col-span-4 relative">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -93,7 +272,36 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
             className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
         </div>
-        <div className="md:col-span-4">
+        <div className="md:col-span-3 flex items-center gap-1.5">
+          <div className="relative flex-1">
+            <Calendar className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="date"
+              value={dateFilter}
+              max={getTodayLimaYmd()}
+              onChange={(e) => {
+                setFeedback('');
+                setDateFilter(e.target.value);
+              }}
+              title="Filtrar por fecha (hora de Lima)"
+              className="w-full pl-8 pr-2.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+            />
+          </div>
+          {dateFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setFeedback('');
+                setDateFilter('');
+              }}
+              title="Volver a últimos registros"
+              className="px-2 py-2 text-slate-500 hover:text-slate-800 bg-white border border-slate-300 rounded-lg cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        <div className="md:col-span-3">
           <select
             value={moduleFilter}
             onChange={(e) => setModuleFilter(e.target.value)}
@@ -107,19 +315,27 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
             ))}
           </select>
         </div>
-        <div className="md:col-span-3">
+        <div className="md:col-span-2">
           <select
             value={resultFilter}
-            onChange={(e) => setResultFilter(e.target.value as 'all' | 'success' | 'denied' | 'error')}
+            onChange={(e) =>
+              setResultFilter(e.target.value as 'all' | 'success' | 'denied' | 'error')
+            }
             className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
           >
-            <option value="all">Todos los resultados</option>
+            <option value="all">Todos</option>
             <option value="success">Exitoso</option>
             <option value="denied">Denegado</option>
             <option value="error">Error</option>
           </select>
         </div>
       </div>
+
+      <p className="text-[11px] text-slate-500">
+        {dateFilter
+          ? `Mostrando registros del ${dateFilter} (hora de Lima).`
+          : `Mostrando los últimos ${isAdmin ? 80 : 40} registros. Selecciona una fecha para consultar o limpiar un día específico.`}
+      </p>
 
       {/* Tabla de eventos */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -136,7 +352,13 @@ export function AuditLogsView({ logs }: AuditLogsViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {filtered.length === 0 ? (
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
+                    Cargando registros de auditoría...
+                  </td>
+                </tr>
+              ) : filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
                     No existen registros de auditoría para los filtros seleccionados.

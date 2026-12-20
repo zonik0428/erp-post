@@ -173,7 +173,8 @@ service cloud.firestore {
         request.resource.data.summary is string && request.resource.data.summary.size() <= 300 &&
         request.resource.data.result in ['success', 'denied', 'error'] &&
         request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdmin();
     }
 
     match /branches/{branchId} {
