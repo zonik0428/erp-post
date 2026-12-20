@@ -11,6 +11,7 @@ import {
   Loader2,
   Package,
   PackageCheck,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -29,6 +30,11 @@ import {
   loadPosCatalogCache,
 } from '../lib/posCatalogCache.ts';
 import { filterAndRankProducts } from '../lib/productSearch.ts';
+import {
+  clearComprasDraft,
+  loadComprasDraft,
+  saveComprasDraft,
+} from '../lib/comprasDraft.ts';
 import { computePurchaseFinancials, downloadPurchasePdf } from '../lib/purchasePdf.ts';
 import {
   saveProduct,
@@ -40,6 +46,7 @@ import {
   confirmPurchaseWithProration,
   createPurchaseOrder,
   createSupplierReturn,
+  replaceConfirmedPurchase,
   saveSupplier,
   updatePurchaseOrderStatus,
   voidConfirmedPurchase,
@@ -147,11 +154,74 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const [poServerHits, setPoServerHits] = useState<Product[]>([]);
   const [searchingPoProd, setSearchingPoProd] = useState(false);
   const [lines, setLines] = useState<ProrationLineInput[]>([]);
+  const [editingPurchase, setEditingPurchase] = useState<PurchaseRecord | null>(null);
+  const [draftHydratedUid, setDraftHydratedUid] = useState<string | null>(null);
+  const [draftRestoredBanner, setDraftRestoredBanner] = useState(false);
   const [detailPurchase, setDetailPurchase] = useState<PurchaseRecord | null>(null);
   const [voidTarget, setVoidTarget] = useState<PurchaseRecord | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [voidError, setVoidError] = useState<string | null>(null);
   const [voidBusy, setVoidBusy] = useState(false);
+
+  // Restaurar borrador local al entrar o recargar la página
+  useEffect(() => {
+    if (!user?.uid || draftHydratedUid === user.uid) return;
+    const draft = loadComprasDraft(user.uid);
+    if (draft) {
+      setSelectedOrderId(draft.selectedOrderId);
+      setDocumentType(draft.documentType);
+      setDocumentNumber(draft.documentNumber);
+      setSupplierId(draft.supplierId);
+      if (draft.branchId) setBranchId(draft.branchId);
+      if (draft.warehouseId) setWarehouseId(draft.warehouseId);
+      setProrationMethod(draft.prorationMethod);
+      setNotes(draft.notes);
+      setExtraCosts(draft.extraCosts);
+      setLines(draft.lines);
+      setEditingPurchase(draft.editingPurchase ?? null);
+      if (
+        draft.lines.length > 0 ||
+        draft.documentNumber.trim() !== '' ||
+        Boolean(draft.editingPurchase)
+      ) {
+        setDraftRestoredBanner(true);
+      }
+    }
+    setDraftHydratedUid(user.uid);
+  }, [user?.uid, draftHydratedUid]);
+
+  // Guardar borrador automáticamente ante cualquier cambio
+  useEffect(() => {
+    if (!user?.uid || draftHydratedUid !== user.uid) return;
+    saveComprasDraft(user.uid, {
+      selectedOrderId,
+      documentType,
+      documentNumber,
+      supplierId,
+      branchId,
+      warehouseId,
+      prorationMethod,
+      notes,
+      extraCosts,
+      lines,
+      editingPurchase,
+      savedAtIso: new Date().toISOString(),
+    });
+  }, [
+    user?.uid,
+    draftHydratedUid,
+    selectedOrderId,
+    documentType,
+    documentNumber,
+    supplierId,
+    branchId,
+    warehouseId,
+    prorationMethod,
+    notes,
+    extraCosts,
+    lines,
+    editingPurchase,
+  ]);
 
   // Modal de creación rápida de producto desde Compras
   const [quickProdModalOpen, setQuickProdModalOpen] = useState(false);
@@ -505,6 +575,92 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     setFeedback({ type: 'ok', text: `Orden ${order.code} cargada en el formulario de ingreso.` });
   };
 
+  const resetPurchaseForm = () => {
+    setDocumentNumber('');
+    setLines([]);
+    setSelectedOrderId('');
+    setExtraCosts([{ label: 'Flete / Transporte', amountPen: 0 }]);
+    setNotes('');
+    setEditingPurchase(null);
+    setDraftRestoredBanner(false);
+    clearComprasDraft(user?.uid);
+  };
+
+  const startEditPurchase = (p: PurchaseRecord) => {
+    if (p.status === 'anulada') return;
+    const hasReturns = supplierReturns.some((r) => r.purchaseId === p.id);
+    if (hasReturns) {
+      setFeedback({
+        type: 'err',
+        text: `La compra ${p.code} tiene devoluciones a proveedor registradas y no puede editarse.`,
+      });
+      return;
+    }
+
+    const mappedLines: ProrationLineInput[] = p.items.map((it) => {
+      const existing = productsById.get(it.productId);
+      const fallbackProduct: Product = existing ?? {
+        id: it.productId,
+        internalCode: it.productCode,
+        barcode: '',
+        name: it.productName,
+        nameLower: it.productName.toLowerCase(),
+        description: '',
+        categoryId: '',
+        categoryName: '',
+        subCategoryName: '',
+        brandId: '',
+        brandName: '',
+        unitOfMeasure: 'UND',
+        imageUrl: '',
+        purchasePrice: it.landedUnitCostPen,
+        averageCost: it.landedUnitCostPen,
+        salePrice: typeof it.salePricePen === 'number' ? it.salePricePen : it.landedUnitCostPen,
+        wholesalePrice: typeof it.salePricePen === 'number' ? it.salePricePen : it.landedUnitCostPen,
+        extraPrices: {},
+        variantsSummary: [],
+        minStockDefault: 0,
+        isGlobal: true,
+        exclusiveBranchCode: '',
+        isActive: true,
+      };
+      return {
+        product: fallbackProduct,
+        quantity: it.quantity,
+        unitInvoiceCostOriginal: it.unitInvoiceCostOriginal,
+        salePricePen:
+          typeof it.salePricePen === 'number' ? it.salePricePen : fallbackProduct.salePrice,
+        productName: existing?.name || it.productName,
+      };
+    });
+
+    setEditingPurchase(p);
+    setSelectedOrderId('');
+    setSupplierId(p.supplierId);
+    setBranchId(p.branchId);
+    setWarehouseId(p.warehouseId);
+    setDocumentType(p.documentType === 'boleta' ? 'boleta' : 'factura');
+    setDocumentNumber(p.documentNumber);
+    setProrationMethod(p.prorationMethod === 'cantidad' ? 'cantidad' : 'valor');
+    setExtraCosts(
+      p.extraCosts.length > 0
+        ? p.extraCosts.map((c) => ({ ...c }))
+        : [{ label: 'Flete / Transporte', amountPen: 0 }]
+    );
+    setNotes(p.notes || '');
+    setLines(mappedLines);
+    setDraftRestoredBanner(false);
+    setDetailPurchase(null);
+    setTab('purchases');
+    setFeedback({
+      type: 'ok',
+      text: `Editando compra ${p.code}. Modifica los productos o agrega más y pulsa "Guardar Cambios en Compra".`,
+    });
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleConfirmPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !profile) return;
@@ -521,24 +677,44 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     setBusy(true);
     setFeedback(null);
     try {
-      const created = await confirmPurchaseWithProration({
-        actorUid: user.uid,
-        actorName: profile.fullName,
-        supplier: sup,
-        branch: effectiveBranch,
-        warehouse: effectiveWarehouse,
-        purchaseType,
-        documentType,
-        documentNumber,
-        currency,
-        exchangeRate,
-        prorationMethod,
-        extraCosts,
-        lines,
-        orderId: selectedOrderId || undefined,
-        notes,
-        canUpdateCatalogSalePrice: canEditSalePrice,
-      });
+      const created = editingPurchase
+        ? await replaceConfirmedPurchase({
+            actorUid: user.uid,
+            actorName: profile.fullName,
+            originalPurchase: editingPurchase,
+            supplier: sup,
+            branch: effectiveBranch,
+            warehouse: effectiveWarehouse,
+            purchaseType,
+            documentType,
+            documentNumber,
+            currency,
+            exchangeRate,
+            prorationMethod,
+            extraCosts,
+            lines,
+            notes,
+            canUpdateCatalogSalePrice: canEditSalePrice,
+            hasSupplierReturns: supplierReturns.some((r) => r.purchaseId === editingPurchase.id),
+          })
+        : await confirmPurchaseWithProration({
+            actorUid: user.uid,
+            actorName: profile.fullName,
+            supplier: sup,
+            branch: effectiveBranch,
+            warehouse: effectiveWarehouse,
+            purchaseType,
+            documentType,
+            documentNumber,
+            currency,
+            exchangeRate,
+            prorationMethod,
+            extraCosts,
+            lines,
+            orderId: selectedOrderId || undefined,
+            notes,
+            canUpdateCatalogSalePrice: canEditSalePrice,
+          });
       if (created.items.length > 0) {
         const updatedMap = new Map(created.items.map((it) => [it.productId, it]));
         setCachedCatalog((prev) =>
@@ -557,14 +733,13 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           })
         );
       }
-      setDocumentNumber('');
-      setLines([]);
-      setSelectedOrderId('');
-      setExtraCosts([{ label: 'Flete / Transporte', amountPen: 0 }]);
-      setNotes('');
+      const wasEditingCode = editingPurchase?.code;
+      resetPurchaseForm();
       setFeedback({
         type: 'ok',
-        text: `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`,
+        text: wasEditingCode
+          ? `Compra ${wasEditingCode} actualizada como ${created.code} en ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`
+          : `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`,
       });
     } catch (err) {
       setFeedback({ type: 'err', text: err instanceof Error ? err.message : 'Error al registrar compra.' });
@@ -877,33 +1052,70 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900">
-                    Nueva Compra Nacional (S/)
+                    {editingPurchase
+                      ? `Editando Compra ${editingPurchase.code} (S/)`
+                      : 'Nueva Compra Nacional (S/)'}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Registra compras en soles, prorratea flete u otros gastos e ingresa stock al almacén seleccionado.
+                    {editingPurchase
+                      ? 'Modifica productos, cantidades, costos, precios o agrega más. Al guardar se ajustará el stock y Kárdex automáticamente.'
+                      : 'Registra compras en soles, prorratea flete u otros gastos e ingresa stock al almacén seleccionado.'}
                   </p>
                 </div>
-                {purchaseOrders.some((o) => o.status === 'aprobada' || o.status === 'pendiente') && (
-                  <select
-                    value={selectedOrderId}
-                    onChange={(e) => {
-                      const ord = purchaseOrders.find((o) => o.id === e.target.value);
-                      if (ord) applyOrderToPurchaseForm(ord);
-                      else setSelectedOrderId('');
-                    }}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700"
-                  >
-                    <option value="">Cargar desde Orden de Compra (opcional)...</option>
-                    {purchaseOrders
-                      .filter((o) => o.status === 'aprobada' || o.status === 'pendiente')
-                      .map((o) => (
-                        <option key={o.id} value={o.id}>
-                          {o.code} — {o.supplierName} (S/ {o.totalEstimatedPen.toFixed(2)})
-                        </option>
-                      ))}
-                  </select>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {editingPurchase && (
+                    <button
+                      type="button"
+                      onClick={resetPurchaseForm}
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      Cancelar edición
+                    </button>
+                  )}
+                  {!editingPurchase &&
+                    purchaseOrders.some((o) => o.status === 'aprobada' || o.status === 'pendiente') && (
+                      <select
+                        value={selectedOrderId}
+                        onChange={(e) => {
+                          const ord = purchaseOrders.find((o) => o.id === e.target.value);
+                          if (ord) applyOrderToPurchaseForm(ord);
+                          else setSelectedOrderId('');
+                        }}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700"
+                      >
+                        <option value="">Cargar desde Orden de Compra (opcional)...</option>
+                        {purchaseOrders
+                          .filter((o) => o.status === 'aprobada' || o.status === 'pendiente')
+                          .map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.code} — {o.supplierName} (S/ {o.totalEstimatedPen.toFixed(2)})
+                            </option>
+                          ))}
+                      </select>
+                    )}
+                </div>
               </div>
+
+              {editingPurchase && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Modo edición activo para <strong>{editingPurchase.code}</strong> ({editingPurchase.documentNumber}). El borrador se conserva si recargas la página.
+                  </span>
+                </div>
+              )}
+
+              {!editingPurchase && draftRestoredBanner && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>Borrador recuperado automáticamente ({lines.length} ítem(s)).</span>
+                  <button
+                    type="button"
+                    onClick={() => setDraftRestoredBanner(false)}
+                    className="text-[11px] font-semibold text-sky-800 hover:underline cursor-pointer"
+                  >
+                    Entendido
+                  </button>
+                </div>
+              )}
 
               <div className="grid gap-3 md:grid-cols-3">
                 <div>
@@ -1466,14 +1678,32 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   placeholder="Observaciones de compra o guía de remisión (opcional)..."
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs sm:max-w-md"
                 />
-                <button
-                  type="submit"
-                  disabled={busy || lines.length === 0}
-                  className={`inline-flex items-center justify-center gap-2 ${radiusClass} ${accent.primaryBtn} px-5 py-2.5 text-xs font-semibold transition disabled:opacity-50`}
-                >
-                  <PackageCheck className="h-4 w-4" />
-                  {busy ? 'Procesando ingreso...' : 'Confirmar Compra e Ingresar Stock'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {(lines.length > 0 || documentNumber.trim() !== '' || editingPurchase) && (
+                    <button
+                      type="button"
+                      onClick={resetPurchaseForm}
+                      disabled={busy}
+                      className={`inline-flex items-center justify-center gap-1.5 ${radiusClass} border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50`}
+                    >
+                      {editingPurchase ? 'Cancelar edición' : 'Limpiar borrador'}
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy || lines.length === 0}
+                    className={`inline-flex items-center justify-center gap-2 ${radiusClass} ${accent.primaryBtn} px-5 py-2.5 text-xs font-semibold transition disabled:opacity-50 cursor-pointer`}
+                  >
+                    <PackageCheck className="h-4 w-4" />
+                    {busy
+                      ? editingPurchase
+                        ? 'Guardando cambios...'
+                        : 'Procesando ingreso...'
+                      : editingPurchase
+                        ? 'Guardar Cambios en Compra'
+                        : 'Confirmar Compra e Ingresar Stock'}
+                  </button>
+                </div>
               </div>
             </form>
           )}
@@ -1584,6 +1814,17 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                               <Download className="h-3 w-3" />
                               PDF
                             </button>
+                            {!isVoided && canCreate && canVoid && (
+                              <button
+                                type="button"
+                                onClick={() => startEditPurchase(p)}
+                                className="inline-flex items-center gap-1 rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100 cursor-pointer"
+                                title="Editar productos, cantidades, costos o agregar más"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                Editar
+                              </button>
+                            )}
                             {!isVoided && canVoid && (
                               <button
                                 type="button"
@@ -2367,7 +2608,17 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
               )}
 
               {detailPurchase.status !== 'anulada' && canVoid && (
-                <div className="flex justify-end border-t border-slate-200 pt-3">
+                <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => startEditPurchase(detailPurchase)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      Editar compra y productos
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openVoidModal(detailPurchase)}

@@ -1759,6 +1759,566 @@ export async function voidConfirmedPurchase(params: {
   }
 }
 
+export async function replaceConfirmedPurchase(params: {
+  actorUid: string;
+  actorName: string;
+  originalPurchase: PurchaseRecord;
+  supplier: Supplier;
+  branch: Branch;
+  warehouse: Warehouse;
+  purchaseType: 'nacional' | 'importacion';
+  documentType: 'factura' | 'invoice' | 'boleta' | 'dua';
+  documentNumber: string;
+  currency: 'PEN' | 'USD';
+  exchangeRate: number;
+  prorationMethod: 'valor' | 'cantidad';
+  extraCosts: PurchaseExtraCost[];
+  lines: ProrationLineInput[];
+  notes: string;
+  canUpdateCatalogSalePrice?: boolean;
+  hasSupplierReturns?: boolean;
+}): Promise<PurchaseRecord> {
+  if (params.originalPurchase.status === 'anulada') {
+    throw new Error(`La compra ${params.originalPurchase.code} ya fue anulada y no puede editarse.`);
+  }
+  if (params.hasSupplierReturns) {
+    throw new Error(
+      `La compra ${params.originalPurchase.code} tiene devoluciones a proveedor y no puede editarse.`
+    );
+  }
+  if (params.lines.length === 0) {
+    throw new Error('Agrega al menos un producto para guardar la compra.');
+  }
+  const cleanDocNum = truncate(params.documentNumber, 40);
+  if (cleanDocNum.length < 2) {
+    throw new Error('Ingresa el número de comprobante de compra.');
+  }
+
+  const computed = computePurchaseProration({
+    lines: params.lines,
+    currency: params.currency,
+    exchangeRate: params.exchangeRate,
+    prorationMethod: params.prorationMethod,
+    extraCosts: params.extraCosts,
+  });
+
+  if (computed.items.length === 0) {
+    throw new Error('Las cantidades de compra deben ser mayores a cero.');
+  }
+
+  const cleanExtraCosts = params.extraCosts
+    .filter((c) => c.label.trim() && c.amountPen > 0)
+    .slice(0, 15)
+    .map((c) => ({ label: truncate(c.label, 80), amountPen: round2(c.amountPen) }));
+
+  const mergedNewMap = new Map<string, PurchaseItem>();
+  for (const it of computed.items) {
+    const prev = mergedNewMap.get(it.productId);
+    if (!prev) {
+      mergedNewMap.set(it.productId, { ...it });
+    } else {
+      const totalQty = round3(prev.quantity + it.quantity);
+      const totalLine = round2(prev.lineTotalPen + it.lineTotalPen);
+      const landedAvg = totalQty > 0 ? round4(totalLine / totalQty) : it.landedUnitCostPen;
+      mergedNewMap.set(it.productId, {
+        ...prev,
+        quantity: totalQty,
+        landedUnitCostPen: landedAvg,
+        lineTotalPen: totalLine,
+        salePricePen: it.salePricePen ?? prev.salePricePen,
+      });
+    }
+  }
+  const finalItems = Array.from(mergedNewMap.values()).sort((a, b) =>
+    a.productId.localeCompare(b.productId)
+  );
+
+  const oldPurchaseRef = doc(db, 'purchases', params.originalPurchase.id);
+  const newPurchaseRef = doc(collection(db, 'purchases'));
+  const newCode = `${params.purchaseType === 'importacion' ? 'IMP' : 'CMP'}-${Date.now().toString().slice(-6)}`;
+  const renamedForBalances: { productId: string; newName: string }[] = [];
+  const updatedCatalogProducts: Product[] = [];
+  const lineProductById = new Map(params.lines.map((l) => [l.product.id, l.product]));
+  const sameWarehouse = params.warehouse.id === params.originalPurchase.warehouseId;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const oldSnap = await tx.get(oldPurchaseRef);
+      if (!oldSnap.exists()) {
+        throw new Error('La compra original no existe.');
+      }
+      const latestOld = oldSnap.data() as PurchaseRecord;
+      if (latestOld.status === 'anulada') {
+        throw new Error(`La compra ${latestOld.code} ya fue anulada o reemplazada.`);
+      }
+
+      const oldItemMap = new Map<string, PurchaseItem>();
+      for (const oi of latestOld.items) {
+        const prev = oldItemMap.get(oi.productId);
+        if (!prev) {
+          oldItemMap.set(oi.productId, { ...oi });
+        } else {
+          const tq = round3(prev.quantity + oi.quantity);
+          const tl = round2(prev.lineTotalPen + oi.lineTotalPen);
+          oldItemMap.set(oi.productId, {
+            ...prev,
+            quantity: tq,
+            lineTotalPen: tl,
+            landedUnitCostPen: tq > 0 ? round4(tl / tq) : oi.landedUnitCostPen,
+          });
+        }
+      }
+
+      const allProductIds = Array.from(
+        new Set([...Array.from(oldItemMap.keys()), ...Array.from(mergedNewMap.keys())])
+      ).sort();
+
+      const reads = await Promise.all(
+        allProductIds.map(async (pid) => {
+          const prodRef = doc(db, 'products', pid);
+          const oldBalRef = doc(
+            db,
+            'inventory_balances',
+            sanitizeDocId(`${latestOld.warehouseId}_${pid}`)
+          );
+          const newBalRef = sameWarehouse
+            ? oldBalRef
+            : doc(db, 'inventory_balances', sanitizeDocId(`${params.warehouse.id}_${pid}`));
+          const [prodSnap, oldBalSnap, newBalSnap] = await Promise.all([
+            tx.get(prodRef),
+            tx.get(oldBalRef),
+            sameWarehouse ? Promise.resolve(null) : tx.get(newBalRef),
+          ]);
+          return {
+            productId: pid,
+            prodRef,
+            prodSnap,
+            oldBalRef,
+            oldBalSnap,
+            newBalRef,
+            newBalSnap: sameWarehouse ? oldBalSnap : newBalSnap!,
+          };
+        })
+      );
+
+      for (const entry of reads) {
+        const { productId, prodRef, prodSnap, oldBalRef, oldBalSnap, newBalRef, newBalSnap } = entry;
+        const oldIt = oldItemMap.get(productId);
+        const newIt = mergedNewMap.get(productId);
+        const oldQty = oldIt ? oldIt.quantity : 0;
+        const newQty = newIt ? newIt.quantity : 0;
+
+        if (newIt && !prodSnap.exists()) {
+          throw new Error(`El producto ${newIt.productCode || productId} no existe en el catálogo.`);
+        }
+
+        const prodData = prodSnap.exists() ? (prodSnap.data() as Omit<Product, 'id'>) : null;
+        const requestedName = newIt ? truncate(newIt.productName, 160) : '';
+        const shouldUpdateName = Boolean(
+          prodData &&
+            newIt &&
+            params.canUpdateCatalogSalePrice &&
+            requestedName.length >= 2 &&
+            requestedName !== prodData.name
+        );
+        const effectiveProductName = shouldUpdateName
+          ? requestedName
+          : prodData?.name || newIt?.productName || oldIt?.productName || '';
+        if (newIt) newIt.productName = effectiveProductName;
+
+        const requestedSalePrice =
+          newIt && typeof newIt.salePricePen === 'number' && Number.isFinite(newIt.salePricePen)
+            ? round2(Math.max(0, newIt.salePricePen))
+            : prodData?.salePrice ?? 0;
+        const shouldUpdateSalePrice = Boolean(
+          prodData &&
+            newIt &&
+            params.canUpdateCatalogSalePrice &&
+            Math.abs(prodData.salePrice - requestedSalePrice) >= 0.01
+        );
+        const effectiveNewSalePrice = shouldUpdateSalePrice
+          ? requestedSalePrice
+          : prodData?.salePrice ?? 0;
+
+        const landedRounded = newIt ? round2(newIt.landedUnitCostPen) : 0;
+        let finalAvgForProduct = prodData?.averageCost || prodData?.purchasePrice || 0;
+
+        if (sameWarehouse) {
+          const prevQty = oldBalSnap.exists() ? (oldBalSnap.data() as InventoryBalance).quantity : 0;
+          const prevAvg = oldBalSnap.exists()
+            ? (oldBalSnap.data() as InventoryBalance).averageCost
+            : prodData?.averageCost || prodData?.purchasePrice || 0;
+          const qtyDelta = round3(newQty - oldQty);
+          const nextQty = round3(prevQty + qtyDelta);
+          if (nextQty < 0) {
+            throw new Error(
+              `Stock insuficiente en ${params.warehouse.code} para reducir ${newIt?.productCode || oldIt?.productCode || productId} (actual ${prevQty}, ajuste ${qtyDelta}).`
+            );
+          }
+
+          let nextAvg = prevAvg;
+          const oldVal = oldIt ? oldIt.quantity * oldIt.landedUnitCostPen : 0;
+          const newVal = newIt ? newIt.quantity * newIt.landedUnitCostPen : 0;
+          if (nextQty > 0) {
+            const remVal = prevQty * prevAvg - oldVal + newVal;
+            if (remVal >= 0) nextAvg = round2(remVal / nextQty);
+            else if (newIt) nextAvg = landedRounded;
+          } else if (newIt) {
+            nextAvg = landedRounded;
+          }
+          finalAvgForProduct = nextAvg;
+
+          if (oldBalSnap.exists()) {
+            tx.update(oldBalRef, {
+              productCode: prodData?.internalCode || oldIt?.productCode || '',
+              productName: effectiveProductName,
+              barcode: prodData?.barcode || '',
+              quantity: nextQty,
+              minStock: Math.trunc((oldBalSnap.data() as InventoryBalance).minStock),
+              averageCost: Math.max(0, nextAvg),
+              updatedAt: serverTimestamp(),
+            });
+          } else if (newIt) {
+            tx.set(oldBalRef, {
+              branchId: params.branch.id,
+              branchCode: truncate(params.branch.code, 32),
+              warehouseId: params.warehouse.id,
+              warehouseCode: truncate(params.warehouse.code, 32),
+              warehouseName: truncate(params.warehouse.name, 100),
+              productId,
+              productCode: prodData?.internalCode || newIt.productCode,
+              productName: effectiveProductName,
+              barcode: prodData?.barcode || '',
+              quantity: nextQty,
+              minStock: Math.trunc(prodData?.minStockDefault || 0),
+              averageCost: Math.max(0, nextAvg),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (Math.abs(qtyDelta) >= 0.001) {
+            const movRef = doc(collection(db, 'inventory_movements'));
+            tx.set(movRef, {
+              branchId: params.branch.id,
+              branchCode: truncate(params.branch.code, 32),
+              warehouseId: params.warehouse.id,
+              warehouseCode: truncate(params.warehouse.code, 32),
+              productId,
+              productCode: prodData?.internalCode || newIt?.productCode || oldIt?.productCode || '',
+              productName: effectiveProductName,
+              movementType: qtyDelta > 0 ? 'entrada' : 'ajuste_negativo',
+              quantityDelta: qtyDelta,
+              previousQuantity: prevQty,
+              newQuantity: nextQty,
+              unitCost: newIt ? landedRounded : round2(oldIt?.landedUnitCostPen || 0),
+              referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
+              referenceId: newPurchaseRef.id,
+              notes: truncate(`Edición ${latestOld.code} → ${newCode}`, 300),
+              actorUid: params.actorUid,
+              actorName: truncate(params.actorName, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+        } else {
+          // Cambio de almacén: revertir del almacén anterior y sumar al nuevo
+          if (oldIt) {
+            const oldWhQty = oldBalSnap.exists() ? (oldBalSnap.data() as InventoryBalance).quantity : 0;
+            if (!oldBalSnap.exists() || oldWhQty < oldQty) {
+              throw new Error(
+                `Stock insuficiente en ${latestOld.warehouseCode} para mover ${oldIt.productCode} (actual ${oldWhQty}, compra original ${oldQty}).`
+              );
+            }
+            const oldWhAvg = oldBalSnap.exists() ? (oldBalSnap.data() as InventoryBalance).averageCost : 0;
+            const nextOldQty = round3(oldWhQty - oldQty);
+            let revOldAvg = oldWhAvg;
+            if (nextOldQty > 0) {
+              const remVal = oldWhQty * oldWhAvg - oldQty * oldIt.landedUnitCostPen;
+              if (remVal >= 0) revOldAvg = round2(remVal / nextOldQty);
+            }
+            tx.update(oldBalRef, {
+              quantity: nextOldQty,
+              averageCost: Math.max(0, revOldAvg),
+              updatedAt: serverTimestamp(),
+            });
+            const revMovRef = doc(collection(db, 'inventory_movements'));
+            tx.set(revMovRef, {
+              branchId: latestOld.branchId,
+              branchCode: latestOld.branchCode,
+              warehouseId: latestOld.warehouseId,
+              warehouseCode: latestOld.warehouseCode,
+              productId,
+              productCode: oldIt.productCode,
+              productName: truncate(oldIt.productName, 160),
+              movementType: 'ajuste_negativo',
+              quantityDelta: -oldQty,
+              previousQuantity: oldWhQty,
+              newQuantity: nextOldQty,
+              unitCost: round2(oldIt.landedUnitCostPen),
+              referenceType: 'anulacion_compra',
+              referenceId: params.originalPurchase.id,
+              notes: truncate(`Edición ${latestOld.code} → ${newCode} (cambio de almacén)`, 300),
+              actorUid: params.actorUid,
+              actorName: truncate(params.actorName, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          if (newIt) {
+            const newWhPrevQty = newBalSnap.exists()
+              ? (newBalSnap.data() as InventoryBalance).quantity
+              : 0;
+            const newWhPrevAvg = newBalSnap.exists()
+              ? (newBalSnap.data() as InventoryBalance).averageCost
+              : prodData?.averageCost || prodData?.purchasePrice || 0;
+            const newWhNextQty = round3(newWhPrevQty + newQty);
+            const newWhNextAvg =
+              newWhNextQty > 0
+                ? round2((newWhPrevQty * newWhPrevAvg + newQty * newIt.landedUnitCostPen) / newWhNextQty)
+                : landedRounded;
+            finalAvgForProduct = newWhNextAvg;
+
+            if (newBalSnap.exists()) {
+              tx.update(newBalRef, {
+                productCode: prodData?.internalCode || newIt.productCode,
+                productName: effectiveProductName,
+                barcode: prodData?.barcode || '',
+                quantity: newWhNextQty,
+                minStock: Math.trunc((newBalSnap.data() as InventoryBalance).minStock),
+                averageCost: Math.max(0, newWhNextAvg),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              tx.set(newBalRef, {
+                branchId: params.branch.id,
+                branchCode: truncate(params.branch.code, 32),
+                warehouseId: params.warehouse.id,
+                warehouseCode: truncate(params.warehouse.code, 32),
+                warehouseName: truncate(params.warehouse.name, 100),
+                productId,
+                productCode: prodData?.internalCode || newIt.productCode,
+                productName: effectiveProductName,
+                barcode: prodData?.barcode || '',
+                quantity: newWhNextQty,
+                minStock: Math.trunc(prodData?.minStockDefault || 0),
+                averageCost: Math.max(0, newWhNextAvg),
+                updatedAt: serverTimestamp(),
+              });
+            }
+            const inMovRef = doc(collection(db, 'inventory_movements'));
+            tx.set(inMovRef, {
+              branchId: params.branch.id,
+              branchCode: truncate(params.branch.code, 32),
+              warehouseId: params.warehouse.id,
+              warehouseCode: truncate(params.warehouse.code, 32),
+              productId,
+              productCode: prodData?.internalCode || newIt.productCode,
+              productName: effectiveProductName,
+              movementType: 'entrada',
+              quantityDelta: newQty,
+              previousQuantity: newWhPrevQty,
+              newQuantity: newWhNextQty,
+              unitCost: landedRounded,
+              referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
+              referenceId: newPurchaseRef.id,
+              notes: truncate(`Edición ${latestOld.code} → ${newCode}`, 300),
+              actorUid: params.actorUid,
+              actorName: truncate(params.actorName, 120),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+
+        if (prodData && newIt) {
+          tx.update(prodRef, {
+            purchasePrice: landedRounded,
+            averageCost: Math.max(0, finalAvgForProduct),
+            ...(shouldUpdateSalePrice ? { salePrice: effectiveNewSalePrice } : {}),
+            ...(shouldUpdateName
+              ? { name: effectiveProductName, nameLower: effectiveProductName.toLowerCase() }
+              : {}),
+            updatedAt: serverTimestamp(),
+          });
+
+          if (shouldUpdateName) {
+            renamedForBalances.push({ productId, newName: effectiveProductName });
+          }
+
+          const baseProd = lineProductById.get(productId);
+          if (baseProd) {
+            updatedCatalogProducts.push({
+              ...baseProd,
+              name: effectiveProductName,
+              nameLower: effectiveProductName.toLowerCase(),
+              purchasePrice: landedRounded,
+              averageCost: Math.max(0, finalAvgForProduct),
+              salePrice: effectiveNewSalePrice,
+            });
+          }
+
+          if (Math.abs(prodData.purchasePrice - landedRounded) >= 0.01 || shouldUpdateSalePrice) {
+            const histRef = doc(collection(db, 'price_history'));
+            tx.set(histRef, {
+              productId,
+              productCode: prodData.internalCode,
+              productName: effectiveProductName,
+              branchCode: truncate(params.branch.code, 32),
+              previousSalePrice: prodData.salePrice,
+              newSalePrice: effectiveNewSalePrice,
+              previousPurchasePrice: prodData.purchasePrice,
+              newPurchasePrice: landedRounded,
+              actorUid: params.actorUid,
+              actorName: truncate(params.actorName, 120),
+              reason: truncate(
+                shouldUpdateSalePrice
+                  ? `Edición compra ${latestOld.code} → ${newCode} (costo y P. Venta)`
+                  : `Edición compra ${latestOld.code} → ${newCode}`,
+                200
+              ),
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      // Reemplazar compra original (compatible con reglas desplegadas: solo status -> anulada)
+      tx.update(oldPurchaseRef, {
+        status: 'anulada',
+        voidReason: truncate(`Editada y reemplazada por ${newCode}`, 240),
+        voidedByUid: params.actorUid,
+        voidedByName: truncate(params.actorName, 120),
+        updatedAt: serverTimestamp(),
+      });
+
+      const mergedNotes = params.notes.trim()
+        ? params.notes.trim()
+        : `Editada desde ${latestOld.code}`;
+      tx.set(newPurchaseRef, {
+        code: newCode,
+        supplierId: params.supplier.id,
+        supplierDocNumber: truncate(params.supplier.documentNumber, 30),
+        supplierName: truncate(params.supplier.businessName, 160),
+        branchId: params.branch.id,
+        branchCode: truncate(params.branch.code, 32),
+        warehouseId: params.warehouse.id,
+        warehouseCode: truncate(params.warehouse.code, 32),
+        purchaseType: params.purchaseType,
+        documentType: params.documentType,
+        documentNumber: cleanDocNum,
+        currency: params.currency,
+        exchangeRate: params.currency === 'USD' ? round4(Math.max(0.01, params.exchangeRate)) : 1,
+        prorationMethod: params.prorationMethod,
+        extraCosts: cleanExtraCosts,
+        items: finalItems,
+        subtotalGoodsPen: computed.subtotalGoodsPen,
+        extraCostsTotalPen: computed.extraCostsTotalPen,
+        totalLandedPen: computed.totalLandedPen,
+        orderId: latestOld.orderId || '',
+        status: 'confirmada',
+        notes: truncate(mergedNotes, 300),
+        actorUid: params.actorUid,
+        actorName: truncate(params.actorName, 120),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    });
+
+    if (renamedForBalances.length > 0) {
+      await Promise.all(
+        renamedForBalances.map(async ({ productId, newName }) => {
+          try {
+            const snap = await getDocs(
+              query(
+                collection(db, 'inventory_balances'),
+                where('productId', '==', productId),
+                limit(50)
+              )
+            );
+            await Promise.all(
+              snap.docs.map((d) => {
+                const data = d.data() as InventoryBalance;
+                if (data.warehouseId === params.warehouse.id || data.productName === newName) {
+                  return Promise.resolve();
+                }
+                return updateDoc(d.ref, {
+                  productName: newName,
+                  updatedAt: serverTimestamp(),
+                });
+              })
+            );
+          } catch {
+            // ignorar si un usuario sin alcance global no puede ver balances de otras sedes
+          }
+        })
+      );
+    }
+
+    if (updatedCatalogProducts.length > 0) {
+      await upsertProductsInAllCachedCatalogs(updatedCatalogProducts).catch(() => undefined);
+    }
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'compras',
+      action: 'EDIT_PURCHASE',
+      entityType: 'purchase',
+      entityId: newPurchaseRef.id,
+      branchCode: params.branch.code,
+      previousValues: {
+        replacedCode: params.originalPurchase.code,
+        totalLandedPen: params.originalPurchase.totalLandedPen,
+      },
+      newValues: {
+        code: newCode,
+        totalLandedPen: computed.totalLandedPen,
+        itemsCount: finalItems.length,
+      },
+      result: 'success',
+      summary: `Compra ${params.originalPurchase.code} editada y reemplazada por ${newCode} (S/ ${computed.totalLandedPen.toFixed(2)}).`,
+    });
+
+    return {
+      id: newPurchaseRef.id,
+      code: newCode,
+      supplierId: params.supplier.id,
+      supplierDocNumber: params.supplier.documentNumber,
+      supplierName: params.supplier.businessName,
+      branchId: params.branch.id,
+      branchCode: params.branch.code,
+      warehouseId: params.warehouse.id,
+      warehouseCode: params.warehouse.code,
+      purchaseType: params.purchaseType,
+      documentType: params.documentType,
+      documentNumber: cleanDocNum,
+      currency: params.currency,
+      exchangeRate: params.currency === 'USD' ? round4(params.exchangeRate) : 1,
+      prorationMethod: params.prorationMethod,
+      extraCosts: cleanExtraCosts,
+      items: finalItems,
+      subtotalGoodsPen: computed.subtotalGoodsPen,
+      extraCostsTotalPen: computed.extraCostsTotalPen,
+      totalLandedPen: computed.totalLandedPen,
+      orderId: params.originalPurchase.orderId || '',
+      status: 'confirmada',
+      notes: truncate(params.notes.trim() || `Editada desde ${params.originalPurchase.code}`, 300),
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Stock insuficiente') ||
+        error.message.includes('ya fue anulada') ||
+        error.message.includes('no existe'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, 'purchases');
+  }
+}
+
 export async function createSupplierReturn(params: {
   actorUid: string;
   actorName: string;
