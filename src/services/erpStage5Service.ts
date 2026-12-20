@@ -35,6 +35,7 @@ import {
   writeLoginAppearanceCache,
   type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
+import { upsertProductsInAllCachedCatalogs } from '../lib/posCatalogCache.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
@@ -1142,6 +1143,7 @@ export interface ProrationLineInput {
   quantity: number;
   unitInvoiceCostOriginal: number;
   salePricePen?: number;
+  productName?: string;
 }
 
 export interface ProrationPreviewResult {
@@ -1204,10 +1206,12 @@ export function computePurchaseProration(params: {
     const landedUnitCostPen = round4(row.unitPen + proratedExtraPerUnitPen);
     const lineTotalPen = round2(row.baseLinePen + lineExtraPen);
 
+    const effectiveName = truncate(row.l.productName ?? row.l.product.name, 160) || row.l.product.name;
+
     return {
       productId: row.l.product.id,
       productCode: row.l.product.internalCode,
-      productName: truncate(row.l.product.name, 160),
+      productName: effectiveName,
       quantity: row.qty,
       unitInvoiceCostOriginal: row.unitOrig,
       unitInvoiceCostPen: row.unitPen,
@@ -1306,6 +1310,9 @@ export async function confirmPurchaseWithProration(params: {
   const code = `${params.purchaseType === 'importacion' ? 'IMP' : 'CMP'}-${Date.now().toString().slice(-6)}`;
   const purchaseRef = doc(collection(db, 'purchases'));
   const orderRef = params.orderId ? doc(db, 'purchase_orders', params.orderId) : null;
+  const renamedForBalances: { productId: string; newName: string }[] = [];
+  const updatedCatalogProducts: Product[] = [];
+  const lineProductById = new Map(params.lines.map((l) => [l.product.id, l.product]));
 
   try {
     await runTransaction(db, async (tx) => {
@@ -1332,6 +1339,26 @@ export async function confirmPurchaseWithProration(params: {
         const prodData = prodSnap.data() as Omit<Product, 'id'>;
         const landedRounded = round2(item.landedUnitCostPen);
 
+        // Determinar si se actualiza nombre y/o precio de venta en el producto maestro
+        const requestedName = truncate(item.productName, 160);
+        const shouldUpdateName =
+          Boolean(params.canUpdateCatalogSalePrice) &&
+          requestedName.length >= 2 &&
+          requestedName !== prodData.name;
+        const effectiveProductName = shouldUpdateName ? requestedName : prodData.name;
+        item.productName = effectiveProductName;
+
+        const requestedSalePrice =
+          typeof item.salePricePen === 'number' && Number.isFinite(item.salePricePen)
+            ? round2(Math.max(0, item.salePricePen))
+            : prodData.salePrice;
+        const shouldUpdateSalePrice =
+          Boolean(params.canUpdateCatalogSalePrice) &&
+          Math.abs(prodData.salePrice - requestedSalePrice) >= 0.01;
+        const effectiveNewSalePrice = shouldUpdateSalePrice
+          ? requestedSalePrice
+          : prodData.salePrice;
+
         const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
         const prevAvg = balSnap.exists()
           ? (balSnap.data() as InventoryBalance).averageCost
@@ -1345,7 +1372,7 @@ export async function confirmPurchaseWithProration(params: {
         if (balSnap.exists()) {
           tx.update(balRef, {
             productCode: prodData.internalCode,
-            productName: prodData.name,
+            productName: effectiveProductName,
             barcode: prodData.barcode || '',
             quantity: newQty,
             minStock: Math.trunc((balSnap.data() as InventoryBalance).minStock),
@@ -1361,7 +1388,7 @@ export async function confirmPurchaseWithProration(params: {
             warehouseName: truncate(params.warehouse.name, 100),
             productId: item.productId,
             productCode: prodData.internalCode,
-            productName: truncate(prodData.name, 160),
+            productName: effectiveProductName,
             barcode: prodData.barcode || '',
             quantity: newQty,
             minStock: Math.trunc(prodData.minStockDefault || 0),
@@ -1370,24 +1397,32 @@ export async function confirmPurchaseWithProration(params: {
           });
         }
 
-        // Actualizar costo de compra, costo promedio ponderado y (si tiene permiso) precio de venta
-        const requestedSalePrice =
-          typeof item.salePricePen === 'number' && Number.isFinite(item.salePricePen)
-            ? round2(Math.max(0, item.salePricePen))
-            : prodData.salePrice;
-        const shouldUpdateSalePrice =
-          Boolean(params.canUpdateCatalogSalePrice) &&
-          Math.abs(prodData.salePrice - requestedSalePrice) >= 0.01;
-        const effectiveNewSalePrice = shouldUpdateSalePrice
-          ? requestedSalePrice
-          : prodData.salePrice;
-
+        // Actualizar costo de compra, costo promedio ponderado y (si tiene permiso) nombre / precio de venta
         tx.update(prodRef, {
           purchasePrice: landedRounded,
           averageCost: newAvgCost,
           ...(shouldUpdateSalePrice ? { salePrice: effectiveNewSalePrice } : {}),
+          ...(shouldUpdateName
+            ? { name: effectiveProductName, nameLower: effectiveProductName.toLowerCase() }
+            : {}),
           updatedAt: serverTimestamp(),
         });
+
+        if (shouldUpdateName) {
+          renamedForBalances.push({ productId: item.productId, newName: effectiveProductName });
+        }
+
+        const baseProd = lineProductById.get(item.productId);
+        if (baseProd) {
+          updatedCatalogProducts.push({
+            ...baseProd,
+            name: effectiveProductName,
+            nameLower: effectiveProductName.toLowerCase(),
+            purchasePrice: landedRounded,
+            averageCost: newAvgCost,
+            salePrice: effectiveNewSalePrice,
+          });
+        }
 
         if (
           Math.abs(prodData.purchasePrice - landedRounded) >= 0.01 ||
@@ -1397,7 +1432,7 @@ export async function confirmPurchaseWithProration(params: {
           tx.set(histRef, {
             productId: item.productId,
             productCode: prodData.internalCode,
-            productName: truncate(prodData.name, 160),
+            productName: effectiveProductName,
             branchCode: truncate(params.branch.code, 32),
             previousSalePrice: prodData.salePrice,
             newSalePrice: effectiveNewSalePrice,
@@ -1423,7 +1458,7 @@ export async function confirmPurchaseWithProration(params: {
           warehouseCode: truncate(params.warehouse.code, 32),
           productId: item.productId,
           productCode: prodData.internalCode,
-          productName: truncate(prodData.name, 160),
+          productName: effectiveProductName,
           movementType: 'entrada',
           quantityDelta: item.quantity,
           previousQuantity: prevQty,
@@ -1475,6 +1510,40 @@ export async function confirmPurchaseWithProration(params: {
         updatedAt: serverTimestamp(),
       });
     });
+
+    if (renamedForBalances.length > 0) {
+      await Promise.all(
+        renamedForBalances.map(async ({ productId, newName }) => {
+          try {
+            const snap = await getDocs(
+              query(
+                collection(db, 'inventory_balances'),
+                where('productId', '==', productId),
+                limit(50)
+              )
+            );
+            await Promise.all(
+              snap.docs.map((d) => {
+                const data = d.data() as InventoryBalance;
+                if (data.warehouseId === params.warehouse.id || data.productName === newName) {
+                  return Promise.resolve();
+                }
+                return updateDoc(d.ref, {
+                  productName: newName,
+                  updatedAt: serverTimestamp(),
+                });
+              })
+            );
+          } catch {
+            // ignorar si un usuario sin alcance global no puede ver balances de otras sedes
+          }
+        })
+      );
+    }
+
+    if (updatedCatalogProducts.length > 0) {
+      await upsertProductsInAllCachedCatalogs(updatedCatalogProducts).catch(() => undefined);
+    }
 
     await recordAuditLog({
       actorUid: params.actorUid,

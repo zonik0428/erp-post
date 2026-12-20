@@ -309,6 +309,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           quantity: 1,
           unitInvoiceCostOriginal: prod.purchasePrice,
           salePricePen: prod.salePrice,
+          productName: prod.name,
         },
       ];
     });
@@ -455,6 +456,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
             quantity: qtyNum,
             unitInvoiceCostOriginal: purchaseNum,
             salePricePen: saleNum,
+            productName: created.name,
           },
         ]);
         setFeedback({
@@ -493,6 +495,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           quantity: it.quantity,
           unitInvoiceCostOriginal: it.estimatedUnitCostPen,
           salePricePen: prod.salePrice,
+          productName: prod.name,
         });
       }
     }
@@ -544,6 +547,8 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
             if (!it) return prod;
             return {
               ...prod,
+              name: it.productName || prod.name,
+              nameLower: (it.productName || prod.name).toLowerCase(),
               purchasePrice: Math.round(it.landedUnitCostPen * 100) / 100,
               ...(canEditSalePrice && typeof it.salePricePen === 'number'
                 ? { salePrice: it.salePricePen }
@@ -1226,9 +1231,38 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                                       <Package className="h-4 w-4 text-slate-400" />
                                     </div>
                                   )}
-                                  <div className="min-w-0">
-                                    <p className="font-medium text-slate-900 leading-tight">{line.product.name}</p>
-                                    <div className="flex items-center gap-1.5">
+                                  <div className="min-w-0 flex-1">
+                                    {canEditSalePrice ? (
+                                      <input
+                                        type="text"
+                                        value={line.productName ?? line.product.name}
+                                        onChange={(e) =>
+                                          setLines((prev) =>
+                                            prev.map((l, i) =>
+                                              i === idx ? { ...l, productName: e.target.value } : l
+                                            )
+                                          )
+                                        }
+                                        onBlur={() =>
+                                          setLines((prev) =>
+                                            prev.map((l, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...l,
+                                                    productName:
+                                                      (l.productName ?? '').trim() || l.product.name,
+                                                  }
+                                                : l
+                                            )
+                                          )
+                                        }
+                                        className="w-full min-w-[140px] rounded border border-transparent bg-transparent px-1 py-0.5 font-medium text-slate-900 leading-tight hover:border-slate-300 focus:border-emerald-500 focus:bg-white focus:outline-none"
+                                        title="Puedes editar el nombre aquí; se actualizará en todo el sistema al confirmar la compra."
+                                      />
+                                    ) : (
+                                      <p className="font-medium text-slate-900 leading-tight">{line.product.name}</p>
+                                    )}
+                                    <div className="flex items-center gap-1.5 px-1">
                                       <p className="font-mono text-[10px] text-slate-500">
                                         {line.product.internalCode || 'SIN SKU'}
                                       </p>
