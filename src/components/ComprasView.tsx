@@ -90,6 +90,14 @@ function formatTs(ts?: { toDate?: () => Date } | null): string {
   });
 }
 
+function isReplacedByEdit(p: PurchaseRecord): boolean {
+  return (
+    p.status === 'anulada' &&
+    typeof p.voidReason === 'string' &&
+    p.voidReason.trim().startsWith('Editada y reemplazada')
+  );
+}
+
 export const ComprasView: React.FC<ComprasViewProps> = ({
   branches,
   warehouses,
@@ -123,6 +131,11 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
             profile?.branchScope.includes(b.code))
       ),
     [branches, profile]
+  );
+
+  const visiblePurchases = useMemo(
+    () => purchases.filter((p) => !isReplacedByEdit(p)),
+    [purchases]
   );
 
   const [tab, setTab] = useState<ComprasTab>('purchases');
@@ -738,7 +751,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
       setFeedback({
         type: 'ok',
         text: wasEditingCode
-          ? `Compra ${wasEditingCode} actualizada como ${created.code} en ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`
+          ? `Compra ${created.code} actualizada en ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`
           : `Compra ${created.code} registrada e ingresada a ${effectiveWarehouse.code}. Inversión: S/ ${created.totalLandedPen.toFixed(2)}.`,
       });
     } catch (err) {
@@ -1712,7 +1725,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           <div className={`${radiusClass} border border-slate-200 bg-white p-5 shadow-sm`}>
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
-                Historial de Compras ({purchases.length})
+                Historial de Compras ({visiblePurchases.length})
               </h3>
               <span className="font-mono text-xs text-slate-500">Costo promedio ponderado actualizado</span>
             </div>
@@ -1732,7 +1745,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {purchases.map((p) => {
+                  {visiblePurchases.map((p) => {
                     const isVoided = p.status === 'anulada';
                     const fin = computePurchaseFinancials(p, productsById);
                     return (
@@ -1841,7 +1854,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                       </tr>
                     );
                   })}
-                  {purchases.length === 0 && (
+                  {visiblePurchases.length === 0 && (
                     <tr>
                       <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-400">
                         Aún no hay compras registradas.
@@ -2307,7 +2320,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
               >
                 <option value="">Selecciona la compra de origen...</option>
-                {purchases
+                {visiblePurchases
                   .filter((p) => p.status !== 'anulada')
                   .map((p) => (
                     <option key={p.id} value={p.id}>

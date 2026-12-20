@@ -1835,7 +1835,7 @@ export async function replaceConfirmedPurchase(params: {
 
   const oldPurchaseRef = doc(db, 'purchases', params.originalPurchase.id);
   const newPurchaseRef = doc(collection(db, 'purchases'));
-  const newCode = `${params.purchaseType === 'importacion' ? 'IMP' : 'CMP'}-${Date.now().toString().slice(-6)}`;
+  const newCode = params.originalPurchase.code;
   const renamedForBalances: { productId: string; newName: string }[] = [];
   const updatedCatalogProducts: Product[] = [];
   const lineProductById = new Map(params.lines.map((l) => [l.product.id, l.product]));
@@ -2013,7 +2013,7 @@ export async function replaceConfirmedPurchase(params: {
               unitCost: newIt ? landedRounded : round2(oldIt?.landedUnitCostPen || 0),
               referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
               referenceId: newPurchaseRef.id,
-              notes: truncate(`Edición ${latestOld.code} → ${newCode}`, 300),
+              notes: truncate(`Edición ${latestOld.code}`, 300),
               actorUid: params.actorUid,
               actorName: truncate(params.actorName, 120),
               createdAt: serverTimestamp(),
@@ -2056,7 +2056,7 @@ export async function replaceConfirmedPurchase(params: {
               unitCost: round2(oldIt.landedUnitCostPen),
               referenceType: 'anulacion_compra',
               referenceId: params.originalPurchase.id,
-              notes: truncate(`Edición ${latestOld.code} → ${newCode} (cambio de almacén)`, 300),
+              notes: truncate(`Edición ${latestOld.code} (cambio de almacén)`, 300),
               actorUid: params.actorUid,
               actorName: truncate(params.actorName, 120),
               createdAt: serverTimestamp(),
@@ -2120,7 +2120,7 @@ export async function replaceConfirmedPurchase(params: {
               unitCost: landedRounded,
               referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
               referenceId: newPurchaseRef.id,
-              notes: truncate(`Edición ${latestOld.code} → ${newCode}`, 300),
+              notes: truncate(`Edición ${latestOld.code}`, 300),
               actorUid: params.actorUid,
               actorName: truncate(params.actorName, 120),
               createdAt: serverTimestamp(),
@@ -2170,8 +2170,8 @@ export async function replaceConfirmedPurchase(params: {
               actorName: truncate(params.actorName, 120),
               reason: truncate(
                 shouldUpdateSalePrice
-                  ? `Edición compra ${latestOld.code} → ${newCode} (costo y P. Venta)`
-                  : `Edición compra ${latestOld.code} → ${newCode}`,
+                  ? `Edición compra ${latestOld.code} (costo y P. Venta)`
+                  : `Edición compra ${latestOld.code}`,
                 200
               ),
               createdAt: serverTimestamp(),
@@ -2183,15 +2183,13 @@ export async function replaceConfirmedPurchase(params: {
       // Reemplazar compra original (compatible con reglas desplegadas: solo status -> anulada)
       tx.update(oldPurchaseRef, {
         status: 'anulada',
-        voidReason: truncate(`Editada y reemplazada por ${newCode}`, 240),
+        voidReason: truncate(`Editada y reemplazada por ${newCode} (${newPurchaseRef.id.slice(0, 8)})`, 240),
         voidedByUid: params.actorUid,
         voidedByName: truncate(params.actorName, 120),
         updatedAt: serverTimestamp(),
       });
 
-      const mergedNotes = params.notes.trim()
-        ? params.notes.trim()
-        : `Editada desde ${latestOld.code}`;
+      const mergedNotes = params.notes.trim();
       tx.set(newPurchaseRef, {
         code: newCode,
         supplierId: params.supplier.id,
@@ -2274,7 +2272,7 @@ export async function replaceConfirmedPurchase(params: {
         itemsCount: finalItems.length,
       },
       result: 'success',
-      summary: `Compra ${params.originalPurchase.code} editada y reemplazada por ${newCode} (S/ ${computed.totalLandedPen.toFixed(2)}).`,
+      summary: `Compra ${newCode} editada (S/ ${computed.totalLandedPen.toFixed(2)}).`,
     });
 
     return {
@@ -2300,7 +2298,7 @@ export async function replaceConfirmedPurchase(params: {
       totalLandedPen: computed.totalLandedPen,
       orderId: params.originalPurchase.orderId || '',
       status: 'confirmada',
-      notes: truncate(params.notes.trim() || `Editada desde ${params.originalPurchase.code}`, 300),
+      notes: truncate(params.notes.trim(), 300),
       actorUid: params.actorUid,
       actorName: params.actorName,
       createdAt: Timestamp.now(),
