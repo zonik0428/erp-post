@@ -99,7 +99,7 @@ export function PosCuadreModal({
     setLoadingSystem(true);
     setLoadError('');
     try {
-      const [salesList, movList] = await Promise.all([
+      const [salesRes, movRes] = await Promise.allSettled([
         fetchSalesBySessionId({
           sessionId: targetSession.id,
           branchCode: targetSession.branchCode,
@@ -113,6 +113,19 @@ export function PosCuadreModal({
           branchScope,
         }),
       ]);
+
+      const errs: string[] = [];
+      const salesList = salesRes.status === 'fulfilled' ? salesRes.value : [];
+      if (salesRes.status === 'rejected') {
+        errs.push(extractReadableError(salesRes.reason));
+      }
+      const movList = movRes.status === 'fulfilled' ? movRes.value : [];
+      if (movRes.status === 'rejected') {
+        errs.push(extractReadableError(movRes.reason));
+      }
+      if (errs.length > 0) {
+        setLoadError(errs.join(' · '));
+      }
 
       const completed = salesList.filter((s) => s.status === 'completed');
       let eff = 0;
@@ -147,15 +160,15 @@ export function PosCuadreModal({
       );
 
       setSalesCount(completed.length || targetSession.salesCount || 0);
-      // Respaldo al resumen de CashSession si hubiera diferencia de alcance
-      const hasSales = completed.length > 0;
+      // Si la consulta de ventas falló o vino vacía mientras el turno sí registra ventas, usar totales de sesión
+      const hasSales = salesRes.status === 'fulfilled' && completed.length > 0;
       const finalCashSales = hasSales ? eff : round2(targetSession.cashSalesTotal);
       const finalYape = hasSales ? yape : round2(targetSession.digitalSalesTotal);
       const finalOtherDig = hasSales ? otherDig : 0;
       const finalDebit = hasSales ? debit : 0;
       const finalCredit = hasSales ? credit : round2(targetSession.cardSalesTotal);
-      const finalIn = movList.length > 0 ? movIn : round2(targetSession.cashInTotal);
-      const finalOut = movList.length > 0 ? movOut : round2(targetSession.cashOutTotal);
+      const finalIn = movRes.status === 'fulfilled' && movList.length > 0 ? movIn : round2(targetSession.cashInTotal);
+      const finalOut = movRes.status === 'fulfilled' && movList.length > 0 ? movOut : round2(targetSession.cashOutTotal);
 
       setCashSalesSystem(finalCashSales);
       setYapeOnlySystem(finalYape);
@@ -170,7 +183,6 @@ export function PosCuadreModal({
       setMovements(movItems);
     } catch (err) {
       setLoadError(extractReadableError(err));
-      // Autorrellenar con los totales ya presentes en la sesión activa
       setSalesCount(targetSession.salesCount || 0);
       setCashSalesSystem(round2(targetSession.cashSalesTotal));
       setYapeOnlySystem(round2(targetSession.digitalSalesTotal));
@@ -240,6 +252,10 @@ export function PosCuadreModal({
   const tarjetaSystem = useMemo(
     () => round2(tarjetaDebitoSystem + tarjetaCreditoSystem),
     [tarjetaDebitoSystem, tarjetaCreditoSystem]
+  );
+  const totalSalesGrossSystem = useMemo(
+    () => round2(cashSalesSystem + yapeSystem + tarjetaSystem),
+    [cashSalesSystem, yapeSystem, tarjetaSystem]
   );
 
   const hasAnyRealInput =
@@ -508,8 +524,10 @@ export function PosCuadreModal({
                     <p className="mt-1 font-mono text-base font-bold text-slate-900 tabular-nums">
                       {formatPEN(efectivoSystem)}
                     </p>
-                    <p className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+                    <p className="text-[10px] text-slate-400 mt-0.5 tabular-nums leading-tight">
                       Fondo {formatPEN(session.openingAmount)} + Vta {formatPEN(cashSalesSystem)}
+                      {cashInSystem > 0 ? ` + Ing ${formatPEN(cashInSystem)}` : ''}
+                      {cashOutSystem > 0 ? ` - Ret ${formatPEN(cashOutSystem)}` : ''}
                     </p>
                   </div>
 
@@ -551,10 +569,13 @@ export function PosCuadreModal({
                 <div className="bg-white rounded-lg border border-slate-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
-                      Total General del Sistema
+                      Total General del Sistema (a cuadrar)
                     </p>
-                    <p className="text-[10.5px] text-slate-400">
-                      Efectivo + Yape + Tarjeta (movimientos ya incluidos en Efectivo)
+                    <p className="text-[10.5px] text-slate-500 tabular-nums">
+                      Total cobrado en ventas: <strong>{formatPEN(totalSalesGrossSystem)}</strong>
+                      {session.openingAmount > 0 ? ` + Fondo ${formatPEN(session.openingAmount)}` : ''}
+                      {cashInSystem > 0 ? ` + Ing ${formatPEN(cashInSystem)}` : ''}
+                      {cashOutSystem > 0 ? ` − Ret ${formatPEN(cashOutSystem)}` : ''}
                     </p>
                   </div>
                   <p className="font-mono text-lg font-bold text-slate-900 tabular-nums">
