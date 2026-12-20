@@ -123,13 +123,18 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
 
   const allowedBranches = useMemo(
     () =>
-      branches.filter(
-        (b) =>
-          b.isActive &&
-          (Boolean(profile?.isSuperAdmin) ||
-            profile?.branchScope.includes('ALL') ||
-            profile?.branchScope.includes(b.code))
-      ),
+      branches
+        .filter(
+          (b) =>
+            b.isActive &&
+            (Boolean(profile?.isSuperAdmin) ||
+              profile?.branchScope.includes('ALL') ||
+              profile?.branchScope.includes(b.code))
+        )
+        .sort((a, b) => {
+          if (Boolean(a.isMain) !== Boolean(b.isMain)) return a.isMain ? -1 : 1;
+          return a.code.localeCompare(b.code, 'es', { numeric: true });
+        }),
     [branches, profile]
   );
 
@@ -251,19 +256,52 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   const [qpSalePrice, setQpSalePrice] = useState('');
   const [qpMinStock, setQpMinStock] = useState('5');
   const [qpQty, setQpQty] = useState('1');
+  const [qpBranchId, setQpBranchId] = useState('');
+  const [qpWarehouseId, setQpWarehouseId] = useState('');
   const [qpError, setQpError] = useState<string | null>(null);
   const [qpBusy, setQpBusy] = useState(false);
   const [uploadingLineImageId, setUploadingLineImageId] = useState<string | null>(null);
-
-  const branchWarehouses = useMemo(
-    () => warehouses.filter((w) => w.isActive && w.branchId === (branchId || allowedBranches[0]?.id)),
-    [warehouses, branchId, allowedBranches]
-  );
+  const [recentlyAddedId, setRecentlyAddedId] = useState<string | null>(null);
 
   const effectiveBranch =
     allowedBranches.find((b) => b.id === branchId) || allowedBranches[0] || null;
+
+  const branchWarehouses = useMemo(
+    () =>
+      warehouses
+        .filter((w) => w.isActive && w.branchId === effectiveBranch?.id)
+        .sort((a, b) => {
+          if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+          return a.code.localeCompare(b.code, 'es', { numeric: true });
+        }),
+    [warehouses, effectiveBranch?.id]
+  );
+
   const effectiveWarehouse =
     branchWarehouses.find((w) => w.id === warehouseId) || branchWarehouses[0] || null;
+
+  const qpEffectiveBranch =
+    allowedBranches.find((b) => b.id === qpBranchId) || effectiveBranch || allowedBranches[0] || null;
+
+  const qpBranchWarehouses = useMemo(
+    () =>
+      warehouses
+        .filter((w) => w.isActive && w.branchId === qpEffectiveBranch?.id)
+        .sort((a, b) => {
+          if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+          return a.code.localeCompare(b.code, 'es', { numeric: true });
+        }),
+    [warehouses, qpEffectiveBranch?.id]
+  );
+
+  const qpEffectiveWarehouse =
+    qpBranchWarehouses.find((w) => w.id === qpWarehouseId) || qpBranchWarehouses[0] || null;
+
+  useEffect(() => {
+    if (!recentlyAddedId) return;
+    const t = window.setTimeout(() => setRecentlyAddedId(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [recentlyAddedId]);
 
   const prorationPreview = useMemo(
     () =>
@@ -385,7 +423,6 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
         return prev.map((l, i) => (i === idx ? { ...l, quantity: l.quantity + 1 } : l));
       }
       return [
-        ...prev,
         {
           product: prod,
           quantity: 1,
@@ -393,12 +430,31 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
           salePricePen: prod.salePrice,
           productName: prod.name,
         },
+        ...prev,
       ];
     });
+    setRecentlyAddedId(prod.id);
   };
 
   const openQuickProductModal = (target: 'purchase' | 'order') => {
     const activeBrands = brands.filter((b) => b.isActive);
+    const defaultBranch =
+      target === 'order'
+        ? allowedBranches.find((b) => b.id === poBranchId) || allowedBranches[0]
+        : effectiveBranch || allowedBranches[0];
+    const defaultWhList = warehouses
+      .filter((w) => w.isActive && w.branchId === defaultBranch?.id)
+      .sort((a, b) => {
+        if (Boolean(a.isPrimary) !== Boolean(b.isPrimary)) return a.isPrimary ? -1 : 1;
+        return a.code.localeCompare(b.code, 'es', { numeric: true });
+      });
+    const defaultWh =
+      target === 'order'
+        ? defaultWhList.find((w) => w.id === poWarehouseId) || defaultWhList[0]
+        : effectiveWarehouse && effectiveWarehouse.branchId === defaultBranch?.id
+          ? effectiveWarehouse
+          : defaultWhList[0];
+
     setQuickProdTarget(target);
     setQpName('');
     setQpSku('');
@@ -411,6 +467,8 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     setQpSalePrice('');
     setQpMinStock('5');
     setQpQty(target === 'order' ? '10' : '1');
+    setQpBranchId(defaultBranch?.id || '');
+    setQpWarehouseId(defaultWh?.id || '');
     setQpError(null);
     setQuickProdModalOpen(true);
   };
@@ -527,9 +585,13 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
         return next;
       });
 
+      const targetBranch = qpEffectiveBranch || effectiveBranch || allowedBranches[0] || null;
+      const targetWh = qpEffectiveWarehouse || effectiveWarehouse || null;
+
       if (quickProdTarget === 'purchase') {
+        if (targetBranch) setBranchId(targetBranch.id);
+        if (targetWh) setWarehouseId(targetWh.id);
         setLines((prev) => [
-          ...prev,
           {
             product: created,
             quantity: qtyNum,
@@ -537,19 +599,25 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
             salePricePen: saleNum,
             productName: created.name,
           },
+          ...prev.filter((l) => l.product.id !== created.id),
         ]);
+        setProductSearch('');
+        setRecentlyAddedId(created.id);
         setFeedback({
           type: 'ok',
-          text: `Producto "${created.name}"${created.internalCode ? ` (${created.internalCode})` : ''} creado y agregado. Al confirmar la compra, las ${qtyNum} und. ingresarán al almacén ${effectiveWarehouse?.code || 'seleccionado'}.`,
+          text: `Producto "${created.name}" creado y agregado a la lista con ${qtyNum} und. (Costo S/ ${purchaseNum.toFixed(2)} · P. Venta S/ ${saleNum.toFixed(2)}) para ${targetBranch?.name || targetBranch?.code || 'la sede'} (${targetWh?.code || 'almacén'}).`,
         });
       } else {
+        if (targetBranch) setPoBranchId(targetBranch.id);
+        if (targetWh) setPoWarehouseId(targetWh.id);
         setPoItems((prev) => [
-          ...prev,
           { product: created, quantity: qtyNum, estimatedUnitCostPen: purchaseNum },
+          ...prev.filter((i) => i.product.id !== created.id),
         ]);
+        setPoSearch('');
         setFeedback({
           type: 'ok',
-          text: `Producto "${created.name}"${created.internalCode ? ` (${created.internalCode})` : ''} creado y agregado a la orden de compra.`,
+          text: `Producto "${created.name}" creado y agregado a la orden de compra con ${qtyNum} und. para ${targetBranch?.name || targetBranch?.code || 'la sede'}.`,
         });
       }
       setQuickProdModalOpen(false);
@@ -1285,6 +1353,47 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                 </div>
               </div>
 
+              {/* Barra de Sede/Almacén de destino visible al agregar productos existentes o nuevos */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200/80 bg-sky-50/50 px-3 py-2">
+                <div className="flex items-center gap-2 text-xs text-sky-950">
+                  <Building2 className="h-3.5 w-3.5 text-sky-700 shrink-0" />
+                  <span className="font-semibold">Los productos se agregarán a:</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                    Sede
+                    <select
+                      value={effectiveBranch?.id || ''}
+                      onChange={(e) => {
+                        setBranchId(e.target.value);
+                        setWarehouseId('');
+                      }}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
+                    >
+                      {allowedBranches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name || b.code}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                    Almacén
+                    <select
+                      value={effectiveWarehouse?.id || ''}
+                      onChange={(e) => setWarehouseId(e.target.value)}
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
+                    >
+                      {branchWarehouses.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.code} — {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+
               {/* Buscador rápido de productos y creación directa */}
               <div className="grid gap-4 lg:grid-cols-12">
                 <div className="lg:col-span-4 space-y-2">
@@ -1403,8 +1512,18 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                           const lineCost = calc?.lineTotalPen || 0;
                           const lineProfit = Math.round((lineRev - lineCost) * 100) / 100;
                           const isLoss = line.quantity > 0 && lineProfit < 0;
+                          const isJustAdded = recentlyAddedId === line.product.id;
                           return (
-                            <tr key={line.product.id} className={isLoss ? 'bg-rose-50/40' : ''}>
+                            <tr
+                              key={line.product.id}
+                              className={
+                                isJustAdded
+                                  ? 'bg-emerald-50/80 transition-colors'
+                                  : isLoss
+                                    ? 'bg-rose-50/40'
+                                    : ''
+                              }
+                            >
                               <td className="px-2.5 py-2">
                                 <div className="flex items-center gap-2 min-w-0">
                                   {canEditSalePrice ? (
@@ -1486,6 +1605,11 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                                       <p className="font-mono text-[10px] text-slate-500">
                                         {line.product.internalCode || 'SIN SKU'}
                                       </p>
+                                      {recentlyAddedId === line.product.id && (
+                                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-800">
+                                          Agregado
+                                        </span>
+                                      )}
                                       {canEditSalePrice && !isDisplayableProductImage(line.product.imageUrl) && (
                                         <label className="text-[10px] font-medium text-emerald-700 hover:underline cursor-pointer">
                                           + Foto
@@ -2724,11 +2848,11 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                   Registrar Producto Nuevo en Compra
                 </h4>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Se guardará en Productos, Precios y Packs y pasará al almacén{' '}
-                  <strong className="font-mono text-slate-700">
-                    {effectiveWarehouse?.code || 'seleccionado'}
-                  </strong>{' '}
-                  al confirmar la compra.
+                  Se guardará y se agregará automáticamente a la lista con la cantidad y precios indicados para ingresar a{' '}
+                  <strong className="text-slate-700">
+                    {qpEffectiveBranch?.name || qpEffectiveBranch?.code || 'la sede'}
+                  </strong>
+                  {qpEffectiveWarehouse ? ` (${qpEffectiveWarehouse.code})` : ''}.
                 </p>
               </div>
               <button
@@ -2930,6 +3054,44 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     onChange={(e) => setQpMinStock(e.target.value)}
                     className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono text-xs"
                   />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-sky-200 bg-sky-50/50 p-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Sede destino *
+                  </label>
+                  <select
+                    value={qpEffectiveBranch?.id || ''}
+                    onChange={(e) => {
+                      setQpBranchId(e.target.value);
+                      setQpWarehouseId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    {allowedBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name || b.code}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Almacén de ingreso *
+                  </label>
+                  <select
+                    value={qpEffectiveWarehouse?.id || ''}
+                    onChange={(e) => setQpWarehouseId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    {qpBranchWarehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.code} — {w.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
