@@ -313,6 +313,49 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                         {session.salesTotal.toFixed(2)}
                       </td>
                     </tr>
+                    {report.sessionMovements.length > 0 && (
+                      <>
+                        <tr className="thermal-inverted-band bg-black text-white">
+                          <th className="bg-black text-white border border-black px-1 py-1 text-left text-[9.5px] uppercase">
+                            Mov.
+                          </th>
+                          <th className="bg-black text-white border border-black px-1.5 py-1 text-left text-[9.5px] uppercase">
+                            Motivo / Detalle ({report.sessionMovements.length})
+                          </th>
+                          <th className="bg-black text-white border border-black px-1.5 py-1 text-right text-[9.5px] uppercase">
+                            Monto S/
+                          </th>
+                        </tr>
+                        {report.sessionMovements.map((m) => (
+                          <tr key={m.id} className="break-inside-avoid">
+                            <td className="border border-black px-1 py-0.5 font-semibold align-top whitespace-nowrap">
+                              {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
+                            </td>
+                            <td className="border border-black px-1.5 py-0.5">
+                              <p className="font-medium leading-tight break-words">{m.reason}</p>
+                              <p className="text-[8.5px] opacity-80 leading-tight">
+                                {formatLimaDateTime(m.createdAt)} · {m.actorName}
+                              </p>
+                            </td>
+                            <td className="border border-black px-1.5 py-0.5 text-right tabular-nums font-semibold align-top whitespace-nowrap">
+                              {m.type === 'income' ? '+' : '-'}
+                              {m.amount.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="font-bold break-inside-avoid">
+                          <td colSpan={2} className="border border-black px-1.5 py-1">
+                            NETO MOV. MANUALES
+                          </td>
+                          <td className="border border-black px-1.5 py-1 text-right tabular-nums whitespace-nowrap">
+                            {(() => {
+                              const net = session.cashInTotal - session.cashOutTotal;
+                              return `${net >= 0 ? '+' : '-'}${Math.abs(net).toFixed(2)}`;
+                            })()}
+                          </td>
+                        </tr>
+                      </>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -359,36 +402,6 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                   </tbody>
                 </table>
               </div>
-
-              {report.sessionMovements.length > 0 && (
-                <div className="space-y-1 pt-1">
-                  <p className="font-bold uppercase text-[10.5px] text-black">
-                    Movimientos manuales ({report.sessionMovements.length})
-                  </p>
-                  <table className="w-full border-collapse border border-black text-[10px] text-black">
-                    <thead>
-                      <tr className="thermal-inverted-band bg-black text-white">
-                        <th className="bg-black text-white border border-black px-1 py-0.5 text-left">Tipo</th>
-                        <th className="bg-black text-white border border-black px-1 py-0.5 text-left">Motivo</th>
-                        <th className="bg-black text-white border border-black px-1 py-0.5 text-right">Monto</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.sessionMovements.map((m) => (
-                        <tr key={m.id} className="break-inside-avoid">
-                          <td className="border border-black px-1 py-0.5 font-semibold">
-                            {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
-                          </td>
-                          <td className="border border-black px-1 py-0.5">{m.reason}</td>
-                          <td className="border border-black px-1 py-0.5 text-right tabular-nums">
-                            {m.amount.toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
 
               <div className="border-t border-dashed border-black pt-3 mt-2 text-center text-[10px] text-black space-y-4">
                 <div className="pt-4 border-b border-black w-4/5 mx-auto" />
@@ -460,6 +473,39 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                           </td>
                         </tr>
                       ))}
+                      {report.sessionMovements.length > 0 && (
+                        <>
+                          <tr className="bg-slate-50 border-t border-slate-200">
+                            <td colSpan={2} className="px-3 py-1.5 text-[11px] font-semibold text-slate-800">
+                              Movimientos manuales ({report.sessionMovements.length})
+                            </td>
+                          </tr>
+                          {report.sessionMovements.map((m) => (
+                            <tr key={m.id}>
+                              <td className="px-3 py-1.5 text-slate-700 align-top">
+                                <span
+                                  className={`font-semibold mr-1 ${
+                                    m.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                                  }`}
+                                >
+                                  {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
+                                </span>
+                                <span className="break-words">{m.reason}</span>
+                                <p className="text-[10.5px] text-slate-400">
+                                  {formatLimaDateTime(m.createdAt)} · {m.actorName}
+                                </p>
+                              </td>
+                              <td
+                                className={`px-3 py-1.5 text-right font-mono tabular-nums align-top whitespace-nowrap font-semibold ${
+                                  m.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                                }`}
+                              >
+                                {m.type === 'income' ? `+${formatPEN(m.amount)}` : `-${formatPEN(m.amount)}`}
+                              </td>
+                            </tr>
+                          ))}
+                        </>
+                      )}
                     </tbody>
                   </table>
                 </div>

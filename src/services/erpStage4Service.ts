@@ -1759,7 +1759,9 @@ export async function createHeldOrder(params: {
             type: 'income',
             amount: depositAmount,
             reason: truncate(
-              `Adelanto Pedido ${code} (${methodLabel}) · ${params.customerName || 'Cliente'}`,
+              `Adelanto Pedido ${code} (${methodLabel}) · ${params.customerName || 'Cliente'}${
+                params.notes && params.notes.trim() ? ` — ${params.notes.trim()}` : ''
+              }`,
               240
             ),
             actorUid: params.actorUid,

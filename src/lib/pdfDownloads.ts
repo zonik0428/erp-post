@@ -521,18 +521,28 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
       }
       row('TOTAL COBRADO:', formatPEN(session.salesTotal), baseSize, true);
 
+      if (report.sessionMovements.length > 0) {
+        y += 1.2;
+        left(`MOVIMIENTOS MANUALES (${report.sessionMovements.length})`, baseSize - 0.3, true);
+        for (const m of report.sessionMovements) {
+          const sign = m.type === 'income' ? '+' : '-';
+          const tag = m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
+          row(`${tag} ${m.reason}`, `${sign}${formatPEN(m.amount)}`, baseSize - 0.1, true);
+          left(`  ${formatLimaDateTime(m.createdAt)} · ${m.actorName}`, baseSize - 0.9, false);
+        }
+        const net = session.cashInTotal - session.cashOutTotal;
+        row(
+          'NETO MOV. MANUALES:',
+          `${net >= 0 ? '+' : '-'}${formatPEN(Math.abs(net))}`,
+          baseSize - 0.1,
+          true
+        );
+      }
+
       div();
       left(`TRANSACCIONES (${report.sessionSales.length})`, baseSize, true);
       for (const s of report.sessionSales) {
         row(`${s.status === 'voided' ? '[ANUL] ' : ''}${s.fullNumber}`, formatPEN(s.total));
-      }
-
-      if (report.sessionMovements.length > 0) {
-        div();
-        left(`MOVIMIENTOS MANUALES (${report.sessionMovements.length})`, baseSize, true);
-        for (const m of report.sessionMovements) {
-          row(`${m.type === 'income' ? 'Ing(+)' : 'Ret(-)'} ${m.reason}`, formatPEN(m.amount));
-        }
       }
 
       y += 6;
@@ -641,6 +651,76 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
   );
   y += 4;
 
+  const renderMovementsRows = (compactHeader = false) => {
+    if (report.sessionMovements.length === 0) return;
+    if (compactHeader) {
+      y += 1.5;
+      addTableRow(
+        [`Movimientos manuales (${report.sessionMovements.length})`, 'Monto'],
+        [146, 36],
+        ['left', 'right'],
+        true
+      );
+    } else {
+      y += 4;
+      addSectionTitle(`Ingresos y Retiros Manuales (${report.sessionMovements.length})`);
+      addTableRow(
+        ['Fecha/Hora', 'Tipo', 'Motivo / Detalle', 'Responsable', 'Monto'],
+        [32, 20, 70, 32, 28],
+        ['left', 'left', 'left', 'left', 'right'],
+        true
+      );
+    }
+
+    for (const m of report.sessionMovements) {
+      const sign = m.type === 'income' ? '+' : '-';
+      const typeTag = m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
+      if (compactHeader) {
+        const desc = `${typeTag} ${m.reason || '—'}`;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        const lines = doc.splitTextToSize(desc, 144) as string[];
+        ensureSpace(lines.length * 4.2 + 5);
+        lines.forEach((ln, idx) => {
+          doc.text(ln, margin + 1, y + idx * 4.2);
+        });
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${sign}${formatPEN(m.amount)}`, margin + 181, y, { align: 'right' });
+        y += lines.length * 4.2;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.2);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`${formatLimaDateTime(m.createdAt)} · ${m.actorName}`, margin + 1, y);
+        doc.setTextColor(15, 23, 42);
+        y += 4.3;
+      } else {
+        const widths = [32, 20, 70, 32, 28];
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.3);
+        const reasonLines = doc.splitTextToSize(m.reason || '—', widths[2] - 2) as string[];
+        const rowLines = Math.max(1, reasonLines.length);
+        ensureSpace(rowLines * 4.6 + 2);
+        doc.text(
+          (doc.splitTextToSize(formatLimaDateTime(m.createdAt), widths[0] - 2) as string[])[0] || '',
+          margin + 1,
+          y
+        );
+        doc.text(m.type === 'income' ? 'Ingreso (+)' : 'Retiro (-)', margin + widths[0] + 1, y);
+        reasonLines.forEach((rl, rIdx) => {
+          doc.text(rl, margin + widths[0] + widths[1] + 1, y + rIdx * 4.3);
+        });
+        doc.text(
+          (doc.splitTextToSize(m.actorName || '—', widths[3] - 2) as string[])[0] || '',
+          margin + widths[0] + widths[1] + widths[2] + 1,
+          y
+        );
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${sign}${formatPEN(m.amount)}`, margin + 181, y, { align: 'right' });
+        y += Math.max(5.2, rowLines * 4.3 + 1.2);
+      }
+    }
+  };
+
   if (format === 'productos') {
     addSectionTitle(`Productos Vendidos (${report.productsSummary.length})`);
     addTableRow(['Código', 'Producto', 'Cant.', 'Total'], [30, 96, 24, 32], ['left', 'left', 'right', 'right'], true);
@@ -652,6 +732,8 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
       );
     }
   } else if (format === 'efectivo') {
+    renderMovementsRows(false);
+    y += 4;
     addSectionTitle(`Cobros en Efectivo (${report.cashSalesRows.length})`);
     addTableRow(['Comprobante', 'Cliente', 'Hora', 'Efectivo'], [38, 76, 36, 32], ['left', 'left', 'left', 'right'], true);
     for (const r of report.cashSalesRows) {
@@ -667,6 +749,7 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
     for (const pr of report.paymentRows) {
       addTableRow([pr.label, formatPEN(pr.amount)], [130, 52], ['left', 'right']);
     }
+    renderMovementsRows(true);
     y += 4;
     addSectionTitle(`Detalle de Ventas (${report.sessionSales.length})`);
     addTableRow(['Comprobante', 'Cliente', 'Estado', 'Total'], [38, 86, 26, 32], ['left', 'left', 'left', 'right'], true);
