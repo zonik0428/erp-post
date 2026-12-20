@@ -3070,12 +3070,12 @@ export function PosTerminalView({
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col print:block print:min-h-0 print:bg-white">
       {/* Barra superior clara del Punto de Venta */}
-      <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden sticky top-0 z-30">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden sm:sticky sm:top-0 z-30">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={onExitPos}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
             Panel
@@ -3084,8 +3084,13 @@ export function PosTerminalView({
             <p className="text-sm font-semibold text-slate-900 truncate">
               Punto de Venta · {activeFiscalCompany.tradeName}
             </p>
-            <p className="text-xs text-slate-500 truncate">
-              RUC {activeFiscalCompany.ruc} · {profile?.fullName} · {activeWarehouse ? `Almacén ${activeWarehouse.code}` : 'Sin almacén'} · F2 Buscar · F4 Cobrar · F8 Espera
+            <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+              <span>
+                {activeWarehouse ? `Almacén ${activeWarehouse.code}` : 'Sin almacén'} · {profile?.fullName}
+              </span>
+              <span className="hidden md:inline">
+                {' '}· RUC {activeFiscalCompany.ruc} · F2 Buscar · F4 Cobrar · F8 Espera
+              </span>
             </p>
           </div>
         </div>
@@ -3365,7 +3370,7 @@ export function PosTerminalView({
 
       {/* Cuerpo principal 2 columnas */}
       <div
-        className={`flex-1 p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start print:hidden ${
+        className={`flex-1 p-3 sm:p-6 pb-24 lg:pb-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start print:hidden ${
           localPrefs.textScale === 'large'
             ? 'text-[15px]'
             : localPrefs.textScale === 'xlarge'
@@ -3973,11 +3978,12 @@ export function PosTerminalView({
 
         {/* COLUMNA CARRITO: Carrito, Cliente, Comprobante y Cobro */}
         <div
+          id="pos-ticket-section"
           className={`${
             posGridColumns === '5' || posGridColumns === '6'
               ? 'lg:col-span-5 xl:col-span-4'
               : 'lg:col-span-5'
-          } ${localPrefs.cartPosition === 'left' ? 'lg:order-1' : 'lg:order-2'} bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden sticky top-20`}
+          } ${localPrefs.cartPosition === 'left' ? 'lg:order-1' : 'lg:order-2'} bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden scroll-mt-4 lg:sticky lg:top-20`}
         >
           {/* Cliente y Comprobante */}
           <div className="p-4 border-b border-slate-200 space-y-3">
@@ -6565,6 +6571,37 @@ export function PosTerminalView({
           setCloseShiftModal(true);
         }}
       />
+
+      {/* Barra flotante inferior de acceso rápido al carrito en celulares y tablets */}
+      {(cart.length > 0 || cartPacks.length > 0) && (
+        <div className="lg:hidden fixed inset-x-0 bottom-0 z-40 px-3 pt-2 safe-area-bottom bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-6px_24px_-8px_rgba(15,23,42,0.18)] print:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-slate-500">
+                {cart.reduce((s, i) => s + (Number(i.quantity) || 0), 0) +
+                  cartPacks.reduce((s, p) => s + (Number(p.quantity) || 0), 0)}{' '}
+                ítems en ticket
+              </p>
+              <p className="text-base font-bold font-mono tabular-nums text-slate-900">
+                {formatPEN(cartTotals.total)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                document.getElementById('pos-ticket-section')?.scrollIntoView({
+                  behavior: 'smooth',
+                  block: 'start',
+                });
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              Ver Ticket / Cobrar
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

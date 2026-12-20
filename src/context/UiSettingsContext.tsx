@@ -150,9 +150,9 @@ const RADIUS_CLASS: Record<UiBorderRadius, string> = {
 };
 
 const DENSITY_CLASSES: Record<UiDensity, { mainPad: string; navPy: string; cardPad: string }> = {
-  compact: { mainPad: 'p-4 lg:p-6', navPy: 'py-2', cardPad: 'p-4' },
-  standard: { mainPad: 'p-5 lg:p-8', navPy: 'py-2.5', cardPad: 'p-5' },
-  comfortable: { mainPad: 'p-6 lg:p-10', navPy: 'py-3', cardPad: 'p-6' },
+  compact: { mainPad: 'p-3 sm:p-4 lg:p-6', navPy: 'py-2', cardPad: 'p-3.5 sm:p-4' },
+  standard: { mainPad: 'p-3.5 sm:p-5 lg:p-8', navPy: 'py-2.5', cardPad: 'p-4 sm:p-5' },
+  comfortable: { mainPad: 'p-4 sm:p-6 lg:p-10', navPy: 'py-3', cardPad: 'p-4 sm:p-6' },
 };
 
 interface UiSettingsContextValue {

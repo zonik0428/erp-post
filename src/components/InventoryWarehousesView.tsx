@@ -1360,7 +1360,7 @@ export function InventoryWarehousesView({
       </div>
 
       {/* Sub-pestañas */}
-      <div className="border-b border-slate-200 flex flex-wrap gap-1 overflow-x-auto">
+      <div className="border-b border-slate-200 flex flex-nowrap sm:flex-wrap gap-1 overflow-x-auto mobile-scroll-tabs -mx-3 px-3 sm:mx-0 sm:px-0">
         {[
           { id: 'stock' as const, label: 'Existencias por Almacén', icon: <WarehouseIcon className="w-4 h-4" />, count: serverBalancesCount ?? allBalances.length },
           { id: 'kardex' as const, label: 'Movimientos (Kardex)', icon: <History className="w-4 h-4" />, count: serverMovementsCount ?? allMovements.length },
@@ -1532,7 +1532,7 @@ export function InventoryWarehousesView({
                       <th className="py-3 px-4 text-right">Costo Prom.</th>
                       <th className="py-3 px-4 text-right">Valorizado</th>
                       <th className="py-3 px-4">Estado</th>
-                      <th className="py-3 px-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200">Acciones</th>
+                      <th className="py-3 px-4 text-right sm:sticky sm:right-0 bg-slate-50 border-l border-slate-200">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-xs">
@@ -1583,7 +1583,7 @@ export function InventoryWarehousesView({
                               <span className="text-emerald-700 font-medium">Óptimo</span>
                             )}
                           </td>
-                          <td className={`py-3 px-4 text-right sticky right-0 border-l border-slate-100 ${isSelected ? 'bg-slate-50' : 'bg-white'}`}>
+                          <td className={`py-3 px-4 text-right sm:sticky sm:right-0 border-l border-slate-100 ${isSelected ? 'bg-slate-50' : 'bg-white'}`}>
                             {canCreateMov && (
                               <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
                                 <button

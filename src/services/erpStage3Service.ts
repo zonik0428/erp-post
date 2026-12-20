@@ -4983,3 +4983,52 @@ export async function updateProductImageUrl(params: {
   await upsertProductsInAllCachedCatalogs([updated]).catch(() => undefined);
   return updated;
 }
+
+export async function fetchBalancesForProductIds(params: {
+  productIds: string[];
+  isAdminUser: boolean;
+  branchScope: string[];
+}): Promise<InventoryBalance[]> {
+  const uniqueIds = Array.from(new Set(params.productIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobal && scopes.length === 0) return [];
+
+  const byId = new Map<string, InventoryBalance>();
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueIds.length; i += 30) {
+    chunks.push(uniqueIds.slice(i, i + 30));
+  }
+
+  for (const chunk of chunks) {
+    if (hasGlobal) {
+      const snap = await getDocs(
+        query(collection(db, 'inventory_balances'), where('productId', 'in', chunk), limit(300))
+      );
+      snap.docs.forEach((d) => {
+        byId.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) });
+      });
+    } else {
+      await Promise.all(
+        scopes.map(async (bCode) => {
+          const snap = await getDocs(
+            query(
+              collection(db, 'inventory_balances'),
+              where('branchCode', '==', bCode),
+              where('productId', 'in', chunk),
+              limit(150)
+            )
+          );
+          snap.docs.forEach((d) => {
+            byId.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) });
+          });
+        })
+      );
+    }
+  }
+
+  return Array.from(byId.values());
+}
+

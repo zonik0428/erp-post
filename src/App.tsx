@@ -900,26 +900,28 @@ function ErpWorkspaceShell({
 
       {/* Contenido principal */}
       <div className="flex-1 min-w-0 flex flex-col print:block">
-        <header className="erp-header-bar border-b px-4 sm:px-8 h-14 flex items-center justify-between gap-4 sticky top-0 z-30 print:hidden">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="erp-header-bar border-b px-3 sm:px-8 h-14 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-30 print:hidden">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 -ml-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
+              className="lg:hidden p-2 -ml-1.5 text-slate-600 hover:text-slate-900 rounded-lg cursor-pointer shrink-0"
               aria-label="Abrir menú"
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm text-slate-500 truncate">
-              <span className="font-semibold text-slate-900 whitespace-nowrap shrink-0">
+            <div className="flex items-center gap-2 text-sm text-slate-500 min-w-0 truncate">
+              <span className="hidden sm:inline font-semibold text-slate-900 whitespace-nowrap shrink-0">
                 {companySettings.tradeName}
               </span>
-              <span aria-hidden="true">/</span>
-              <span className="truncate font-medium text-slate-700">{currentTitle}</span>
+              <span className="hidden sm:inline" aria-hidden="true">/</span>
+              <span className="truncate font-semibold sm:font-medium text-slate-900 sm:text-slate-700">
+                {currentTitle}
+              </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {(() => {
               const canSuperviseAnyShift =
                 isAdmin || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver');
@@ -962,10 +964,11 @@ function ErpWorkspaceShell({
               <a
                 href={getCanonicalPath('pos')}
                 onClick={(e) => handleNavLinkClick(e, 'pos')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 no-underline ${accent.primaryBtn}`}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 no-underline ${accent.primaryBtn}`}
               >
                 <Monitor className="w-3.5 h-3.5" />
-                <span>Abrir POS</span>
+                <span className="hidden sm:inline">Abrir POS</span>
+                <span className="sm:hidden">POS</span>
               </a>
             )}
           </div>

@@ -52,6 +52,7 @@ import {
   deleteCatalogProductsBatchChunked,
   downloadProductsImportTemplateExcel,
   exportProductsCatalogExcel,
+  fetchBalancesForProductIds,
   fetchFilteredProductsServer,
   fetchProductsPage,
   importProductsChunked,
@@ -727,14 +728,71 @@ export function CatalogProductsView({
     return map;
   }, [branchConfigs]);
 
+  const [extraPageBalances, setExtraPageBalances] = useState<InventoryBalance[]>([]);
+  const liveBalanceProductIds = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < balances.length; i++) {
+      set.add(balances[i].productId);
+    }
+    return set;
+  }, [balances]);
+
+  const missingVisibleProductIds = useMemo(() => {
+    if (subTab !== 'catalog') return [];
+    if (balances.length >= 1900) {
+      return pagedCatalogProducts.map((p) => p.id);
+    }
+    const missing: string[] = [];
+    for (let i = 0; i < pagedCatalogProducts.length; i++) {
+      const pid = pagedCatalogProducts[i].id;
+      if (!liveBalanceProductIds.has(pid)) {
+        missing.push(pid);
+      }
+    }
+    return missing;
+  }, [subTab, balances.length, pagedCatalogProducts, liveBalanceProductIds]);
+
+  const missingVisibleKey = missingVisibleProductIds.join(',');
+
+  useEffect(() => {
+    if (!profile || subTab !== 'catalog' || missingVisibleProductIds.length === 0) return;
+    let cancelled = false;
+    void fetchBalancesForProductIds({
+      productIds: missingVisibleProductIds,
+      isAdminUser,
+      branchScope: profile.branchScope,
+    })
+      .then((rows) => {
+        if (cancelled || rows.length === 0) return;
+        setExtraPageBalances((prev) => {
+          const map = new Map<string, InventoryBalance>();
+          for (let i = 0; i < prev.length; i++) map.set(prev[i].id, prev[i]);
+          for (let i = 0; i < rows.length; i++) map.set(rows[i].id, rows[i]);
+          return Array.from(map.values());
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, subTab, missingVisibleKey, isAdminUser, branchScopeKey]);
+
   const stockByProductMap = useMemo(() => {
+    const mergedById = new Map<string, InventoryBalance>();
+    for (let i = 0; i < extraPageBalances.length; i++) {
+      mergedById.set(extraPageBalances[i].id, extraPageBalances[i]);
+    }
+    // Los saldos en tiempo real siempre tienen prioridad sobre los consultados por página
+    for (let i = 0; i < balances.length; i++) {
+      mergedById.set(balances[i].id, balances[i]);
+    }
+
     const map = new Map<
       string,
       { total: number; reserved: number; byBranch: { branchCode: string; quantity: number }[] }
     >();
     const branchAccum = new Map<string, Map<string, number>>();
-    for (let i = 0; i < balances.length; i++) {
-      const bal = balances[i];
+    mergedById.forEach((bal) => {
       const qty = Number(bal.quantity) || 0;
       const res = Number(bal.reservedQuantity) || 0;
       const prev = map.get(bal.productId);
@@ -750,7 +808,7 @@ export function CatalogProductsView({
         branchAccum.set(bal.productId, bMap);
       }
       bMap.set(bal.branchCode, (bMap.get(bal.branchCode) ?? 0) + qty);
-    }
+    });
     branchAccum.forEach((bMap, productId) => {
       const entry = map.get(productId);
       if (!entry) return;
@@ -764,7 +822,7 @@ export function CatalogProductsView({
         .sort((a, b) => a.branchCode.localeCompare(b.branchCode, 'es', { numeric: true }));
     });
     return map;
-  }, [balances]);
+  }, [balances, extraPageBalances]);
 
   const handleInitTaxonomy = async () => {
     if (!profile) return;
@@ -1567,7 +1625,7 @@ export function CatalogProductsView({
       )}
 
       {/* Sub-pestañas */}
-      <div className="border-b border-slate-200 flex flex-wrap gap-1 overflow-x-auto">
+      <div className="border-b border-slate-200 flex flex-nowrap sm:flex-wrap gap-1 overflow-x-auto mobile-scroll-tabs -mx-3 px-3 sm:mx-0 sm:px-0">
         {[
           { id: 'catalog' as const, label: 'Productos', icon: <Package className="w-4 h-4" />, count: serverTotalCount ?? mergedProducts.length },
           { id: 'packs' as const, label: 'Conjuntos / Packs', icon: <Sparkles className="w-4 h-4" />, count: productPacks.length },
@@ -1836,7 +1894,7 @@ export function CatalogProductsView({
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Mayor</th>
                       <th className="py-2.5 px-2 text-right whitespace-nowrap">Stock</th>
                       <th className="py-2.5 px-2.5 whitespace-nowrap">Alcance / Estado</th>
-                      <th className="py-2.5 pl-2 pr-3 text-right sticky right-0 z-10 bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                      <th className="py-2.5 pl-2 pr-3 text-right sm:sticky sm:right-0 z-10 bg-slate-50 sm:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
                         Acciones
                       </th>
                     </tr>
@@ -1945,7 +2003,7 @@ export function CatalogProductsView({
                               {p.isActive ? 'Activo' : 'Inactivo'}
                             </p>
                           </td>
-                          <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap sticky right-0 z-10 bg-white group-hover:bg-slate-50 shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
+                          <td className="py-2.5 pl-2 pr-3 text-right whitespace-nowrap sm:sticky sm:right-0 z-10 bg-white group-hover:bg-slate-50 sm:shadow-[-6px_0_10px_-6px_rgba(15,23,42,0.08)]">
                             <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
@@ -2596,7 +2654,7 @@ export function CatalogProductsView({
 
       {/* MODAL PRODUCTO */}
       {productModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto">
           <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[90vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
