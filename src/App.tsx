@@ -528,6 +528,18 @@ function ErpWorkspaceShell({
     }
   };
 
+  const handleNavLinkClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    tab: WorkspaceTab,
+    preferredAdminSubTab?: AdminHubSubTab
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    handleNavigate(tab, preferredAdminSubTab);
+  };
+
   const handleOwnPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPassMsg(null);
@@ -659,14 +671,15 @@ function ErpWorkspaceShell({
       <nav className={`flex-1 overflow-y-auto ${expanded ? 'p-3 space-y-2' : 'p-2.5 space-y-2'}`}>
         {visibleNav.map((item) => {
           const active = activeTab === item.id;
+          const itemHref = getCanonicalPath(item.id);
           if (!expanded) {
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
+                href={itemHref}
                 title={`${item.label} — ${item.subtitle}`}
-                onClick={() => handleNavigate(item.id)}
-                className={`erp-nav-item w-12 h-12 mx-auto rounded-xl border flex items-center justify-center cursor-pointer ${
+                onClick={(e) => handleNavLinkClick(e, item.id)}
+                className={`erp-nav-item w-12 h-12 mx-auto rounded-xl border flex items-center justify-center cursor-pointer no-underline ${
                   active
                     ? `${accent.navActive} border-transparent shadow-sm`
                     : isGlassSidebar
@@ -677,16 +690,16 @@ function ErpWorkspaceShell({
                 }`}
               >
                 {item.icon}
-              </button>
+              </a>
             );
           }
 
           return (
-            <button
+            <a
               key={item.id}
-              type="button"
-              onClick={() => handleNavigate(item.id)}
-              className={`erp-nav-item group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left cursor-pointer ${
+              href={itemHref}
+              onClick={(e) => handleNavLinkClick(e, item.id)}
+              className={`erp-nav-item group w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left cursor-pointer no-underline ${
                 active
                   ? `${accent.navActive} border-transparent shadow-sm`
                   : isGlassSidebar
@@ -727,7 +740,7 @@ function ErpWorkspaceShell({
                   {item.subtitle}
                 </span>
               </span>
-            </button>
+            </a>
           );
         })}
       </nav>
@@ -946,14 +959,14 @@ function ErpWorkspaceShell({
             </button>
 
             {(isAdmin || can('pos_ventas', 'crear')) && (
-              <button
-                type="button"
-                onClick={() => handleNavigate('pos')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${accent.primaryBtn}`}
+              <a
+                href={getCanonicalPath('pos')}
+                onClick={(e) => handleNavLinkClick(e, 'pos')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 no-underline ${accent.primaryBtn}`}
               >
                 <Monitor className="w-3.5 h-3.5" />
                 <span>Abrir POS</span>
-              </button>
+              </a>
             )}
           </div>
         </header>
