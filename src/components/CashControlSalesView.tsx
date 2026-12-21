@@ -2785,26 +2785,23 @@ export function CashControlSalesView({
             </div>
           </div>
 
-          {companySettings.pseProvider !== 'interno' && (
-            <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex items-center justify-between gap-3 text-xs text-blue-900">
-              <span>
-                {companySettings.pseProvider === 'sunat_beta' ? (
-                  <>
-                    <strong>SUNAT Directo — Pruebas Beta (GRATIS):</strong> tu servidor firma el XML UBL 2.1 con Greenter y lo envía directamente a SUNAT Beta. Cuando tengas tu CDT y Clave SOL, cambia a Producción en <strong>Configuración → Facturación SUNAT</strong>.
-                  </>
-                ) : companySettings.pseProvider === 'sunat_prod' ? (
-                  <>
-                    <strong>SUNAT Directo — Producción (GRATIS S/ 0/mes):</strong> emitiendo comprobantes electrónicos firmados con tu CDT directamente a SUNAT sin intermediarios.
-                  </>
-                ) : (
-                  <>
-                    Envío vía PSE NubeFact activo. Verifica tu Ruta en{' '}
-                    <strong>Configuración → Facturación SUNAT</strong> y la variable <code>SUNAT_PSE_TOKEN</code> en Railway.
-                  </>
-                )}
-              </span>
-            </div>
-          )}
+          {companySettings.pseProvider !== 'interno' &&
+            companySettings.pseProvider !== 'sunat_prod' && (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3.5 flex items-center justify-between gap-3 text-xs text-blue-900">
+                <span>
+                  {companySettings.pseProvider === 'sunat_beta' ? (
+                    <>
+                      <strong>SUNAT Directo — Pruebas Beta (GRATIS):</strong> tu servidor firma el XML UBL 2.1 con Greenter y lo envía directamente a SUNAT Beta. Cuando tengas tu CDT y Clave SOL, cambia a Producción en <strong>Configuración → Facturación SUNAT</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Envío vía PSE NubeFact activo. Verifica tu Ruta en{' '}
+                      <strong>Configuración → Facturación SUNAT</strong> y la variable <code>SUNAT_PSE_TOKEN</code> en Railway.
+                    </>
+                  )}
+                </span>
+              </div>
+            )}
 
           {/* Envío masivo a SUNAT de documentos pendientes / observados */}
           {(() => {
