@@ -1305,7 +1305,9 @@ export async function confirmPurchaseWithProration(params: {
       });
     }
   }
-  const finalItems = Array.from(mergedItemsMap.values()).sort((a, b) =>
+  // Preservar el orden exacto en que fueron agregados en el formulario (más recientes primero)
+  const finalItems = Array.from(mergedItemsMap.values());
+  const readOrderItems = [...finalItems].sort((a, b) =>
     a.productId.localeCompare(b.productId)
   );
 
@@ -1319,7 +1321,7 @@ export async function confirmPurchaseWithProration(params: {
   try {
     await runTransaction(db, async (tx) => {
       const reads = await Promise.all(
-        finalItems.map(async (item) => {
+        readOrderItems.map(async (item) => {
           const prodRef = doc(db, 'products', item.productId);
           const balId = sanitizeDocId(`${params.warehouse.id}_${item.productId}`);
           const balRef = doc(db, 'inventory_balances', balId);
@@ -1838,9 +1840,8 @@ export async function replaceConfirmedPurchase(params: {
       });
     }
   }
-  const finalItems = Array.from(mergedNewMap.values()).sort((a, b) =>
-    a.productId.localeCompare(b.productId)
-  );
+  // Preservar el orden exacto en que fueron agregados/editados en el formulario (más recientes primero)
+  const finalItems = Array.from(mergedNewMap.values());
 
   const oldPurchaseRef = doc(db, 'purchases', params.originalPurchase.id);
   const newPurchaseRef = doc(collection(db, 'purchases'));
