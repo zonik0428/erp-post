@@ -1382,10 +1382,12 @@ function ErpWorkspace() {
           (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear'))) ||
         can('pos_ventas', 'anular') ||
         can('reportes', 'ver')));
-  const canViewCashMovements =
+  const canViewAllCashMovements =
     profileIsSuperAdmin ||
     (roleReady &&
       (can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver')));
+  const canViewCashMovements =
+    canViewAllCashMovements || (roleReady && can('pos_ventas', 'crear'));
   const canEditPosVentas = profileIsSuperAdmin || (roleReady && can('pos_ventas', 'editar'));
   const canViewCatalog =
     profileIsSuperAdmin || (roleReady && (can('productos', 'ver') || can('pos_ventas', 'crear')));
@@ -1668,7 +1670,7 @@ function ErpWorkspace() {
     );
   }, [workspaceReady, isSleeping, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
 
-  // 7. Movimientos de caja (solo supervisión/reportes)
+  // 7. Movimientos de caja (supervisión ve todos; cajero ve solo los suyos)
   useEffect(() => {
     if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.sales_cash || !canViewCashMovements) {
@@ -1676,14 +1678,21 @@ function ErpWorkspace() {
       return;
     }
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribeCashMovements(profileIsSuperAdmin, branchScope, setCashMovements, (err) =>
-      setSyncError(extractReadableError(err))
+    const onlyActorUid = canViewAllCashMovements ? undefined : profile?.uid;
+    return subscribeCashMovements(
+      profileIsSuperAdmin,
+      branchScope,
+      setCashMovements,
+      (err) => setSyncError(extractReadableError(err)),
+      onlyActorUid
     );
   }, [
     workspaceReady,
     isSleeping,
     visitedTabs.sales_cash,
     canViewCashMovements,
+    canViewAllCashMovements,
+    profile?.uid,
     profileIsSuperAdmin,
     profileBranchScopeKey,
   ]);

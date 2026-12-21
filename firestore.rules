@@ -427,17 +427,20 @@ service cloud.firestore {
         request.resource.data.status == 'open' && request.resource.data.openedByUid == request.auth.uid &&
         request.resource.data.openedAt == request.time && request.resource.data.updatedAt == request.time;
       allow update: if sessionId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
-        resource.data.status == 'open' && request.resource.data.updatedAt == request.time &&
+        request.resource.data.updatedAt == request.time &&
         (
-          (request.resource.data.status == 'open' && (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('pos_ventas', ['crear', 'anular', 'autorizar']) || hasPerms('facturacion_sunat', ['anular'])))) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedCash', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'updatedAt'])) ||
-          (request.resource.data.status == 'closed' && (isAdmin() || (hasBranch(resource.data.branchCode) && hasPerms('pos_ventas', ['crear', 'autorizar']))) && request.resource.data.declaredCash is number && request.resource.data.declaredCash >= 0 && request.resource.data.closedByUid == request.auth.uid && request.resource.data.closedAt == request.time && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'expectedCash', 'declaredCash', 'differenceAmount', 'closingNotes', 'closedByUid', 'closedByName', 'closedAt', 'updatedAt']))
+          (resource.data.status == 'open' && (
+            (request.resource.data.status == 'open' && (isAdmin() || (hasBranch(resource.data.branchCode) && (hasPerms('pos_ventas', ['crear', 'anular', 'autorizar']) || hasPerms('facturacion_sunat', ['anular'])))) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedCash', 'salesTotal', 'salesCount', 'cashSalesTotal', 'digitalSalesTotal', 'cardSalesTotal', 'cashInTotal', 'cashOutTotal', 'updatedAt'])) ||
+            (request.resource.data.status == 'closed' && (isAdmin() || (hasBranch(resource.data.branchCode) && hasPerms('pos_ventas', ['crear', 'autorizar']))) && request.resource.data.declaredCash is number && request.resource.data.declaredCash >= 0 && request.resource.data.closedByUid == request.auth.uid && request.resource.data.closedAt == request.time && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'expectedCash', 'declaredCash', 'differenceAmount', 'closingNotes', 'closedByUid', 'closedByName', 'closedAt', 'updatedAt']))
+          )) ||
+          (isAdmin() && resource.data.status == 'closed' && request.resource.data.status == 'closed' && request.resource.data.expectedCash is number && request.resource.data.cashInTotal is number && request.resource.data.cashOutTotal is number && request.resource.data.differenceAmount is number && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['expectedCash', 'cashInTotal', 'cashOutTotal', 'differenceAmount', 'updatedAt']))
         );
       allow delete: if false;
     }
 
     match /cash_movements/{movementId} {
-      allow get: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode))));
-      allow list: if isAdmin() || hasBranch(resource.data.branchCode);
+      allow get: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') && (isAdmin() || (request.auth != null && (resource == null || hasBranch(resource.data.branchCode) || resource.data.actorUid == request.auth.uid)));
+      allow list: if isAdmin() || hasBranch(resource.data.branchCode) || (request.auth != null && resource.data.actorUid == request.auth.uid);
       allow create: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
         request.resource.data.keys().hasAll(['sessionId', 'branchId', 'branchCode', 'registerId', 'registerCode', 'type', 'amount', 'reason', 'actorUid', 'actorName', 'authorizedByName', 'createdAt']) &&
@@ -445,7 +448,16 @@ service cloud.firestore {
         request.resource.data.type in ['income', 'withdrawal'] &&
         request.resource.data.amount is number && request.resource.data.amount > 0 &&
         request.resource.data.actorUid == request.auth.uid && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+      allow update: if movementId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        isAdmin() &&
+        (!('status' in resource.data) || resource.data.status == 'active') &&
+        request.resource.data.status == 'voided' &&
+        request.resource.data.voidedByUid == request.auth.uid &&
+        request.resource.data.voidedAt == request.time &&
+        request.resource.data.voidReason is string && request.resource.data.voidReason.size() >= 3 && request.resource.data.voidReason.size() <= 240 &&
+        request.resource.data.voidedByName is string && request.resource.data.voidedByName.size() <= 120 &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'voidReason', 'voidedByUid', 'voidedByName', 'voidedAt']);
+      allow delete: if false;
     }
 
     match /sales/{saleId} {

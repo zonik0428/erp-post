@@ -327,17 +327,20 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                           </th>
                         </tr>
                         {report.sessionMovements.map((m) => (
-                          <tr key={m.id} className="break-inside-avoid">
+                          <tr key={m.id} className={`break-inside-avoid ${m.status === 'voided' ? 'opacity-60' : ''}`}>
                             <td className="border border-black px-1 py-0.5 font-semibold align-top whitespace-nowrap">
-                              {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
+                              {m.status === 'voided' ? 'ANUL' : m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
                             </td>
                             <td className="border border-black px-1.5 py-0.5">
-                              <p className="font-medium leading-tight break-words">{m.reason}</p>
+                              <p className={`font-medium leading-tight break-words ${m.status === 'voided' ? 'line-through' : ''}`}>
+                                {m.reason}
+                              </p>
                               <p className="text-[8.5px] opacity-80 leading-tight">
                                 {formatLimaDateTime(m.createdAt)} · {m.actorName}
+                                {m.status === 'voided' && m.voidReason ? ` · Anulado: ${m.voidReason}` : ''}
                               </p>
                             </td>
-                            <td className="border border-black px-1.5 py-0.5 text-right tabular-nums font-semibold align-top whitespace-nowrap">
+                            <td className={`border border-black px-1.5 py-0.5 text-right tabular-nums font-semibold align-top whitespace-nowrap ${m.status === 'voided' ? 'line-through' : ''}`}>
                               {m.type === 'income' ? '+' : '-'}
                               {m.amount.toFixed(2)}
                             </td>
@@ -481,23 +484,38 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                             </td>
                           </tr>
                           {report.sessionMovements.map((m) => (
-                            <tr key={m.id}>
-                              <td className="px-3 py-1.5 text-slate-700 align-top">
+                            <tr key={m.id} className={m.status === 'voided' ? 'bg-slate-50 text-slate-400' : ''}>
+                              <td className="px-3 py-1.5 align-top">
                                 <span
                                   className={`font-semibold mr-1 ${
-                                    m.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                                    m.status === 'voided'
+                                      ? 'text-rose-600'
+                                      : m.type === 'income'
+                                        ? 'text-emerald-700'
+                                        : 'text-rose-700'
                                   }`}
                                 >
-                                  {m.type === 'income' ? 'Ing(+)' : 'Ret(-)'}
+                                  {m.status === 'voided'
+                                    ? '[Anulado]'
+                                    : m.type === 'income'
+                                      ? 'Ing(+)'
+                                      : 'Ret(-)'}
                                 </span>
-                                <span className="break-words">{m.reason}</span>
+                                <span className={`break-words ${m.status === 'voided' ? 'line-through' : 'text-slate-700'}`}>
+                                  {m.reason}
+                                </span>
                                 <p className="text-[10.5px] text-slate-400">
                                   {formatLimaDateTime(m.createdAt)} · {m.actorName}
+                                  {m.status === 'voided' && m.voidReason ? ` · ${m.voidReason}` : ''}
                                 </p>
                               </td>
                               <td
                                 className={`px-3 py-1.5 text-right font-mono tabular-nums align-top whitespace-nowrap font-semibold ${
-                                  m.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
+                                  m.status === 'voided'
+                                    ? 'text-slate-400 line-through'
+                                    : m.type === 'income'
+                                      ? 'text-emerald-700'
+                                      : 'text-rose-700'
                                 }`}
                               >
                                 {m.type === 'income' ? `+${formatPEN(m.amount)}` : `-${formatPEN(m.amount)}`}
@@ -681,14 +699,25 @@ export const CashSessionReportModal: React.FC<CashSessionReportModalProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {report.sessionMovements.map((m) => (
-                      <tr key={m.id}>
+                      <tr key={m.id} className={m.status === 'voided' ? 'bg-slate-50 text-slate-400' : ''}>
                         <td className="px-3 py-1.5 font-mono text-slate-500">{formatLimaDateTime(m.createdAt)}</td>
                         <td className="px-3 py-1.5 font-medium">
-                          {m.type === 'income' ? 'Ingreso (+)' : 'Retiro (-)'}
+                          {m.status === 'voided'
+                            ? 'Anulado'
+                            : m.type === 'income'
+                              ? 'Ingreso (+)'
+                              : 'Retiro (-)'}
                         </td>
-                        <td className="px-3 py-1.5">{m.reason}</td>
+                        <td className="px-3 py-1.5">
+                          <span className={m.status === 'voided' ? 'line-through' : ''}>{m.reason}</span>
+                          {m.status === 'voided' && m.voidReason ? (
+                            <span className="block text-[10px] text-rose-600">
+                              Anulación: {m.voidReason}
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="px-3 py-1.5">{m.actorName}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">
+                        <td className={`px-3 py-1.5 text-right font-mono ${m.status === 'voided' ? 'line-through' : ''}`}>
                           {m.type === 'income' ? `+${formatPEN(m.amount)}` : `-${formatPEN(m.amount)}`}
                         </td>
                       </tr>

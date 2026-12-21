@@ -62,6 +62,7 @@ import {
   saveCustomer,
   searchCustomersServer,
   searchSalesServer,
+  voidCashDrawerMovement,
   voidPosSale,
   type CustomerImportProgress,
   type ParsedImportCustomerRow,
@@ -227,7 +228,11 @@ export function CashControlSalesView({
     can('facturacion_sunat', 'editar') ||
     (!canCreatePos && (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear')));
   const canViewMovementsTab =
-    isAdmin || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes') || can('reportes', 'ver');
+    isAdmin ||
+    canCreatePos ||
+    can('pos_ventas', 'autorizar') ||
+    can('pos_ventas', 'reportes') ||
+    can('reportes', 'ver');
   const canViewCustomersTab =
     isAdmin ||
     can('pos_ventas', 'editar') ||
@@ -340,6 +345,8 @@ export function CashControlSalesView({
   const [movType, setMovType] = useState<CashMovementType>('withdrawal');
   const [movAmountStr, setMovAmountStr] = useState('');
   const [movReason, setMovReason] = useState('');
+  const [voidMovTarget, setVoidMovTarget] = useState<CashMovement | null>(null);
+  const [voidMovReason, setVoidMovReason] = useState('');
 
   // Modal: Cerrar turno / Arqueo
   const [closeModalSession, setCloseModalSession] = useState<CashSession | null>(null);
@@ -1205,8 +1212,8 @@ export function CashControlSalesView({
     if (canViewAllCash) return cashMovements;
     const uid = profile?.uid;
     if (!uid) return [];
-    return cashMovements.filter((m) => mySessionIds.has(m.sessionId) && m.actorUid === uid);
-  }, [cashMovements, canViewAllCash, mySessionIds, profile?.uid]);
+    return cashMovements.filter((m) => m.actorUid === uid);
+  }, [cashMovements, canViewAllCash, profile?.uid]);
 
   // Movimientos de efectivo filtrados
   const filteredMovements = useMemo(() => {
@@ -1310,6 +1317,34 @@ export function CashControlSalesView({
       setMovAmountStr('');
       setMovReason('');
       setFeedback({ type: 'ok', text: 'Movimiento de efectivo registrado en la sesión de caja.' });
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVoidCashMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !voidMovTarget || !isAdmin) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await voidCashDrawerMovement({
+        actorUid: profile.uid,
+        actorName: profile.fullName,
+        movement: voidMovTarget,
+        voidReason: voidMovReason,
+      });
+      const movLabel = voidMovTarget.type === 'income' ? 'Ingreso' : 'Retiro';
+      setVoidMovTarget(null);
+      setVoidMovReason('');
+      setFeedback({
+        type: 'ok',
+        text: `${movLabel} anulado en ${voidMovTarget.registerCode}. Efectivo esperado ${
+          res.sessionStatus === 'open' ? 'actualizado' : 'y diferencia de cierre recalculados'
+        }: ${formatPEN(res.newExpectedCash)}.`,
+      });
     } catch (error) {
       setFeedback({ type: 'err', text: extractReadableError(error) });
     } finally {
@@ -1745,7 +1780,14 @@ export function CashControlSalesView({
             ]
           : []),
         ...(canViewMovementsTab
-          ? [{ id: 'movimientos' as SubTab, label: `Movimientos de Efectivo (${scopedMovements.length})` }]
+          ? [
+              {
+                id: 'movimientos' as SubTab,
+                label: canViewAllCash
+                  ? `Movimientos de Efectivo (${scopedMovements.length})`
+                  : `Mis Movimientos de Efectivo (${scopedMovements.length})`,
+              },
+            ]
           : []),
         ...(canViewCustomersTab
           ? [{ id: 'clientes' as SubTab, label: `Clientes (${serverCustomersCount ?? allCustomers.length})` }]
@@ -2671,6 +2713,11 @@ export function CashControlSalesView({
                 </option>
               ))}
             </select>
+            {!canViewAllCash && (
+              <span className="text-xs text-slate-500">
+                Mostrando únicamente tus ingresos y retiros registrados.
+              </span>
+            )}
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -2684,55 +2731,107 @@ export function CashControlSalesView({
                     <th className="px-4 py-3 text-right">Monto</th>
                     <th className="px-4 py-3">Motivo</th>
                     <th className="px-4 py-3">Registrado por</th>
+                    <th className="px-4 py-3 text-right">{isAdmin ? 'Estado / Acción' : 'Estado'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredMovements.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
-                        No hay ingresos o retiros de efectivo registrados aún.
+                      <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                        {canViewAllCash
+                          ? 'No hay ingresos o retiros de efectivo registrados aún.'
+                          : 'Aún no has registrado ingresos o retiros de efectivo.'}
                       </td>
                     </tr>
                   ) : (
-                    filteredMovements.map((m) => (
-                      <tr key={m.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                          {formatLimaDateTime(m.createdAt)}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs font-medium text-slate-900 whitespace-nowrap">
-                          {m.branchCode} · {m.registerCode}
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <span
-                            className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-                              m.type === 'income' ? 'text-emerald-700' : 'text-red-700'
+                    filteredMovements.map((m) => {
+                      const isVoided = m.status === 'voided';
+                      return (
+                        <tr
+                          key={m.id}
+                          className={isVoided ? 'bg-slate-50/80 text-slate-400' : 'hover:bg-slate-50/70'}
+                        >
+                          <td className="px-4 py-3 font-mono text-xs tabular-nums whitespace-nowrap">
+                            {formatLimaDateTime(m.createdAt)}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs font-medium whitespace-nowrap">
+                            <span className={isVoided ? 'text-slate-500' : 'text-slate-900'}>
+                              {m.branchCode} · {m.registerCode}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                                isVoided
+                                  ? 'text-slate-400 line-through'
+                                  : m.type === 'income'
+                                    ? 'text-emerald-700'
+                                    : 'text-red-700'
+                              }`}
+                            >
+                              {m.type === 'income' ? (
+                                <ArrowDownCircle className="w-3.5 h-3.5" />
+                              ) : (
+                                <ArrowUpCircle className="w-3.5 h-3.5" />
+                              )}
+                              {m.type === 'income' ? 'Ingreso' : 'Retiro'}
+                            </span>
+                          </td>
+                          <td
+                            className={`px-4 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
+                              isVoided
+                                ? 'text-slate-400 line-through'
+                                : m.type === 'income'
+                                  ? 'text-emerald-700'
+                                  : 'text-red-700'
                             }`}
                           >
-                            {m.type === 'income' ? (
-                              <ArrowDownCircle className="w-3.5 h-3.5" />
-                            ) : (
-                              <ArrowUpCircle className="w-3.5 h-3.5" />
+                            {m.type === 'income' ? '+' : '-'}
+                            {formatPEN(m.amount)}
+                          </td>
+                          <td className={`px-4 py-3 ${isVoided ? 'text-slate-500' : 'text-slate-800'}`}>
+                            <p>{m.reason}</p>
+                            {isVoided && m.voidReason && (
+                              <p className="mt-0.5 text-[11px] text-rose-600">
+                                Anulación: {m.voidReason}
+                                {m.voidedByName ? ` · Por ${m.voidedByName}` : ''}
+                                {m.voidedAt ? ` (${formatLimaDateTime(m.voidedAt)})` : ''}
+                              </p>
                             )}
-                            {m.type === 'income' ? 'Ingreso' : 'Retiro'}
-                          </span>
-                        </td>
-                        <td
-                          className={`px-4 py-3 text-right font-mono font-semibold tabular-nums whitespace-nowrap ${
-                            m.type === 'income' ? 'text-emerald-700' : 'text-red-700'
-                          }`}
-                        >
-                          {m.type === 'income' ? '+' : '-'}
-                          {formatPEN(m.amount)}
-                        </td>
-                        <td className="px-4 py-3 text-slate-800">{m.reason}</td>
-                        <td className="px-4 py-3 text-xs text-slate-600">
-                          {m.actorName}
-                          {m.authorizedByName && m.authorizedByName !== m.actorName
-                            ? ` (Aut: ${m.authorizedByName})`
-                            : ''}
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td className="px-4 py-3 text-xs">
+                            {m.actorName}
+                            {m.authorizedByName && m.authorizedByName !== m.actorName
+                              ? ` (Aut: ${m.authorizedByName})`
+                              : ''}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            {isVoided ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 text-rose-700 border border-rose-200">
+                                Anulado
+                              </span>
+                            ) : isAdmin ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVoidMovTarget(m);
+                                  setVoidMovReason('');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50 cursor-pointer"
+                                title="Anular este movimiento y restablecer el efectivo de la caja"
+                              >
+                                <Ban className="w-3 h-3" />
+                                Anular
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Vigente
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -5282,6 +5381,99 @@ export function CashControlSalesView({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: ANULAR MOVIMIENTO DE EFECTIVO (ADMIN) */}
+      {voidMovTarget && isAdmin && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-slate-900">
+                Anular {voidMovTarget.type === 'income' ? 'ingreso' : 'retiro'} de efectivo
+              </h2>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setVoidMovTarget(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs space-y-1.5">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Caja / Sede:</span>
+                <span className="font-mono font-medium text-slate-900">
+                  {voidMovTarget.branchCode} · {voidMovTarget.registerCode}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Tipo y monto:</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    voidMovTarget.type === 'income' ? 'text-emerald-700' : 'text-red-700'
+                  }`}
+                >
+                  {voidMovTarget.type === 'income' ? 'Ingreso +' : 'Retiro -'}
+                  {formatPEN(voidMovTarget.amount)}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 shrink-0">Registrado por:</span>
+                <span className="text-slate-800 text-right">{voidMovTarget.actorName}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 shrink-0">Motivo original:</span>
+                <span className="text-slate-800 text-right">{voidMovTarget.reason}</span>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Al anular este movimiento se revertirá automáticamente su efecto en el efectivo
+              esperado y totales del turno (si el turno ya está cerrado, también se recalculará su
+              diferencia de arqueo). El registro quedará visible como <strong>Anulado</strong> para
+              auditoría.
+            </p>
+
+            <form onSubmit={handleVoidCashMovement} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Motivo de la anulación *
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  minLength={3}
+                  maxLength={240}
+                  value={voidMovReason}
+                  onChange={(e) => setVoidMovReason(e.target.value)}
+                  placeholder="Ej. Cajero registró ingreso por error en vez de retiro"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-rose-500/20"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setVoidMovTarget(null)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || voidMovReason.trim().length < 3}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-rose-600 rounded-lg hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {busy ? 'Anulando...' : 'Confirmar anulación'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

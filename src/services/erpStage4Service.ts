@@ -178,11 +178,32 @@ export function subscribeCashMovements(
   isAdminUser: boolean,
   branchScope: string[],
   onData: (items: CashMovement[]) => void,
-  onError: (err: Error) => void
+  onError: (err: Error) => void,
+  onlyActorUid?: string
 ): Unsubscribe {
   const path = 'cash_movements';
   const hasGlobal = isAdminUser || branchScope.includes('ALL');
   const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const cleanActorUid = (onlyActorUid || '').trim();
+
+  if (cleanActorUid && !isAdminUser) {
+    const q = query(collection(db, path), where('actorUid', '==', cleanActorUid), limit(120));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CashMovement, 'id'>) }));
+        list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+        onData(list);
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (e) {
+          onError(e instanceof Error ? e : new Error(String(e)));
+        }
+      }
+    );
+  }
 
   if (!hasGlobal && scopes.length === 0) {
     onData([]);
@@ -566,6 +587,117 @@ export async function recordCashDrawerMovement(params: {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `cash_movements/${movementRef.id}`);
+  }
+}
+
+export async function voidCashDrawerMovement(params: {
+  actorUid: string;
+  actorName: string;
+  movement: CashMovement;
+  voidReason: string;
+}): Promise<{ sessionStatus: 'open' | 'closed'; newExpectedCash: number }> {
+  const cleanReason = truncate(params.voidReason.trim(), 240);
+  if (cleanReason.length < 3) {
+    throw new Error('Ingresa el motivo de la anulación (mínimo 3 caracteres).');
+  }
+
+  const movementRef = doc(db, 'cash_movements', params.movement.id);
+  const sessionRef = doc(db, 'cash_sessions', params.movement.sessionId);
+
+  let resultSessionStatus: 'open' | 'closed' = 'open';
+  let resultNewExpected = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const [mSnap, sSnap] = await Promise.all([tx.get(movementRef), tx.get(sessionRef)]);
+      if (!mSnap.exists()) throw new Error('El movimiento de efectivo no existe.');
+      const mData = mSnap.data() as Omit<CashMovement, 'id'>;
+      if (mData.status === 'voided') {
+        throw new Error('Este movimiento de efectivo ya fue anulado.');
+      }
+      if (!sSnap.exists()) throw new Error('La sesión de caja asociada no existe.');
+      const sData = sSnap.data() as Omit<CashSession, 'id'>;
+
+      const amount = round2(Number(mData.amount));
+      const reverseDelta = mData.type === 'income' ? -amount : amount;
+      const newExpectedCash = round2(sData.expectedCash + reverseDelta);
+      if (sData.status === 'open' && newExpectedCash < 0) {
+        throw new Error(
+          `Efectivo insuficiente en caja (${sData.registerCode}) para anular este ingreso: disponible S/ ${sData.expectedCash.toFixed(2)}, ingreso a revertir S/ ${amount.toFixed(2)}.`
+        );
+      }
+
+      const newCashInTotal =
+        mData.type === 'income' ? round2(Math.max(0, sData.cashInTotal - amount)) : sData.cashInTotal;
+      const newCashOutTotal =
+        mData.type === 'withdrawal' ? round2(Math.max(0, sData.cashOutTotal - amount)) : sData.cashOutTotal;
+
+      if (sData.status === 'open') {
+        tx.update(sessionRef, {
+          expectedCash: newExpectedCash,
+          cashInTotal: newCashInTotal,
+          cashOutTotal: newCashOutTotal,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const newDiff = round2(Number(sData.declaredCash || 0) - newExpectedCash);
+        tx.update(sessionRef, {
+          expectedCash: newExpectedCash,
+          cashInTotal: newCashInTotal,
+          cashOutTotal: newCashOutTotal,
+          differenceAmount: newDiff,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      tx.update(movementRef, {
+        status: 'voided',
+        voidReason: cleanReason,
+        voidedByUid: params.actorUid,
+        voidedByName: truncate(params.actorName, 120),
+        voidedAt: serverTimestamp(),
+      });
+
+      resultSessionStatus = sData.status;
+      resultNewExpected = newExpectedCash;
+    });
+
+    await recordAuditLog({
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      module: 'pos_ventas',
+      action: 'CASH_MOVEMENT_VOIDED',
+      entityType: 'cash_movement',
+      entityId: movementRef.id,
+      branchCode: params.movement.branchCode,
+      registerCode: params.movement.registerCode,
+      previousValues: {
+        type: params.movement.type,
+        amount: params.movement.amount,
+        reason: params.movement.reason,
+        actorName: params.movement.actorName,
+      },
+      newValues: {
+        status: 'voided',
+        voidReason: cleanReason,
+        sessionStatus: resultSessionStatus,
+        newExpectedCash: resultNewExpected,
+      },
+      result: 'success',
+      summary: `Anulado ${params.movement.type === 'income' ? 'ingreso' : 'retiro'} en ${params.movement.registerCode} por S/ ${params.movement.amount.toFixed(2)} (registrado por ${params.movement.actorName}). Motivo: ${cleanReason}.`,
+    });
+
+    return { sessionStatus: resultSessionStatus, newExpectedCash: resultNewExpected };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('ya fue anulado') ||
+        error.message.includes('Efectivo insuficiente') ||
+        error.message.includes('no existe'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `cash_movements/${movementRef.id}`);
   }
 }
 

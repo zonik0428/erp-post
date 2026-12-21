@@ -144,7 +144,9 @@ export function PosCuadreModal({
         }
       }
 
-      const movItems: PosCuadreMovementItem[] = movList.map((m) => ({
+      const activeMovList = movList.filter((m) => m.status !== 'voided');
+
+      const movItems: PosCuadreMovementItem[] = activeMovList.map((m) => ({
         id: m.id,
         type: m.type,
         amount: m.amount,
@@ -154,10 +156,10 @@ export function PosCuadreModal({
       }));
 
       const movIn = round2(
-        movList.filter((m) => m.type === 'income').reduce((a, m) => a + m.amount, 0)
+        activeMovList.filter((m) => m.type === 'income').reduce((a, m) => a + m.amount, 0)
       );
       const movOut = round2(
-        movList.filter((m) => m.type === 'withdrawal').reduce((a, m) => a + m.amount, 0)
+        activeMovList.filter((m) => m.type === 'withdrawal').reduce((a, m) => a + m.amount, 0)
       );
 
       setSalesCount(completed.length || targetSession.salesCount || 0);

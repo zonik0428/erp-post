@@ -523,9 +523,13 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
         left(`MOVIMIENTOS MANUALES (${report.sessionMovements.length})`, baseSize - 0.3, true);
         for (const m of report.sessionMovements) {
           const sign = m.type === 'income' ? '+' : '-';
-          const tag = m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
+          const tag = m.status === 'voided' ? '[ANUL]' : m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
           row(`${tag} ${m.reason}`, `${sign}${formatPEN(m.amount)}`, baseSize - 0.1, true);
-          left(`  ${formatLimaDateTime(m.createdAt)} · ${m.actorName}`, baseSize - 0.9, false);
+          left(
+            `  ${formatLimaDateTime(m.createdAt)} · ${m.actorName}${m.status === 'voided' && m.voidReason ? ` · ${m.voidReason}` : ''}`,
+            baseSize - 0.9,
+            false
+          );
         }
         const net = session.cashInTotal - session.cashOutTotal;
         row(
@@ -671,7 +675,7 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
 
     for (const m of report.sessionMovements) {
       const sign = m.type === 'income' ? '+' : '-';
-      const typeTag = m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
+      const typeTag = m.status === 'voided' ? '[ANUL]' : m.type === 'income' ? 'Ing(+)' : 'Ret(-)';
       if (compactHeader) {
         const desc = `${typeTag} ${m.reason || '—'}`;
         doc.setFont('helvetica', 'normal');
@@ -687,14 +691,22 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.2);
         doc.setTextColor(100, 116, 139);
-        doc.text(`${formatLimaDateTime(m.createdAt)} · ${m.actorName}`, margin + 1, y);
+        doc.text(
+          `${formatLimaDateTime(m.createdAt)} · ${m.actorName}${m.status === 'voided' && m.voidReason ? ` · ${m.voidReason}` : ''}`,
+          margin + 1,
+          y
+        );
         doc.setTextColor(15, 23, 42);
         y += 4.3;
       } else {
         const widths = [32, 20, 70, 32, 28];
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(8.3);
-        const reasonLines = doc.splitTextToSize(m.reason || '—', widths[2] - 2) as string[];
+        const reasonText =
+          m.status === 'voided' && m.voidReason
+            ? `${m.reason || '—'} (Anulado: ${m.voidReason})`
+            : m.reason || '—';
+        const reasonLines = doc.splitTextToSize(reasonText, widths[2] - 2) as string[];
         const rowLines = Math.max(1, reasonLines.length);
         ensureSpace(rowLines * 4.6 + 2);
         doc.text(
@@ -702,7 +714,11 @@ export function downloadCashReportPdf(report: CashSessionReportData, format: Cas
           margin + 1,
           y
         );
-        doc.text(m.type === 'income' ? 'Ingreso (+)' : 'Retiro (-)', margin + widths[0] + 1, y);
+        doc.text(
+          m.status === 'voided' ? 'Anulado' : m.type === 'income' ? 'Ingreso (+)' : 'Retiro (-)',
+          margin + widths[0] + 1,
+          y
+        );
         reasonLines.forEach((rl, rIdx) => {
           doc.text(rl, margin + widths[0] + widths[1] + 1, y + rIdx * 4.3);
         });

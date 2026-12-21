@@ -451,6 +451,11 @@
         "actorUid": { "type": "string", "maxLength": 128 },
         "actorName": { "type": "string", "maxLength": 120 },
         "authorizedByName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "voided"] },
+        "voidReason": { "type": "string", "minLength": 3, "maxLength": 240 },
+        "voidedByUid": { "type": "string", "maxLength": 128 },
+        "voidedByName": { "type": "string", "maxLength": 120 },
+        "voidedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["sessionId", "branchId", "branchCode", "registerId", "registerCode", "type", "amount", "reason", "actorUid", "actorName", "authorizedByName", "createdAt"]

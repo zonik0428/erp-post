@@ -84,6 +84,7 @@ import {
   closeCashSession,
   createHeldOrder,
   createPosSale,
+  fetchCashMovementsBySessionId,
   fetchCustomerById,
   fetchProductById,
   openCashSession,
@@ -108,6 +109,7 @@ import {
   resolveBranchFiscalCompany,
   type Branch,
   type BranchProductConfig,
+  type CashMovement,
   type CashMovementType,
   type CashRegister,
   type CashSession,
@@ -560,9 +562,13 @@ export function PosTerminalView({
 
   // Modal Ingreso/Retiro de Efectivo
   const [drawerMovModal, setDrawerMovModal] = useState(false);
+  const [drawerMovTab, setDrawerMovTab] = useState<'register' | 'history'>('register');
   const [drawerMovType, setDrawerMovType] = useState<CashMovementType>('income');
   const [drawerMovAmount, setDrawerMovAmount] = useState('');
   const [drawerMovReason, setDrawerMovReason] = useState('');
+  const [myDrawerMovements, setMyDrawerMovements] = useState<CashMovement[]>([]);
+  const [loadingMyDrawerMovs, setLoadingMyDrawerMovs] = useState(false);
+  const [myDrawerMovError, setMyDrawerMovError] = useState('');
 
   // Modal Cierre de Caja
   const [closeShiftModal, setCloseShiftModal] = useState(false);
@@ -2135,6 +2141,32 @@ export function PosTerminalView({
     }
   };
 
+  const loadMyDrawerMovements = async () => {
+    if (!profile || !activeSession) return;
+    setLoadingMyDrawerMovs(true);
+    setMyDrawerMovError('');
+    try {
+      const list = await fetchCashMovementsBySessionId({
+        sessionId: activeSession.id,
+        branchCode: activeSession.branchCode,
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope ?? [],
+      });
+      const mine = list
+        .filter((m) => m.actorUid === profile.uid)
+        .sort((a, b) => {
+          const am = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+          const bm = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+          return bm - am;
+        });
+      setMyDrawerMovements(mine);
+    } catch (err) {
+      setMyDrawerMovError(extractReadableError(err));
+    } finally {
+      setLoadingMyDrawerMovs(false);
+    }
+  };
+
   const handleDrawerMovement = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile || !activeSession) return;
@@ -3234,6 +3266,7 @@ export function PosTerminalView({
               <button
                 type="button"
                 onClick={() => {
+                  setDrawerMovTab('register');
                   setDrawerMovType('income');
                   setDrawerMovAmount('');
                   setDrawerMovReason('');
@@ -4770,82 +4803,217 @@ export function PosTerminalView({
       {/* MODAL INGRESO / RETIRO DE EFECTIVO */}
       {drawerMovModal && activeSession && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <h2 className="text-base font-semibold text-slate-900">Movimiento de efectivo · {activeSession.registerCode}</h2>
-              <button type="button" onClick={() => setDrawerMovModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+              <h2 className="text-base font-semibold text-slate-900">
+                Movimiento de efectivo · {activeSession.registerCode}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setDrawerMovModal(false)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleDrawerMovement} className="p-6 space-y-4 text-xs">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDrawerMovType('income')}
-                  className={`py-2.5 px-3 rounded-lg border font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                    drawerMovType === 'income'
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                      : 'bg-slate-50 border-slate-300 text-slate-600'
-                  }`}
-                >
-                  <ArrowDownCircle className="w-4 h-4" />
-                  Ingreso de sencillo
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerMovType('withdrawal')}
-                  className={`py-2.5 px-3 rounded-lg border font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                    drawerMovType === 'withdrawal'
-                      ? 'bg-amber-50 border-amber-500 text-amber-800'
-                      : 'bg-slate-50 border-slate-300 text-slate-600'
-                  }`}
-                >
-                  <ArrowUpCircle className="w-4 h-4" />
-                  Retiro / Gasto
-                </button>
+
+            <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setDrawerMovTab('register')}
+                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                  drawerMovTab === 'register'
+                    ? 'border-slate-900 text-slate-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Registrar movimiento
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerMovTab('history');
+                  void loadMyDrawerMovements();
+                }}
+                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                  drawerMovTab === 'history'
+                    ? 'border-slate-900 text-slate-900'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Mis movimientos (turno)
+              </button>
+            </div>
+
+            {drawerMovTab === 'register' ? (
+              <form onSubmit={handleDrawerMovement} className="p-6 space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMovType('income')}
+                    className={`py-2.5 px-3 rounded-lg border font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      drawerMovType === 'income'
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                        : 'bg-slate-50 border-slate-300 text-slate-600'
+                    }`}
+                  >
+                    <ArrowDownCircle className="w-4 h-4" />
+                    Ingreso de sencillo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMovType('withdrawal')}
+                    className={`py-2.5 px-3 rounded-lg border font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      drawerMovType === 'withdrawal'
+                        ? 'bg-amber-50 border-amber-500 text-amber-800'
+                        : 'bg-slate-50 border-slate-300 text-slate-600'
+                    }`}
+                  >
+                    <ArrowUpCircle className="w-4 h-4" />
+                    Retiro / Gasto
+                  </button>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    Monto (S/) — Disponible en caja: {formatPEN(activeSession.expectedCash)}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.1"
+                    required
+                    value={drawerMovAmount}
+                    onChange={(e) => setDrawerMovAmount(e.target.value)}
+                    className="w-full px-3 py-2 text-sm font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Motivo / Detalle *</label>
+                  <input
+                    type="text"
+                    required
+                    value={drawerMovReason}
+                    onChange={(e) => setDrawerMovReason(e.target.value)}
+                    placeholder="Ej. Entrega parcial a bóveda o pago de movilidad"
+                    className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMovModal(false)}
+                    className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={processing}
+                    className="px-4 py-2 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer"
+                  >
+                    {processing ? 'Guardando...' : 'Registrar movimiento'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-6 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-slate-500">
+                    Solo se muestran tus ingresos y retiros registrados en este turno.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loadingMyDrawerMovs}
+                    onClick={() => void loadMyDrawerMovements()}
+                    className="px-2.5 py-1 text-[11px] font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {loadingMyDrawerMovs ? 'Actualizando...' : 'Actualizar'}
+                  </button>
+                </div>
+
+                {myDrawerMovError && (
+                  <p className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">
+                    {myDrawerMovError}
+                  </p>
+                )}
+
+                <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                  {loadingMyDrawerMovs ? (
+                    <div className="py-8 text-center text-slate-400">Cargando tus movimientos...</div>
+                  ) : myDrawerMovements.length === 0 ? (
+                    <div className="py-8 text-center text-slate-400">
+                      Aún no registraste ingresos ni retiros en este turno.
+                    </div>
+                  ) : (
+                    myDrawerMovements.map((m) => {
+                      const isVoided = m.status === 'voided';
+                      return (
+                        <div
+                          key={m.id}
+                          className={`px-3.5 py-2.5 flex items-start justify-between gap-3 ${
+                            isVoided ? 'bg-slate-50 text-slate-400' : 'bg-white'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`font-semibold ${
+                                  isVoided
+                                    ? 'line-through text-slate-400'
+                                    : m.type === 'income'
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
+                                }`}
+                              >
+                                {m.type === 'income' ? 'Ingreso' : 'Retiro'}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-400">
+                                {formatLimaDateTime(m.createdAt)}
+                              </span>
+                              {isVoided && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium">
+                                  Anulado
+                                </span>
+                              )}
+                            </div>
+                            <p className={`break-words ${isVoided ? 'text-slate-400' : 'text-slate-700'}`}>
+                              {m.reason}
+                            </p>
+                            {isVoided && m.voidReason && (
+                              <p className="text-[11px] text-rose-600">
+                                Motivo anulación: {m.voidReason}
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono font-semibold whitespace-nowrap shrink-0 ${
+                              isVoided
+                                ? 'text-slate-400 line-through'
+                                : m.type === 'income'
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {m.type === 'income' ? '+' : '-'}
+                            {formatPEN(m.amount)}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerMovModal(false)}
+                    className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cerrar
+                  </button>
+                </div>
               </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  Monto (S/) — Disponible en caja: {formatPEN(activeSession.expectedCash)}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.1"
-                  required
-                  value={drawerMovAmount}
-                  onChange={(e) => setDrawerMovAmount(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono bg-white text-slate-900 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">Motivo / Detalle *</label>
-                <input
-                  type="text"
-                  required
-                  value={drawerMovReason}
-                  onChange={(e) => setDrawerMovReason(e.target.value)}
-                  placeholder="Ej. Entrega parcial a bóveda o pago de movilidad"
-                  className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setDrawerMovModal(false)}
-                  className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={processing}
-                  className="px-4 py-2 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 cursor-pointer"
-                >
-                  {processing ? 'Guardando...' : 'Registrar movimiento'}
-                </button>
-              </div>
-            </form>
+            )}
           </div>
         </div>
       )}

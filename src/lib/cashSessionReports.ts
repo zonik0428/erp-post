@@ -323,15 +323,17 @@ export async function exportCashSessionExcel(report: CashSessionReportData): Pro
       { value: 'Tipo', fontWeight: 'bold' },
       { value: 'Motivo', fontWeight: 'bold' },
       { value: 'Responsable', fontWeight: 'bold' },
+      { value: 'Estado', fontWeight: 'bold' },
       { value: 'Monto (S/)', fontWeight: 'bold' },
     ],
     ...report.sessionMovements.map((m, idx) => [
       idx + 1,
       formatLimaDateTime(m.createdAt),
       m.type === 'income' ? 'Ingreso (+)' : 'Retiro (-)',
-      m.reason,
+      m.status === 'voided' && m.voidReason ? `${m.reason} (Anulado: ${m.voidReason})` : m.reason,
       m.actorName,
-      m.type === 'income' ? m.amount : -m.amount,
+      m.status === 'voided' ? 'Anulado' : 'Vigente',
+      m.status === 'voided' ? 0 : m.type === 'income' ? m.amount : -m.amount,
     ]),
   ];
 

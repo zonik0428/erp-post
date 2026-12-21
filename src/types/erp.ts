@@ -441,6 +441,11 @@ export interface CashMovement {
   actorUid: string;
   actorName: string;
   authorizedByName: string;
+  status?: 'active' | 'voided';
+  voidReason?: string;
+  voidedByUid?: string;
+  voidedByName?: string;
+  voidedAt?: Timestamp | null;
   createdAt?: Timestamp | null;
 }
 
