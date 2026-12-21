@@ -1362,13 +1362,15 @@ export async function confirmPurchaseWithProration(params: {
           : prodData.salePrice;
 
         const prevQty = balSnap.exists() ? (balSnap.data() as InventoryBalance).quantity : 0;
+        const wasNegative = prevQty < 0;
+        const baseQty = wasNegative ? 0 : prevQty;
         const prevAvg = balSnap.exists()
           ? (balSnap.data() as InventoryBalance).averageCost
           : prodData.averageCost || prodData.purchasePrice;
-        const newQty = round3(prevQty + item.quantity);
+        const newQty = round3(baseQty + item.quantity);
         const newAvgCost =
           newQty > 0
-            ? round2((prevQty * prevAvg + item.quantity * item.landedUnitCostPen) / newQty)
+            ? round2((baseQty * prevAvg + item.quantity * item.landedUnitCostPen) / newQty)
             : landedRounded;
 
         if (balSnap.exists()) {
@@ -1462,13 +1464,18 @@ export async function confirmPurchaseWithProration(params: {
           productCode: prodData.internalCode,
           productName: effectiveProductName,
           movementType: 'entrada',
-          quantityDelta: item.quantity,
+          quantityDelta: round3(newQty - prevQty),
           previousQuantity: prevQty,
           newQuantity: newQty,
           unitCost: landedRounded,
           referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
           referenceId: purchaseRef.id,
-          notes: truncate(`${code} · ${params.supplier.businessName} (${cleanDocNum})`, 300),
+          notes: truncate(
+            `${code} · ${params.supplier.businessName} (${cleanDocNum})${
+              wasNegative ? ` · stock negativo ${prevQty} normalizado a 0` : ''
+            }`,
+            300
+          ),
           actorUid: params.actorUid,
           actorName: truncate(params.actorName, 120),
           createdAt: serverTimestamp(),
@@ -1951,18 +1958,29 @@ export async function replaceConfirmedPurchase(params: {
             ? (oldBalSnap.data() as InventoryBalance).averageCost
             : prodData?.averageCost || prodData?.purchasePrice || 0;
           const qtyDelta = round3(newQty - oldQty);
-          const nextQty = round3(prevQty + qtyDelta);
-          if (nextQty < 0) {
+          const normalizedFromNegative = qtyDelta > 0 && prevQty < 0;
+          const baseQty = normalizedFromNegative ? 0 : prevQty;
+          const nextQty = round3(baseQty + qtyDelta);
+          const effectiveDelta = round3(nextQty - prevQty);
+          if (qtyDelta < 0 && nextQty < 0) {
+            const label =
+              prodData?.internalCode ||
+              newIt?.productCode ||
+              oldIt?.productCode ||
+              prodData?.name ||
+              productId;
             throw new Error(
-              `Stock insuficiente en ${params.warehouse.code} para reducir ${newIt?.productCode || oldIt?.productCode || productId} (actual ${prevQty}, ajuste ${qtyDelta}).`
+              `Stock insuficiente en ${params.warehouse.code} para reducir ${label} (actual ${prevQty}, ajuste ${qtyDelta}).`
             );
           }
 
           let nextAvg = prevAvg;
           const oldVal = oldIt ? oldIt.quantity * oldIt.landedUnitCostPen : 0;
           const newVal = newIt ? newIt.quantity * newIt.landedUnitCostPen : 0;
-          if (nextQty > 0) {
-            const remVal = prevQty * prevAvg - oldVal + newVal;
+          if (normalizedFromNegative) {
+            nextAvg = landedRounded;
+          } else if (nextQty > 0) {
+            const remVal = baseQty * prevAvg - oldVal + newVal;
             if (remVal >= 0) nextAvg = round2(remVal / nextQty);
             else if (newIt) nextAvg = landedRounded;
           } else if (newIt) {
@@ -1998,7 +2016,7 @@ export async function replaceConfirmedPurchase(params: {
             });
           }
 
-          if (Math.abs(qtyDelta) >= 0.001) {
+          if (Math.abs(effectiveDelta) >= 0.001) {
             const movRef = doc(collection(db, 'inventory_movements'));
             tx.set(movRef, {
               branchId: params.branch.id,
@@ -2008,14 +2026,19 @@ export async function replaceConfirmedPurchase(params: {
               productId,
               productCode: prodData?.internalCode || newIt?.productCode || oldIt?.productCode || '',
               productName: effectiveProductName,
-              movementType: qtyDelta > 0 ? 'entrada' : 'ajuste_negativo',
-              quantityDelta: qtyDelta,
+              movementType: effectiveDelta > 0 ? 'entrada' : 'ajuste_negativo',
+              quantityDelta: effectiveDelta,
               previousQuantity: prevQty,
               newQuantity: nextQty,
               unitCost: newIt ? landedRounded : round2(oldIt?.landedUnitCostPen || 0),
               referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
               referenceId: newPurchaseRef.id,
-              notes: truncate(`Edición ${latestOld.code}`, 300),
+              notes: truncate(
+                `Edición ${latestOld.code}${
+                  normalizedFromNegative ? ` · stock negativo ${prevQty} normalizado a 0` : ''
+                }`,
+                300
+              ),
               actorUid: params.actorUid,
               actorName: truncate(params.actorName, 120),
               createdAt: serverTimestamp(),
@@ -2069,13 +2092,15 @@ export async function replaceConfirmedPurchase(params: {
             const newWhPrevQty = newBalSnap.exists()
               ? (newBalSnap.data() as InventoryBalance).quantity
               : 0;
+            const wasNewWhNegative = newWhPrevQty < 0;
+            const newWhBaseQty = wasNewWhNegative ? 0 : newWhPrevQty;
             const newWhPrevAvg = newBalSnap.exists()
               ? (newBalSnap.data() as InventoryBalance).averageCost
               : prodData?.averageCost || prodData?.purchasePrice || 0;
-            const newWhNextQty = round3(newWhPrevQty + newQty);
+            const newWhNextQty = round3(newWhBaseQty + newQty);
             const newWhNextAvg =
               newWhNextQty > 0
-                ? round2((newWhPrevQty * newWhPrevAvg + newQty * newIt.landedUnitCostPen) / newWhNextQty)
+                ? round2((newWhBaseQty * newWhPrevAvg + newQty * newIt.landedUnitCostPen) / newWhNextQty)
                 : landedRounded;
             finalAvgForProduct = newWhNextAvg;
 
@@ -2116,13 +2141,18 @@ export async function replaceConfirmedPurchase(params: {
               productCode: prodData?.internalCode || newIt.productCode,
               productName: effectiveProductName,
               movementType: 'entrada',
-              quantityDelta: newQty,
+              quantityDelta: round3(newWhNextQty - newWhPrevQty),
               previousQuantity: newWhPrevQty,
               newQuantity: newWhNextQty,
               unitCost: landedRounded,
               referenceType: params.purchaseType === 'importacion' ? 'compra_importacion' : 'compra_nacional',
               referenceId: newPurchaseRef.id,
-              notes: truncate(`Edición ${latestOld.code}`, 300),
+              notes: truncate(
+                `Edición ${latestOld.code}${
+                  wasNewWhNegative ? ` · stock negativo ${newWhPrevQty} normalizado a 0` : ''
+                }`,
+                300
+              ),
               actorUid: params.actorUid,
               actorName: truncate(params.actorName, 120),
               createdAt: serverTimestamp(),
