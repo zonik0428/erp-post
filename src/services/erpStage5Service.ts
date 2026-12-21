@@ -2842,6 +2842,21 @@ export async function emitSunatDocumentForSale(params: {
 }): Promise<SunatDocumentRecord | null> {
   if (params.sale.documentType === 'ticket') return null;
 
+  const sunatDocId = sanitizeDocId(`sunat_${params.sale.id}`);
+  const ref = doc(db, 'sunat_documents', sunatDocId);
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Omit<SunatDocumentRecord, 'id'>;
+      if (existingData.pseStatus === 'sent_accepted' || existingData.pseStatus === 'voided_communicated') {
+        return { id: existingSnap.id, ...existingData };
+      }
+    }
+  } catch {
+    // Continuar solo si no fue posible verificar previamente el documento.
+  }
+
   const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const docType = params.sale.documentType as 'boleta' | 'factura';
   const cardFee = round2(params.sale.cardSurcharge || 0);
@@ -2930,9 +2945,6 @@ export async function emitSunatDocumentForSale(params: {
     cdrBase64 = proxyRes.cdrBase64;
     sunatCode = proxyRes.sunatCode;
   }
-
-  const sunatDocId = sanitizeDocId(`sunat_${params.sale.id}`);
-  const ref = doc(db, 'sunat_documents', sunatDocId);
 
   try {
     await setDoc(ref, {

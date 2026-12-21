@@ -1696,7 +1696,7 @@ function ErpWorkspace() {
       return;
     }
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const sunatLimit = canAuthorizeOrReport ? 150 : 60;
+    const sunatLimit = visitedTabs.reports ? 350 : canAuthorizeOrReport ? 250 : 120;
     return subscribeSunatDocuments(
       profileIsSuperAdmin,
       branchScope,

@@ -2895,12 +2895,29 @@ export function CashControlSalesView({
           {/* Ventas Boleta/Factura pendientes de generar registro SUNAT */}
           {(() => {
             const linkedSaleIds = new Set(sunatDocuments.map((d) => d.saleId));
-            const unlinkedFiscalSales = scopedSales.filter(
-              (s) =>
-                s.status === 'completed' &&
-                (s.documentType === 'boleta' || s.documentType === 'factura') &&
-                !linkedSaleIds.has(s.id)
-            );
+            let oldestSunatMs = 0;
+            if (sunatDocuments.length >= 120) {
+              const timestamps = sunatDocuments
+                .map((d) => (d.createdAt?.toMillis ? d.createdAt.toMillis() : 0))
+                .filter((ms) => ms > 0);
+              if (timestamps.length > 0) {
+                oldestSunatMs = Math.min(...timestamps);
+              }
+            }
+            const unlinkedFiscalSales = scopedSales.filter((s) => {
+              if (
+                s.status !== 'completed' ||
+                (s.documentType !== 'boleta' && s.documentType !== 'factura') ||
+                linkedSaleIds.has(s.id)
+              ) {
+                return false;
+              }
+              if (oldestSunatMs > 0) {
+                const saleMs = s.createdAt?.toMillis ? s.createdAt.toMillis() : 0;
+                if (saleMs > 0 && saleMs < oldestSunatMs) return false;
+              }
+              return true;
+            });
             if (unlinkedFiscalSales.length === 0) return null;
             return (
               <div className="bg-white border border-amber-200 rounded-lg p-4 space-y-2.5">
