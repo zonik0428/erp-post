@@ -281,6 +281,16 @@ export const UiSettingsProvider: React.FC<{
       interactiveHoverEffects,
       posGridColumns: uiPreferences.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
       posCardSize: uiPreferences.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
+      sleepPosEnabled: uiPreferences.sleepPosEnabled !== false,
+      sleepPosMinutes:
+        typeof uiPreferences.sleepPosMinutes === 'number' && Number.isFinite(uiPreferences.sleepPosMinutes)
+          ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepPosMinutes)))
+          : (DEFAULT_UI_PREFERENCES.sleepPosMinutes ?? 15),
+      sleepAdminEnabled: uiPreferences.sleepAdminEnabled !== false,
+      sleepAdminMinutes:
+        typeof uiPreferences.sleepAdminMinutes === 'number' && Number.isFinite(uiPreferences.sleepAdminMinutes)
+          ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepAdminMinutes)))
+          : (DEFAULT_UI_PREFERENCES.sleepAdminMinutes ?? 15),
     };
     const mergedCompany: CompanySettings = {
       ...DEFAULT_COMPANY_SETTINGS,

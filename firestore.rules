@@ -611,7 +611,7 @@ service cloud.firestore {
           (
             docId == 'ui_preferences' &&
             request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'updatedByUid', 'updatedAt']) &&
+            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'sleepPosEnabled', 'sleepPosMinutes', 'sleepAdminEnabled', 'sleepAdminMinutes', 'updatedByUid', 'updatedAt']) &&
             request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
             request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
             (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
@@ -630,6 +630,10 @@ service cloud.firestore {
             (!('loginWelcomeDynamicGreeting' in request.resource.data) || request.resource.data.loginWelcomeDynamicGreeting is bool) &&
             (!('loginWelcomeAnimation' in request.resource.data) || request.resource.data.loginWelcomeAnimation in ['typing', 'fade_up', 'word_reveal', 'glow_slide']) &&
             (!('loginSupportText' in request.resource.data) || (request.resource.data.loginSupportText is string && request.resource.data.loginSupportText.size() <= 120)) &&
+            (!('sleepPosEnabled' in request.resource.data) || request.resource.data.sleepPosEnabled is bool) &&
+            (!('sleepPosMinutes' in request.resource.data) || (request.resource.data.sleepPosMinutes is number && request.resource.data.sleepPosMinutes >= 1 && request.resource.data.sleepPosMinutes <= 240)) &&
+            (!('sleepAdminEnabled' in request.resource.data) || request.resource.data.sleepAdminEnabled is bool) &&
+            (!('sleepAdminMinutes' in request.resource.data) || (request.resource.data.sleepAdminMinutes is number && request.resource.data.sleepAdminMinutes >= 1 && request.resource.data.sleepAdminMinutes <= 240)) &&
             request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
           )
         );

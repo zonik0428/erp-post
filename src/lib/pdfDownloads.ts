@@ -355,9 +355,6 @@ export async function downloadReceiptPdf(params: ReceiptPdfParams): Promise<void
         addCentered(`Resumen: ${params.hash}`, 6.5, false, 2.8);
       }
       addCentered(`Representación impresa de la ${params.documentTitle.toLowerCase()}`, 7.0, false, 3.1);
-      if (params.pseMessage) {
-        addCentered(params.pseMessage, 6.8, false, 3.0);
-      }
     }
 
     if (params.footer) {

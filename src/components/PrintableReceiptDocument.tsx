@@ -581,9 +581,6 @@ export function PrintableReceiptDocument(props: PrintableReceiptDocumentProps) {
           <p className="text-[9.5px] font-sans leading-tight">
             Representación impresa de la {documentTitle.toLowerCase()}
           </p>
-          {pseMessage && (
-            <p className="text-[9.5px] font-sans leading-tight">{pseMessage}</p>
-          )}
         </div>
       )}
 

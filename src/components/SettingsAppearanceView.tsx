@@ -91,6 +91,7 @@ type SettingsSection =
   | 'hub'
   | 'appearance_theme'
   | 'appearance_pos'
+  | 'sleep_mode'
   | 'pos_billing'
   | 'company_fiscal'
   | 'company_ticket'
@@ -295,6 +296,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       typeof uiPreferences.loginSupportText === 'string'
         ? sanitizeLoginSupportText(uiPreferences.loginSupportText)
         : DEFAULT_LOGIN_SUPPORT_TEXT,
+    sleepPosEnabled: uiPreferences.sleepPosEnabled !== false,
+    sleepPosMinutes:
+      typeof uiPreferences.sleepPosMinutes === 'number' && Number.isFinite(uiPreferences.sleepPosMinutes)
+        ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepPosMinutes)))
+        : 15,
+    sleepAdminEnabled: uiPreferences.sleepAdminEnabled !== false,
+    sleepAdminMinutes:
+      typeof uiPreferences.sleepAdminMinutes === 'number' && Number.isFinite(uiPreferences.sleepAdminMinutes)
+        ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepAdminMinutes)))
+        : 15,
   });
   const [customHexDraft, setCustomHexDraft] = useState<string>(
     normalizeHexColor(uiPreferences.customAccentHex, '#2563eb')
@@ -399,6 +410,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         typeof uiPreferences.loginSupportText === 'string'
           ? sanitizeLoginSupportText(uiPreferences.loginSupportText)
           : DEFAULT_LOGIN_SUPPORT_TEXT,
+      sleepPosEnabled: uiPreferences.sleepPosEnabled !== false,
+      sleepPosMinutes:
+        typeof uiPreferences.sleepPosMinutes === 'number' && Number.isFinite(uiPreferences.sleepPosMinutes)
+          ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepPosMinutes)))
+          : 15,
+      sleepAdminEnabled: uiPreferences.sleepAdminEnabled !== false,
+      sleepAdminMinutes:
+        typeof uiPreferences.sleepAdminMinutes === 'number' && Number.isFinite(uiPreferences.sleepAdminMinutes)
+          ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepAdminMinutes)))
+          : 15,
     });
     setCustomHexDraft(nextAccentHex);
     setDarkHoverHexDraft(nextHoverHex);
@@ -684,6 +705,20 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           : uiForm.posCardSize === 'standard'
             ? 'Estándar'
             : 'Grande'
+      }`,
+    },
+    {
+      id: 'sleep_mode',
+      title: 'Modo Sleep (Inactividad)',
+      description:
+        'Pausa automáticamente la sincronización tras un lapso sin actividad para optimizar el rendimiento. Muestra el botón Reanudar sin cerrar el turno ni perder tu trabajo.',
+      badge: 'Ahorro y Pausa',
+      icon: <Moon className="w-5 h-5 text-indigo-700" />,
+      accentBg: 'bg-indigo-50 border-indigo-200/70',
+      summary: `POS: ${
+        uiForm.sleepPosEnabled !== false ? `${uiForm.sleepPosMinutes ?? 15} min` : 'Desactivado'
+      } · Admin: ${
+        uiForm.sleepAdminEnabled !== false ? `${uiForm.sleepAdminMinutes ?? 15} min` : 'Desactivado'
       }`,
     },
     {
@@ -2253,6 +2288,158 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
         </form>
       )}
 
+      {/* APARTADO 2C: MODO SLEEP POR INACTIVIDAD */}
+      {section === 'sleep_mode' && (
+        <form
+          onSubmit={handleSaveAppearance}
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 max-w-4xl`}
+        >
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Modo Sleep por inactividad
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Si un equipo permanece abierto sin actividad, el sistema pausa las actualizaciones en tiempo real y muestra una pantalla con el botón <strong>Reanudar</strong>. No cierra la sesión ni borra carritos o formularios.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* POS */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Punto de Venta (POS)</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Pausa la sincronización y el pulso periódico de caja. El turno y el carrito siguen intactos.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={uiForm.sleepPosEnabled !== false}
+                    onChange={(e) => setUiForm((p) => ({ ...p, sleepPosEnabled: e.target.checked }))}
+                    disabled={!canEdit}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+
+              <div className={uiForm.sleepPosEnabled === false ? 'opacity-50 pointer-events-none' : ''}>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Tiempo de espera (minutos)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={uiForm.sleepPosMinutes ?? 15}
+                    onChange={(e) =>
+                      setUiForm((p) => ({
+                        ...p,
+                        sleepPosMinutes: Math.max(1, Math.min(240, Math.round(Number(e.target.value) || 15))),
+                      }))
+                    }
+                    disabled={!canEdit}
+                    className="w-24 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white text-right"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {[5, 10, 15, 30, 60].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => setUiForm((p) => ({ ...p, sleepPosMinutes: m }))}
+                        className={`px-2 py-1 text-[11px] font-mono rounded border cursor-pointer ${
+                          (uiForm.sleepPosMinutes ?? 15) === m
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Módulos administrativos */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Módulos administrativos</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Aplica en Resumen, Ventas, Catálogo, Inventario, Compras, Reportes y Configuración.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                  <input
+                    type="checkbox"
+                    checked={uiForm.sleepAdminEnabled !== false}
+                    onChange={(e) => setUiForm((p) => ({ ...p, sleepAdminEnabled: e.target.checked }))}
+                    disabled={!canEdit}
+                    className="sr-only peer"
+                  />
+                  <div className="w-10 h-5 bg-slate-300 rounded-full peer peer-checked:bg-indigo-600 transition-colors after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
+                </label>
+              </div>
+
+              <div className={uiForm.sleepAdminEnabled === false ? 'opacity-50 pointer-events-none' : ''}>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Tiempo de espera (minutos)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={240}
+                    value={uiForm.sleepAdminMinutes ?? 15}
+                    onChange={(e) =>
+                      setUiForm((p) => ({
+                        ...p,
+                        sleepAdminMinutes: Math.max(1, Math.min(240, Math.round(Number(e.target.value) || 15))),
+                      }))
+                    }
+                    disabled={!canEdit}
+                    className="w-24 px-3 py-2 text-xs font-mono border border-slate-300 rounded-lg bg-white text-right"
+                  />
+                  <div className="flex flex-wrap gap-1">
+                    {[5, 10, 15, 30, 60].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => setUiForm((p) => ({ ...p, sleepAdminMinutes: m }))}
+                        className={`px-2 py-1 text-[11px] font-mono rounded border cursor-pointer ${
+                          (uiForm.sleepAdminMinutes ?? 15) === m
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end pt-3 border-t border-slate-200">
+            <button
+              type="submit"
+              disabled={!canEdit || saving}
+              className={`inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer ${accent.primaryBtn}`}
+            >
+              <Save className="w-4 h-4" />
+              {saving ? 'Guardando...' : 'Guardar Modo Sleep'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* APARTADO 2B: REGLAS OPERATIVAS DEL NEGOCIO Y COBROS POS */}
       {section === 'pos_billing' && (
         <div className="space-y-6 max-w-4xl">
@@ -3149,7 +3336,6 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                 cashReceived={150.0}
                 changeAmount={30.0}
                 qrValue={`${branchTicketForm.ruc || '20613593692'}|03|B008|00000012|18.31|120.00|2026-12-12|1|00000000|`}
-                pseMessage="La Boleta numero B008-12, ha sido aceptada"
                 footer={branchTicketForm.ticketFooter || 'Gracias por su compra.'}
               />
             </div>

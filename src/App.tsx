@@ -31,8 +31,10 @@ import { OverviewPanel } from './components/OverviewPanel.tsx';
 import { PosTerminalView } from './components/PosTerminalView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
 import { SettingsAppearanceView } from './components/SettingsAppearanceView.tsx';
+import { SleepOverlay } from './components/SleepOverlay.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { UiSettingsProvider, useUiSettings } from './context/UiSettingsContext.tsx';
+import { useIdleSleep } from './hooks/useIdleSleep.ts';
 import { extractReadableError } from './lib/firestoreErrors.ts';
 import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
 import {
@@ -250,10 +252,12 @@ function ErpWorkspaceShell({
   data,
   onActiveTabChange,
   onQuickToggleTheme,
+  isSleeping,
 }: {
   data: WorkspaceData;
   onActiveTabChange?: (tab: WorkspaceTab) => void;
   onQuickToggleTheme: (nextMode: 'light' | 'dark') => void;
+  isSleeping?: boolean;
 }) {
   const { profile, role, logout, can, changeOwnPassword, hasPasswordAuth } = useAuth();
   const { companySettings, uiPreferences, accent, sidebarTokens, densityTokens, fontScaleClass, isDarkTheme } =
@@ -606,6 +610,7 @@ function ErpWorkspaceShell({
         supervisorPins={data.supervisorPins}
         onExitPos={() => handleNavigate(fallbackTab)}
         onGoToCashHistory={() => handleNavigate('sales_cash')}
+        isSleeping={isSleeping}
       />
     );
   }
@@ -1270,7 +1275,22 @@ function ErpWorkspace() {
     return { overview: true };
   });
 
+  const [currentTab, setCurrentTab] = useState<WorkspaceTab>(() => {
+    if (typeof window !== 'undefined') {
+      const route = resolveRouteFromPathname(window.location.pathname);
+      if (route) return route.tab;
+    }
+    try {
+      const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
+      if (saved && VALID_WORKSPACE_TABS.includes(saved)) return saved;
+    } catch {
+      // Ignorar errores de almacenamiento local
+    }
+    return 'overview';
+  });
+
   const handleActiveTabChange = React.useCallback((tab: WorkspaceTab) => {
+    setCurrentTab(tab);
     setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
   }, []);
 
@@ -1328,6 +1348,19 @@ function ErpWorkspace() {
   const workspaceReady = screenState === 'ready' && Boolean(profileUid) && profileStatus === 'active';
   const roleReady = profileIsSuperAdmin || Boolean(role);
 
+  const isPosActiveTab = currentTab === 'pos';
+  const activeSleepEnabled = isPosActiveTab
+    ? uiPreferences.sleepPosEnabled !== false
+    : uiPreferences.sleepAdminEnabled !== false;
+  const activeSleepMinutes = isPosActiveTab
+    ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepPosMinutes ?? 15)))
+    : Math.max(1, Math.min(240, Math.round(uiPreferences.sleepAdminMinutes ?? 15)));
+  const { isSleeping, resume: resumeFromSleep } = useIdleSleep({
+    enabled: activeSleepEnabled,
+    timeoutMinutes: activeSleepMinutes,
+    active: workspaceReady,
+  });
+
   const canViewPosCreate = profileIsSuperAdmin || (roleReady && can('pos_ventas', 'crear'));
   const canViewPosAny =
     profileIsSuperAdmin ||
@@ -1374,7 +1407,7 @@ function ErpWorkspace() {
   // 0. Suscripciones prioritarias de apariencia y configuración (1 KB c/u)
   // Se adjuntan ANTES del catálogo y saldos masivos para evitar que la cola de Firestore retrase el tema.
   useEffect(() => {
-    if (!workspaceReady) return;
+    if (!workspaceReady || isSleeping) return;
     const onErr = (err: unknown) => setSyncError(extractReadableError(err));
     const uPrefs = subscribeUiPreferences(setUiPreferences, onErr);
     const uCompany = subscribeCompanySettings(setCompanySettings, onErr);
@@ -1382,11 +1415,11 @@ function ErpWorkspace() {
       uPrefs();
       uCompany();
     };
-  }, [workspaceReady, profileUid]);
+  }, [workspaceReady, isSleeping, profileUid]);
 
   // 1. Suscripciones base inmediatas (roles, sedes/cajas, categorías, marcas, sesiones de caja y usuarios)
   useEffect(() => {
-    if (!workspaceReady) return;
+    if (!workspaceReady || isSleeping) return;
     setSyncError(null);
     const isAdminUser = profileIsSuperAdmin;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
@@ -1424,10 +1457,11 @@ function ErpWorkspace() {
       unsubs.forEach((u) => u());
       heavyUnsubs.forEach((u) => u());
     };
-  }, [workspaceReady, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
+  }, [workspaceReady, isSleeping, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
 
   // 1B. Sesiones y auditoría (bajo demanda y solo si el rol tiene permiso real)
   useEffect(() => {
+    if (isSleeping) return;
     const needSessions =
       workspaceReady &&
       canViewAdminSessions &&
@@ -1441,6 +1475,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.overview,
     visitedTabs.admin_hub,
     canViewOverviewData,
@@ -1451,6 +1486,7 @@ function ErpWorkspace() {
 
   // 1C. Ventas en vivo (bajo demanda para Resumen, Ventas/Caja y Reportes; los cajeros en POS no descargan ventas globales)
   useEffect(() => {
+    if (isSleeping) return;
     const needSales =
       workspaceReady &&
       (Boolean(visitedTabs.overview) ||
@@ -1471,6 +1507,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.overview,
     visitedTabs.sales_cash,
     visitedTabs.reports,
@@ -1533,6 +1570,7 @@ function ErpWorkspace() {
 
   // 2. Suscripciones bajo demanda para POS y Catálogo (packs, precios por sede)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !(visitedTabs.pos || visitedTabs.catalog) || !canViewCatalog) {
       setProductPacks([]);
       setBranchConfigs([]);
@@ -1548,6 +1586,7 @@ function ErpWorkspace() {
     };
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.pos,
     visitedTabs.catalog,
     canViewCatalog,
@@ -1557,6 +1596,7 @@ function ErpWorkspace() {
 
   // 3. Historial de precios (solo Catálogo)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.catalog || !canViewCatalogOnly) {
       setPriceHistory([]);
       return;
@@ -1567,6 +1607,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.catalog,
     canViewCatalogOnly,
     profileIsSuperAdmin,
@@ -1575,6 +1616,7 @@ function ErpWorkspace() {
 
   // 4. Clientes (POS y Gestión de Clientes en Ventas/Caja cuando corresponde)
   useEffect(() => {
+    if (isSleeping) return;
     const needCustomers =
       workspaceReady &&
       ((Boolean(visitedTabs.pos) && canViewPosCreate) ||
@@ -1588,6 +1630,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.pos,
     visitedTabs.sales_cash,
     canViewPosCreate,
@@ -1598,6 +1641,7 @@ function ErpWorkspace() {
 
   // 5. Notas / pedidos en espera (solo POS)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.pos || !canViewPosCreate) {
       setHeldOrders([]);
       return;
@@ -1606,10 +1650,11 @@ function ErpWorkspace() {
     return subscribeHeldOrders(profileIsSuperAdmin, branchScope, setHeldOrders, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.pos, canViewPosCreate, profileIsSuperAdmin, profileBranchScopeKey]);
+  }, [workspaceReady, isSleeping, visitedTabs.pos, canViewPosCreate, profileIsSuperAdmin, profileBranchScopeKey]);
 
   // 6. PINes de supervisor (POS y Centro Admin)
   useEffect(() => {
+    if (isSleeping) return;
     if (
       !workspaceReady ||
       !(visitedTabs.pos || visitedTabs.admin_hub) ||
@@ -1621,10 +1666,11 @@ function ErpWorkspace() {
     return subscribeSupervisorPins(setSupervisorPins, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
+  }, [workspaceReady, isSleeping, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
 
   // 7. Movimientos de caja (solo supervisión/reportes)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.sales_cash || !canViewCashMovements) {
       setCashMovements([]);
       return;
@@ -1635,6 +1681,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.sales_cash,
     canViewCashMovements,
     profileIsSuperAdmin,
@@ -1643,6 +1690,7 @@ function ErpWorkspace() {
 
   // 8. Documentos SUNAT (con control RBAC estricto para evitar exposición a cajeros básicos)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !(visitedTabs.sales_cash || visitedTabs.reports) || !canViewSunatDocs) {
       setSunatDocuments([]);
       return;
@@ -1658,6 +1706,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.sales_cash,
     visitedTabs.reports,
     canViewSunatDocs,
@@ -1668,6 +1717,7 @@ function ErpWorkspace() {
 
   // 9. Movimientos de inventario y transferencias (Inventario / Reportes)
   useEffect(() => {
+    if (isSleeping) return;
     const needMovements =
       workspaceReady &&
       ((Boolean(visitedTabs.inventory) && canViewInventory) ||
@@ -1682,6 +1732,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.inventory,
     visitedTabs.reports,
     canViewInventory,
@@ -1691,6 +1742,7 @@ function ErpWorkspace() {
   ]);
 
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.inventory || !canViewInventory) {
       setTransfers([]);
       return;
@@ -1701,6 +1753,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.inventory,
     canViewInventory,
     profileIsSuperAdmin,
@@ -1709,6 +1762,7 @@ function ErpWorkspace() {
 
   // 10. Compras, Órdenes de Compra, Proveedores y Devoluciones (con control RBAC estricto)
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !(visitedTabs.compras || visitedTabs.reports) || !canViewCompras) {
       setPurchases([]);
       return;
@@ -1719,6 +1773,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.compras,
     visitedTabs.reports,
     canViewCompras,
@@ -1727,6 +1782,7 @@ function ErpWorkspace() {
   ]);
 
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.compras || !canViewCompras) {
       setPurchaseOrders([]);
       return;
@@ -1737,6 +1793,7 @@ function ErpWorkspace() {
     );
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.compras,
     canViewCompras,
     profileIsSuperAdmin,
@@ -1744,6 +1801,7 @@ function ErpWorkspace() {
   ]);
 
   useEffect(() => {
+    if (isSleeping) return;
     if (!workspaceReady || !visitedTabs.compras || !(canViewCompras || canViewInventory)) {
       setSuppliers([]);
       setSupplierReturns([]);
@@ -1759,6 +1817,7 @@ function ErpWorkspace() {
     };
   }, [
     workspaceReady,
+    isSleeping,
     visitedTabs.compras,
     canViewCompras,
     canViewInventory,
@@ -1842,6 +1901,7 @@ function ErpWorkspace() {
         <ErpWorkspaceShell
           onActiveTabChange={handleActiveTabChange}
           onQuickToggleTheme={handleQuickToggleTheme}
+          isSleeping={isSleeping}
           data={{
             roles,
             users,
@@ -1894,6 +1954,13 @@ function ErpWorkspace() {
           </div>
         </div>
       )}
+      <SleepOverlay
+        open={isSleeping}
+        mode={isPosActiveTab ? 'pos' : 'admin'}
+        timeoutMinutes={activeSleepMinutes}
+        userName={profile.fullName}
+        onResume={resumeFromSleep}
+      />
     </UiSettingsProvider>
   );
 }

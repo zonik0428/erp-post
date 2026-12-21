@@ -681,7 +681,9 @@ export function subscribeUiPreferences(
       typeof latestRemote.loginWelcomeText === 'string' ||
       typeof latestRemote.loginWelcomeDynamicGreeting === 'boolean' ||
       typeof latestRemote.loginWelcomeAnimation === 'string' ||
-      typeof latestRemote.loginSupportText === 'string';
+      typeof latestRemote.loginSupportText === 'string' ||
+      typeof latestRemote.sleepPosEnabled === 'boolean' ||
+      typeof latestRemote.sleepAdminEnabled === 'boolean';
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
       writeLoginAppearanceCache(latestRemote);
@@ -3788,6 +3790,30 @@ export async function saveUiPreferences(params: {
     typeof params.prefs.loginSupportText === 'string'
       ? sanitizeLoginSupportText(params.prefs.loginSupportText)
       : DEFAULT_UI_PREFERENCES.loginSupportText || '';
+  const sleepPosEnabled = params.prefs.sleepPosEnabled !== false;
+  const sleepPosMinutes = Math.max(
+    1,
+    Math.min(
+      240,
+      Math.round(
+        typeof params.prefs.sleepPosMinutes === 'number' && Number.isFinite(params.prefs.sleepPosMinutes)
+          ? params.prefs.sleepPosMinutes
+          : (DEFAULT_UI_PREFERENCES.sleepPosMinutes ?? 15)
+      )
+    )
+  );
+  const sleepAdminEnabled = params.prefs.sleepAdminEnabled !== false;
+  const sleepAdminMinutes = Math.max(
+    1,
+    Math.min(
+      240,
+      Math.round(
+        typeof params.prefs.sleepAdminMinutes === 'number' && Number.isFinite(params.prefs.sleepAdminMinutes)
+          ? params.prefs.sleepAdminMinutes
+          : (DEFAULT_UI_PREFERENCES.sleepAdminMinutes ?? 15)
+      )
+    )
+  );
 
   const loginBrandingPayload: LoginAppearanceSettings = {
     loginDesign,
@@ -3831,6 +3857,10 @@ export async function saveUiPreferences(params: {
     loginWelcomeDynamicGreeting,
     loginWelcomeAnimation,
     loginSupportText,
+    sleepPosEnabled,
+    sleepPosMinutes,
+    sleepAdminEnabled,
+    sleepAdminMinutes,
     updatedByUid: effectiveUid,
     updatedAt: serverTimestamp(),
   };
@@ -3899,6 +3929,10 @@ export async function saveUiPreferences(params: {
           loginWelcomeDynamicGreeting,
           loginWelcomeAnimation,
           loginSupportText,
+          sleepPosEnabled,
+          sleepPosMinutes,
+          sleepAdminEnabled,
+          sleepAdminMinutes,
         });
       } catch (secondErr) {
         if (!isFirestorePermissionDenied(secondErr)) {
@@ -3926,6 +3960,10 @@ export async function saveUiPreferences(params: {
           loginWelcomeDynamicGreeting,
           loginWelcomeAnimation,
           loginSupportText,
+          sleepPosEnabled,
+          sleepPosMinutes,
+          sleepAdminEnabled,
+          sleepAdminMinutes,
         });
       }
     }

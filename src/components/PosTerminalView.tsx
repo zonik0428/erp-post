@@ -145,6 +145,7 @@ interface PosTerminalViewProps {
   supervisorPins: SupervisorPin[];
   onExitPos: () => void;
   onGoToCashHistory: () => void;
+  isSleeping?: boolean;
 }
 
 interface CartLine {
@@ -291,6 +292,7 @@ export function PosTerminalView({
   supervisorPins,
   onExitPos,
   onGoToCashHistory,
+  isSleeping = false,
 }: PosTerminalViewProps) {
   const { profile, can, logout } = useAuth();
   const { companySettings, uiPreferences } = useUiSettings();
@@ -469,7 +471,7 @@ export function PosTerminalView({
 
   // Latido de caja cada 5 min y recuperación automática si quedó desconectada tras microcorte
   useEffect(() => {
-    if (!activeSession || !activeRegister || !isOnline) return;
+    if (!activeSession || !activeRegister || !isOnline || isSleeping) return;
     const needsRecover = activeRegister.status === 'disconnected';
     void updateRegisterHeartbeat(activeRegister.id, needsRecover);
     const intervalId = window.setInterval(() => {
@@ -478,7 +480,7 @@ export function PosTerminalView({
       }
     }, 300_000);
     return () => window.clearInterval(intervalId);
-  }, [activeSession?.id, activeRegister?.id, activeRegister?.status, isOnline]);
+  }, [activeSession?.id, activeRegister?.id, activeRegister?.status, isOnline, isSleeping]);
 
   const [reconnectingRegister, setReconnectingRegister] = useState(false);
 
@@ -2036,7 +2038,7 @@ export function PosTerminalView({
   // Atajos de teclado POS personalizables
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (prefsModalOpen || cuadreModalOpen || screenLocked) return;
+      if (prefsModalOpen || cuadreModalOpen || screenLocked || isSleeping) return;
       if (e.key === 'Escape') {
         if (confirmClearCartOpen) {
           e.preventDefault();

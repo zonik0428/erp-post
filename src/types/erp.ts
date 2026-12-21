@@ -1046,6 +1046,10 @@ export interface UiPreferences {
   loginWelcomeDynamicGreeting?: boolean;
   loginWelcomeAnimation?: UiLoginWelcomeAnimation;
   loginSupportText?: string;
+  sleepPosEnabled?: boolean;
+  sleepPosMinutes?: number;
+  sleepAdminEnabled?: boolean;
+  sleepAdminMinutes?: number;
   updatedByUid: string;
   updatedAt?: Timestamp | null;
 }
@@ -1076,6 +1080,10 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   loginWelcomeDynamicGreeting: true,
   loginWelcomeAnimation: 'typing',
   loginSupportText: 'Soporte técnico: Administración General',
+  sleepPosEnabled: true,
+  sleepPosMinutes: 15,
+  sleepAdminEnabled: true,
+  sleepAdminMinutes: 15,
 };
 
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'> = {
