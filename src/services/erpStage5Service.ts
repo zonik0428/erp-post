@@ -40,6 +40,8 @@ import {
   markPosCatalogCacheStale,
   upsertProductsInAllCachedCatalogs,
 } from '../lib/posCatalogCache.ts';
+import { fetchStoredSunatPayloadText } from '../lib/sunatDownloads.ts';
+import { fetchSaleById } from './erpStage4Service.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
@@ -2761,6 +2763,17 @@ export interface SunatServerRucStatus {
   hasSolCreds: boolean;
 }
 
+export interface SunatServerStorageStatus {
+  isPersistentMount: boolean;
+  xmlFiles: number;
+  cdrFiles: number;
+  payloadFiles: number;
+  mediaFiles: number;
+  sunatBytes: number;
+  mediaBytes: number;
+  totalBytes: number;
+}
+
 export interface SunatServerStatus {
   greenterReady: boolean;
   hasCert: boolean;
@@ -2768,6 +2781,7 @@ export interface SunatServerStatus {
   rucMasked: string;
   hasNubefactToken: boolean;
   configuredRucs: SunatServerRucStatus[];
+  storage?: SunatServerStorageStatus;
 }
 
 export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null> {
@@ -2790,6 +2804,19 @@ export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null
             hasSolCreds: Boolean(item.hasSolCreds),
           }))
       : [];
+    const storage =
+      data.storage && typeof data.storage === 'object'
+        ? {
+            isPersistentMount: Boolean(data.storage.isPersistentMount),
+            xmlFiles: Number(data.storage.xmlFiles) || 0,
+            cdrFiles: Number(data.storage.cdrFiles) || 0,
+            payloadFiles: Number(data.storage.payloadFiles) || 0,
+            mediaFiles: Number(data.storage.mediaFiles) || 0,
+            sunatBytes: Number(data.storage.sunatBytes) || 0,
+            mediaBytes: Number(data.storage.mediaBytes) || 0,
+            totalBytes: Number(data.storage.totalBytes) || 0,
+          }
+        : undefined;
     return {
       greenterReady: Boolean(data.greenterReady),
       hasCert: Boolean(data.hasCert),
@@ -2797,10 +2824,62 @@ export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null
       rucMasked: typeof data.rucMasked === 'string' ? data.rucMasked : '',
       hasNubefactToken: Boolean(data.hasNubefactToken),
       configuredRucs,
+      storage,
     };
   } catch {
     return null;
   }
+}
+
+export async function storeSunatPayloadOnServer(baseName: string, jsonText: string): Promise<string> {
+  try {
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) return '';
+    const res = await fetch('/api/sunat/store-payload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ baseName, jsonText }),
+    });
+    if (!res.ok) return '';
+    const body = (await res.json()) as { ok?: boolean; payloadUrl?: string };
+    return body.ok && typeof body.payloadUrl === 'string' && body.payloadUrl.startsWith('/api/sunat/file?')
+      ? body.payloadUrl
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function migrateSunatBlobToServer(params: {
+  kind: 'xml' | 'cdr' | 'payload';
+  baseName: string;
+  content: string;
+}): Promise<{ url: string; bytes: number }> {
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('Sesión expirada. Vuelve a iniciar sesión para migrar.');
+  }
+  const res = await fetch('/api/sunat/migrate-blob', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  let body: { ok?: boolean; url?: string; bytes?: number; error?: string } = {};
+  try {
+    body = (await res.json()) as typeof body;
+  } catch {
+    body = {};
+  }
+  if (!res.ok || !body.ok || typeof body.url !== 'string' || !body.url.startsWith('/api/sunat/file?')) {
+    throw new Error(body.error || `Error guardando ${params.kind.toUpperCase()} en Railway (HTTP ${res.status}).`);
+  }
+  return { url: body.url, bytes: Number(body.bytes) || 0 };
 }
 
 interface SunatProxyEmitResult {
@@ -2810,6 +2889,7 @@ interface SunatProxyEmitResult {
   pdfUrl: string;
   xmlUrl: string;
   cdrUrl: string;
+  payloadUrl: string;
   qrCodeString: string;
   xmlBase64: string;
   cdrBase64: string;
@@ -2832,6 +2912,7 @@ async function sendPayloadToSunatProxy(params: {
       pdfUrl: '',
       xmlUrl: '',
       cdrUrl: '',
+      payloadUrl: '',
       qrCodeString: '',
       xmlBase64: '',
       cdrBase64: '',
@@ -2864,6 +2945,7 @@ async function sendPayloadToSunatProxy(params: {
       pdfUrl?: string;
       xmlUrl?: string;
       cdrUrl?: string;
+      payloadUrl?: string;
       qrCodeString?: string;
       xmlBase64?: string;
       cdrBase64?: string;
@@ -2884,9 +2966,10 @@ async function sendPayloadToSunatProxy(params: {
         pdfUrl: truncate(body.pdfUrl || '', 500),
         xmlUrl: truncate(body.xmlUrl || '', 500),
         cdrUrl: truncate(body.cdrUrl || '', 500),
+        payloadUrl: truncate(body.payloadUrl || '', 500),
         qrCodeString: truncate(body.qrCodeString || '', 600),
-        xmlBase64: (body.xmlBase64 || '').slice(0, 60000),
-        cdrBase64: (body.cdrBase64 || '').slice(0, 40000),
+        xmlBase64: body.xmlUrl ? '' : (body.xmlBase64 || '').slice(0, 60000),
+        cdrBase64: body.cdrUrl ? '' : (body.cdrBase64 || '').slice(0, 40000),
         sunatCode: truncate(body.sunatCode || '0', 16),
       };
     }
@@ -2899,8 +2982,9 @@ async function sendPayloadToSunatProxy(params: {
       pdfUrl: '',
       xmlUrl: truncate(body.xmlUrl || '', 500),
       cdrUrl: '',
+      payloadUrl: truncate(body.payloadUrl || '', 500),
       qrCodeString: truncate(body.qrCodeString || '', 600),
-      xmlBase64: (body.xmlBase64 || '').slice(0, 60000),
+      xmlBase64: body.xmlUrl ? '' : (body.xmlBase64 || '').slice(0, 60000),
       cdrBase64: '',
       sunatCode: truncate(body.sunatCode || '', 16),
     };
@@ -2912,6 +2996,7 @@ async function sendPayloadToSunatProxy(params: {
       pdfUrl: '',
       xmlUrl: '',
       cdrUrl: '',
+      payloadUrl: '',
       qrCodeString: '',
       xmlBase64: '',
       cdrBase64: '',
@@ -3091,6 +3176,7 @@ export async function emitSunatDocumentForSale(params: {
   let pdfUrl = '';
   let xmlUrl = '';
   let cdrUrl = '';
+  let payloadUrl = '';
   let qrCodeString = '';
   let xmlBase64 = '';
   let cdrBase64 = '';
@@ -3110,11 +3196,23 @@ export async function emitSunatDocumentForSale(params: {
     pdfUrl = proxyRes.pdfUrl;
     xmlUrl = proxyRes.xmlUrl;
     cdrUrl = proxyRes.cdrUrl;
+    payloadUrl = proxyRes.payloadUrl;
     qrCodeString = proxyRes.qrCodeString;
     xmlBase64 = proxyRes.xmlBase64;
     cdrBase64 = proxyRes.cdrBase64;
     sunatCode = proxyRes.sunatCode;
   }
+
+  if (!payloadUrl) {
+    payloadUrl = await storeSunatPayloadOnServer(
+      `${effectiveCompany.ruc}-${params.sale.fullNumber}-${Date.now().toString(36)}`,
+      payloadJson
+    );
+  }
+
+  const storedPayloadJson = payloadUrl ? '' : payloadJson;
+  const storedXmlBase64 = xmlUrl ? '' : xmlBase64;
+  const storedCdrBase64 = cdrUrl ? '' : cdrBase64;
 
   try {
     await setDoc(ref, {
@@ -3134,13 +3232,14 @@ export async function emitSunatDocumentForSale(params: {
       pseStatus,
       pseMessage: truncate(pseMessage, 300),
       pseHash,
-      psePayloadJson: payloadJson,
+      psePayloadJson: storedPayloadJson,
       pdfUrl,
       xmlUrl,
       cdrUrl,
+      ...(payloadUrl ? { payloadUrl } : {}),
       qrCodeString,
-      xmlBase64,
-      cdrBase64,
+      xmlBase64: storedXmlBase64,
+      cdrBase64: storedCdrBase64,
       sunatCode,
       emitterRuc: effectiveCompany.ruc,
       emitterBusinessName: truncate(effectiveCompany.businessName, 160),
@@ -3171,13 +3270,14 @@ export async function emitSunatDocumentForSale(params: {
       pseStatus,
       pseMessage,
       pseHash,
-      psePayloadJson: payloadJson,
+      psePayloadJson: storedPayloadJson,
       pdfUrl,
       xmlUrl,
       cdrUrl,
+      ...(payloadUrl ? { payloadUrl } : {}),
       qrCodeString,
-      xmlBase64,
-      cdrBase64,
+      xmlBase64: storedXmlBase64,
+      cdrBase64: storedCdrBase64,
       sunatCode,
       emitterRuc: effectiveCompany.ruc,
       emitterBusinessName: truncate(effectiveCompany.businessName, 160),
@@ -3200,7 +3300,13 @@ export async function resendSunatDocument(params: {
   branch?: Branch | null;
   actorUid: string;
   actorName: string;
-}): Promise<{ pseStatus: SunatPseStatus; pseMessage: string }> {
+}): Promise<{
+  pseStatus: SunatPseStatus;
+  pseMessage: string;
+  xmlUrl?: string;
+  cdrUrl?: string;
+  payloadUrl?: string;
+}> {
   const effectiveCompany = resolveBranchFiscalCompany(params.branch, params.company);
   const fallbackHash =
     params.docRecord.pseHash ||
@@ -3214,21 +3320,57 @@ export async function resendSunatDocument(params: {
   let pdfUrl = params.docRecord.pdfUrl || '';
   let xmlUrl = params.docRecord.xmlUrl || '';
   let cdrUrl = params.docRecord.cdrUrl || '';
+  let payloadUrl = params.docRecord.payloadUrl || '';
   let qrCodeString = params.docRecord.qrCodeString || '';
-  let xmlBase64 = params.docRecord.xmlBase64 || '';
-  let cdrBase64 = params.docRecord.cdrBase64 || '';
+  let xmlBase64 = xmlUrl ? '' : params.docRecord.xmlBase64 || '';
+  let cdrBase64 = cdrUrl ? '' : params.docRecord.cdrBase64 || '';
   let sunatCode = params.docRecord.sunatCode || '';
 
   if (shouldTransmitToExternalPse(effectiveCompany)) {
-    let payloadObj: Record<string, unknown>;
-    try {
-      payloadObj = JSON.parse(params.docRecord.psePayloadJson) as Record<string, unknown>;
-    } catch {
-      throw new Error('El JSON guardado de este comprobante no es válido para reenviar.');
+    let resolvedPayloadJson = (params.docRecord.psePayloadJson || '').trim();
+    if (!resolvedPayloadJson && payloadUrl) {
+      try {
+        resolvedPayloadJson = await fetchStoredSunatPayloadText(payloadUrl);
+      } catch {
+        resolvedPayloadJson = '';
+      }
+    }
+
+    let payloadObj: Record<string, unknown> | null = null;
+    if (resolvedPayloadJson) {
+      try {
+        payloadObj = JSON.parse(resolvedPayloadJson) as Record<string, unknown>;
+      } catch {
+        payloadObj = null;
+      }
+    }
+
+    if (!payloadObj && params.docRecord.saleId && params.docRecord.documentType !== 'nota_credito') {
+      const linkedSale = await fetchSaleById(params.docRecord.saleId);
+      if (linkedSale) {
+        payloadObj = buildNubefactPayload({
+          company: effectiveCompany,
+          documentType: params.docRecord.documentType,
+          series: params.docRecord.series,
+          correlative: params.docRecord.correlative,
+          customerDocType: linkedSale.customerDocType,
+          customerDocNumber: linkedSale.customerDocNumber,
+          customerName: linkedSale.customerName,
+          items: linkedSale.items,
+          total: linkedSale.total,
+          taxTotal: linkedSale.taxTotal,
+          notes: linkedSale.notes,
+        });
+        resolvedPayloadJson = JSON.stringify(payloadObj, null, 2);
+      }
+    }
+
+    if (!payloadObj) {
+      throw new Error('No se encontró el JSON guardado de este comprobante para reenviar.');
     }
 
     const directPayload = buildDirectPayloadFromStoredJson(
-      params.docRecord.psePayloadJson,
+      resolvedPayloadJson,
       params.docRecord,
       effectiveCompany
     );
@@ -3244,11 +3386,20 @@ export async function resendSunatDocument(params: {
     pseMessage = proxyRes.pseMessage;
     pseHash = proxyRes.pseHash;
     if (proxyRes.pdfUrl) pdfUrl = proxyRes.pdfUrl;
-    if (proxyRes.xmlUrl) xmlUrl = proxyRes.xmlUrl;
-    if (proxyRes.cdrUrl) cdrUrl = proxyRes.cdrUrl;
+    if (proxyRes.xmlUrl) {
+      xmlUrl = proxyRes.xmlUrl;
+      xmlBase64 = '';
+    } else if (proxyRes.xmlBase64) {
+      xmlBase64 = proxyRes.xmlBase64;
+    }
+    if (proxyRes.cdrUrl) {
+      cdrUrl = proxyRes.cdrUrl;
+      cdrBase64 = '';
+    } else if (proxyRes.cdrBase64) {
+      cdrBase64 = proxyRes.cdrBase64;
+    }
+    if (proxyRes.payloadUrl) payloadUrl = proxyRes.payloadUrl;
     if (proxyRes.qrCodeString) qrCodeString = proxyRes.qrCodeString;
-    if (proxyRes.xmlBase64) xmlBase64 = proxyRes.xmlBase64;
-    if (proxyRes.cdrBase64) cdrBase64 = proxyRes.cdrBase64;
     if (proxyRes.sunatCode) sunatCode = proxyRes.sunatCode;
   }
 
@@ -3260,6 +3411,7 @@ export async function resendSunatDocument(params: {
       pdfUrl,
       xmlUrl,
       cdrUrl,
+      ...(payloadUrl ? { payloadUrl, psePayloadJson: '' } : {}),
       qrCodeString,
       xmlBase64,
       cdrBase64,
@@ -3283,7 +3435,13 @@ export async function resendSunatDocument(params: {
       summary: `Reenvío SUNAT de ${params.docRecord.fullNumber} (${effectiveCompany.ruc}): ${pseStatus}.`,
     });
 
-    return { pseStatus, pseMessage };
+    return {
+      pseStatus,
+      pseMessage,
+      ...(xmlUrl ? { xmlUrl } : {}),
+      ...(cdrUrl ? { cdrUrl } : {}),
+      ...(payloadUrl ? { payloadUrl } : {}),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `sunat_documents/${params.docRecord.id}`);
   }
@@ -3548,7 +3706,7 @@ export async function issueSunatCreditNote(params: {
         pseStatus: finalPseStatus,
         pseMessage: finalPseMessage,
         pseHash: preHash,
-        psePayloadJson: JSON.stringify(payloadObj, null, 2).slice(0, 19800),
+        psePayloadJson: '',
         pdfUrl: '',
         xmlUrl: '',
         cdrUrl: '',
@@ -3568,29 +3726,48 @@ export async function issueSunatCreditNote(params: {
       });
     });
 
-    if (ncPayloadObj && shouldTransmitToExternalPse(effectiveCompany)) {
-      const proxyRes = await sendPayloadToSunatProxy({
-        provider: effectiveCompany.pseProvider,
-        endpointUrl: effectiveCompany.pseEndpointUrl,
-        payloadObj: ncPayloadObj,
-        directPayload: ncDirectPayload || undefined,
-        fallbackHash: preHash,
-      });
-      finalPseStatus = proxyRes.pseStatus;
-      finalPseMessage = proxyRes.pseMessage;
-      await updateDoc(ncRef, {
-        pseStatus: proxyRes.pseStatus,
-        pseMessage: truncate(proxyRes.pseMessage, 300),
-        pseHash: proxyRes.pseHash,
-        pdfUrl: proxyRes.pdfUrl,
-        xmlUrl: proxyRes.xmlUrl,
-        cdrUrl: proxyRes.cdrUrl,
-        qrCodeString: proxyRes.qrCodeString,
-        xmlBase64: proxyRes.xmlBase64,
-        cdrBase64: proxyRes.cdrBase64,
-        sunatCode: proxyRes.sunatCode,
-        updatedAt: serverTimestamp(),
-      });
+    if (ncPayloadObj) {
+      const ncPayloadJson = JSON.stringify(ncPayloadObj, null, 2).slice(0, 19800);
+      if (shouldTransmitToExternalPse(effectiveCompany)) {
+        const proxyRes = await sendPayloadToSunatProxy({
+          provider: effectiveCompany.pseProvider,
+          endpointUrl: effectiveCompany.pseEndpointUrl,
+          payloadObj: ncPayloadObj,
+          directPayload: ncDirectPayload || undefined,
+          fallbackHash: preHash,
+        });
+        finalPseStatus = proxyRes.pseStatus;
+        finalPseMessage = proxyRes.pseMessage;
+        const ncPayloadUrl =
+          proxyRes.payloadUrl ||
+          (await storeSunatPayloadOnServer(
+            `${effectiveCompany.ruc}-${ncFullNumber}-${Date.now().toString(36)}`,
+            ncPayloadJson
+          ));
+        await updateDoc(ncRef, {
+          pseStatus: proxyRes.pseStatus,
+          pseMessage: truncate(proxyRes.pseMessage, 300),
+          pseHash: proxyRes.pseHash,
+          pdfUrl: proxyRes.pdfUrl,
+          xmlUrl: proxyRes.xmlUrl,
+          cdrUrl: proxyRes.cdrUrl,
+          ...(ncPayloadUrl ? { payloadUrl: ncPayloadUrl, psePayloadJson: '' } : { psePayloadJson: ncPayloadJson }),
+          qrCodeString: proxyRes.qrCodeString,
+          xmlBase64: proxyRes.xmlUrl ? '' : proxyRes.xmlBase64,
+          cdrBase64: proxyRes.cdrUrl ? '' : proxyRes.cdrBase64,
+          sunatCode: proxyRes.sunatCode,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const ncPayloadUrl = await storeSunatPayloadOnServer(
+          `${effectiveCompany.ruc}-${ncFullNumber}-${Date.now().toString(36)}`,
+          ncPayloadJson
+        );
+        await updateDoc(ncRef, {
+          ...(ncPayloadUrl ? { payloadUrl: ncPayloadUrl, psePayloadJson: '' } : { psePayloadJson: ncPayloadJson }),
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
     await recordAuditLog({

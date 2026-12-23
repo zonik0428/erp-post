@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   CreditCard,
   FileCode2,
+  HardDrive,
   Image as ImageIcon,
   Laptop,
   LayoutGrid,
@@ -38,6 +39,11 @@ import {
 } from '../context/UiSettingsContext.tsx';
 import { extractReadableError } from '../lib/firestoreErrors.ts';
 import { isDisplayableProductImage, uploadImageAsset } from '../lib/imageUtils.ts';
+import {
+  migrateLegacyBase64ImagesToRailway,
+  migrateLegacySunatBlobsToRailway,
+  type RailwayMigrationProgress,
+} from '../lib/railwayStorageMigration.ts';
 import {
   DEFAULT_LOGIN_SUPPORT_TEXT,
   DEFAULT_LOGIN_WELCOME_TEXT,
@@ -195,6 +201,12 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
+  const [sunatMigrationRunning, setSunatMigrationRunning] = useState(false);
+  const [sunatMigrationProgress, setSunatMigrationProgress] =
+    useState<RailwayMigrationProgress | null>(null);
+  const [imageMigrationRunning, setImageMigrationRunning] = useState(false);
+  const [imageMigrationProgress, setImageMigrationProgress] =
+    useState<RailwayMigrationProgress | null>(null);
 
   const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const selectedBranch = useMemo(
@@ -3607,6 +3619,180 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             </button>
           </div>
         </form>
+      )}
+
+      {section === 'pse_sunat' && (
+        <div
+          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-4 text-xs max-w-3xl`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-slate-700" />
+              <div>
+                <h3 className="font-semibold text-slate-900">
+                  Almacenamiento Persistente en Railway (XML, CDR, JSON e imágenes)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Los archivos pesados viven en Railway y solo se descargan cuando alguien pulsa descargar.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshServerStatus()}
+              disabled={loadingStatus}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingStatus ? 'animate-spin' : ''}`} />
+              Actualizar uso
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+            <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">Volumen</span>
+              <span
+                className={`font-semibold ${
+                  serverStatus?.storage?.isPersistentMount ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {serverStatus === null
+                  ? 'Verificando...'
+                  : serverStatus.storage?.isPersistentMount
+                    ? 'Persistente activo'
+                    : 'Modo local'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">XML / CDR</span>
+              <span className="font-semibold text-slate-800">
+                {serverStatus?.storage
+                  ? `${serverStatus.storage.xmlFiles} XML · ${serverStatus.storage.cdrFiles} CDR`
+                  : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">JSON / Imágenes</span>
+              <span className="font-semibold text-slate-800">
+                {serverStatus?.storage
+                  ? `${serverStatus.storage.payloadFiles} JSON · ${serverStatus.storage.mediaFiles} img`
+                  : '—'}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200">
+              <span className="text-slate-500 block">Espacio usado</span>
+              <span className="font-semibold text-slate-800">
+                {serverStatus?.storage
+                  ? `${(serverStatus.storage.totalBytes / (1024 * 1024)).toFixed(2)} MB`
+                  : '—'}
+              </span>
+            </div>
+          </div>
+
+          {profile?.isSuperAdmin ? (
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <p className="text-[11px] text-slate-600 leading-relaxed">
+                Herramientas seguras de migración (uso único): mueven datos antiguos guardados dentro de
+                Firestore hacia el disco persistente de Railway, <strong>verifican que se puedan descargar</strong>{' '}
+                y recién después limpian Firestore para reducir tu consumo de transferencia.
+              </p>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={sunatMigrationRunning || imageMigrationRunning}
+                  onClick={async () => {
+                    setSunatMigrationRunning(true);
+                    setFeedback(null);
+                    try {
+                      const res = await migrateLegacySunatBlobsToRailway((p) =>
+                        setSunatMigrationProgress(p)
+                      );
+                      void refreshServerStatus();
+                      setFeedback({
+                        type: res.failed > 0 ? 'err' : 'ok',
+                        text: `${res.label} Liberados ~${(res.freedBytes / 1024).toFixed(1)} KB de Firestore.${res.failed > 0 ? ` (${res.failed} con error: ${res.lastError || ''})` : ''}`,
+                      });
+                    } catch (err) {
+                      setFeedback({ type: 'err', text: extractReadableError(err) });
+                    } finally {
+                      setSunatMigrationRunning(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  {sunatMigrationRunning
+                    ? 'Migrando SUNAT...'
+                    : 'Migrar XML / CDR / JSON antiguos'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={imageMigrationRunning || sunatMigrationRunning}
+                  onClick={async () => {
+                    setImageMigrationRunning(true);
+                    setFeedback(null);
+                    try {
+                      const res = await migrateLegacyBase64ImagesToRailway((p) =>
+                        setImageMigrationProgress(p)
+                      );
+                      void refreshServerStatus();
+                      setFeedback({
+                        type: res.failed > 0 ? 'err' : 'ok',
+                        text: `${res.label} Liberados ~${(res.freedBytes / 1024).toFixed(1)} KB de Firestore.${res.failed > 0 ? ` (${res.failed} con error: ${res.lastError || ''})` : ''}`,
+                      });
+                    } catch (err) {
+                      setFeedback({ type: 'err', text: extractReadableError(err) });
+                    } finally {
+                      setImageMigrationRunning(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  {imageMigrationRunning
+                    ? 'Migrando imágenes...'
+                    : 'Migrar imágenes y logos base64'}
+                </button>
+              </div>
+
+              {sunatMigrationProgress && (
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-700 space-y-0.5">
+                  <p className="font-medium">{sunatMigrationProgress.label}</p>
+                  <p className="text-slate-500">
+                    Revisados: {sunatMigrationProgress.processed} · Migrados:{' '}
+                    {sunatMigrationProgress.migrated} · Ya ligeros:{' '}
+                    {sunatMigrationProgress.skipped} · Errores: {sunatMigrationProgress.failed} ·
+                    Liberado: {(sunatMigrationProgress.freedBytes / 1024).toFixed(1)} KB
+                  </p>
+                  {sunatMigrationProgress.lastError && (
+                    <p className="text-rose-700">{sunatMigrationProgress.lastError}</p>
+                  )}
+                </div>
+              )}
+
+              {imageMigrationProgress && (
+                <div className="p-2.5 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-700 space-y-0.5">
+                  <p className="font-medium">{imageMigrationProgress.label}</p>
+                  <p className="text-slate-500">
+                    Revisados: {imageMigrationProgress.processed} · Migrados:{' '}
+                    {imageMigrationProgress.migrated} · Ya ligeros:{' '}
+                    {imageMigrationProgress.skipped} · Errores: {imageMigrationProgress.failed} ·
+                    Liberado: {(imageMigrationProgress.freedBytes / 1024).toFixed(1)} KB
+                  </p>
+                  {imageMigrationProgress.lastError && (
+                    <p className="text-rose-700">{imageMigrationProgress.lastError}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+              Solo el administrador principal puede ejecutar la migración de archivos históricos.
+            </p>
+          )}
+        </div>
       )}
     </div>
   );

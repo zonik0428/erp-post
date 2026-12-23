@@ -955,6 +955,7 @@ export interface SunatDocumentRecord {
   pdfUrl?: string;
   xmlUrl?: string;
   cdrUrl?: string;
+  payloadUrl?: string;
   qrCodeString?: string;
   xmlBase64?: string;
   cdrBase64?: string;

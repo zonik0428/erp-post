@@ -699,6 +699,7 @@
         "pdfUrl": { "type": "string", "maxLength": 500 },
         "xmlUrl": { "type": "string", "maxLength": 500 },
         "cdrUrl": { "type": "string", "maxLength": 500 },
+        "payloadUrl": { "type": "string", "maxLength": 500 },
         "qrCodeString": { "type": "string", "maxLength": 600 },
         "xmlBase64": { "type": "string", "maxLength": 60000 },
         "cdrBase64": { "type": "string", "maxLength": 40000 },

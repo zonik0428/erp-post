@@ -38,8 +38,10 @@ import { normalizeSearchText, tokenizeSearchQuery } from '../lib/productSearch.t
 import {
   buildFallbackSunatQrString,
   downloadStoredSunatFile,
+  downloadTextAsJson,
   downloadXmlFromGzipBase64,
   downloadZipFromBase64,
+  fetchStoredSunatPayloadText,
 } from '../lib/sunatDownloads.ts';
 import { downloadReceiptPdf } from '../lib/pdfDownloads.ts';
 import { CashSessionReportModal } from './CashSessionReportModal.tsx';
@@ -53,6 +55,7 @@ import {
   fetchCashMovementsBySessionId,
   fetchCashMovementsPage,
   fetchCustomersPage,
+  fetchSaleById,
   fetchSalesBySessionId,
   fetchSalesPage,
   getCollectionCountScoped,
@@ -250,7 +253,11 @@ export function CashControlSalesView({
     return 'clientes';
   });
   const [inspectJsonDoc, setInspectJsonDoc] = useState<SunatDocumentRecord | null>(null);
+  const [inspectJsonText, setInspectJsonText] = useState('');
+  const [inspectJsonLoading, setInspectJsonLoading] = useState(false);
+  const [inspectJsonError, setInspectJsonError] = useState<string | null>(null);
   const [previewSunatDoc, setPreviewSunatDoc] = useState<SunatDocumentRecord | null>(null);
+  const [previewLinkedSale, setPreviewLinkedSale] = useState<SaleRecord | null>(null);
   const [ncSaleTarget, setNcSaleTarget] = useState<SaleRecord | null>(null);
   const [ncSeriesId, setNcSeriesId] = useState('');
   const [ncReason, setNcReason] = useState('');
@@ -264,6 +271,81 @@ export function CashControlSalesView({
     accepted: number;
     failed: number;
   } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!inspectJsonDoc) {
+      setInspectJsonText('');
+      setInspectJsonLoading(false);
+      setInspectJsonError(null);
+      return;
+    }
+    if (inspectJsonDoc.psePayloadJson && inspectJsonDoc.psePayloadJson.trim()) {
+      setInspectJsonText(inspectJsonDoc.psePayloadJson);
+      setInspectJsonLoading(false);
+      setInspectJsonError(null);
+      return;
+    }
+    if (inspectJsonDoc.payloadUrl && inspectJsonDoc.payloadUrl.startsWith('/api/sunat/file?')) {
+      setInspectJsonText('');
+      setInspectJsonLoading(true);
+      setInspectJsonError(null);
+      void fetchStoredSunatPayloadText(inspectJsonDoc.payloadUrl)
+        .then((text) => {
+          if (!cancelled) {
+            setInspectJsonText(text);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setInspectJsonError(extractReadableError(err));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setInspectJsonLoading(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    setInspectJsonText('');
+    setInspectJsonLoading(false);
+    setInspectJsonError('Este comprobante no tiene archivo JSON asociado.');
+  }, [inspectJsonDoc]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!previewSunatDoc) {
+      setPreviewLinkedSale(null);
+      return;
+    }
+    const existing = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+    if (existing) {
+      setPreviewLinkedSale(existing);
+      return;
+    }
+    if (!previewSunatDoc.saleId) {
+      setPreviewLinkedSale(null);
+      return;
+    }
+    setPreviewLinkedSale(null);
+    void fetchSaleById(previewSunatDoc.saleId)
+      .then((sale) => {
+        if (!cancelled) {
+          setPreviewLinkedSale(sale);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPreviewLinkedSale(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewSunatDoc]);
 
   // Filtros de turnos
   const [sessionSearch, setSessionSearch] = useState('');
@@ -3101,7 +3183,14 @@ export function CashControlSalesView({
                           setSunatQueryResults((prev) =>
                             prev.map((x) =>
                               x.id === docItem.id
-                                ? { ...x, pseStatus: res.pseStatus, pseMessage: res.pseMessage }
+                                ? {
+                                    ...x,
+                                    pseStatus: res.pseStatus,
+                                    pseMessage: res.pseMessage,
+                                    ...(res.xmlUrl ? { xmlUrl: res.xmlUrl, xmlBase64: '' } : {}),
+                                    ...(res.cdrUrl ? { cdrUrl: res.cdrUrl, cdrBase64: '' } : {}),
+                                    ...(res.payloadUrl ? { payloadUrl: res.payloadUrl, psePayloadJson: '' } : {}),
+                                  }
                                 : x
                             )
                           );
@@ -3762,7 +3851,14 @@ export function CashControlSalesView({
                                     setSunatQueryResults((prev) =>
                                       prev.map((x) =>
                                         x.id === d.id
-                                          ? { ...x, pseStatus: res.pseStatus, pseMessage: res.pseMessage }
+                                          ? {
+                                              ...x,
+                                              pseStatus: res.pseStatus,
+                                              pseMessage: res.pseMessage,
+                                              ...(res.xmlUrl ? { xmlUrl: res.xmlUrl, xmlBase64: '' } : {}),
+                                              ...(res.cdrUrl ? { cdrUrl: res.cdrUrl, cdrBase64: '' } : {}),
+                                              ...(res.payloadUrl ? { payloadUrl: res.payloadUrl, psePayloadJson: '' } : {}),
+                                            }
                                           : x
                                       )
                                     );
@@ -4736,7 +4832,8 @@ export function CashControlSalesView({
             </div>
 
             {(() => {
-              const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+              const linkedSale =
+                allSales.find((s) => s.id === previewSunatDoc.saleId) || previewLinkedSale || null;
               const resolvedDoc = resolveCompanyForBranch(previewSunatDoc.branchId, previewSunatDoc.branchCode).company;
               const docRuc = previewSunatDoc.emitterRuc || resolvedDoc.ruc;
               const docDisplayName =
@@ -4901,7 +4998,8 @@ export function CashControlSalesView({
               <button
                 type="button"
                 onClick={() => {
-                  const linkedSale = allSales.find((s) => s.id === previewSunatDoc.saleId) || null;
+                  const linkedSale =
+                    allSales.find((s) => s.id === previewSunatDoc.saleId) || previewLinkedSale || null;
                   const resolvedDoc = resolveCompanyForBranch(
                     previewSunatDoc.branchId,
                     previewSunatDoc.branchCode
@@ -5186,22 +5284,28 @@ export function CashControlSalesView({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <pre className="max-h-80 overflow-auto rounded-lg bg-slate-50 border border-slate-200 p-3 font-mono text-[11px] text-slate-800">
-              {inspectJsonDoc.psePayloadJson}
-            </pre>
+            {inspectJsonLoading ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-600 rounded-lg bg-slate-50 border border-slate-200">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Descargando JSON desde Railway...
+              </div>
+            ) : inspectJsonError ? (
+              <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+                {inspectJsonError}
+              </div>
+            ) : (
+              <pre className="max-h-80 overflow-auto rounded-lg bg-slate-50 border border-slate-200 p-3 font-mono text-[11px] text-slate-800">
+                {inspectJsonText}
+              </pre>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={inspectJsonLoading || !inspectJsonText}
                 onClick={() => {
-                  const blob = new Blob([inspectJsonDoc.psePayloadJson], { type: 'application/json' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `${inspectJsonDoc.fullNumber}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
+                  downloadTextAsJson(inspectJsonText, `${inspectJsonDoc.fullNumber}.json`);
                 }}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
                 Descargar JSON
               </button>

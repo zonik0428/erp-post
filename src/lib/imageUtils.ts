@@ -76,6 +76,37 @@ export async function compressImageFileToDataUrl(
   }
 }
 
+export async function uploadDataUrlToMediaServer(params: {
+  dataUrl: string;
+  folder: MediaAssetFolder;
+}): Promise<string> {
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('Sesión expirada. Vuelve a iniciar sesión para subir la imagen.');
+  }
+  const resp = await fetch('/api/media/upload', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      folder: params.folder,
+      dataUrl: params.dataUrl,
+    }),
+  });
+  let parsed: { ok?: boolean; url?: string; error?: string } = {};
+  try {
+    parsed = (await resp.json()) as typeof parsed;
+  } catch {
+    parsed = {};
+  }
+  if (!resp.ok || !parsed.ok || typeof parsed.url !== 'string' || !isSafeStoredMediaPath(parsed.url)) {
+    throw new Error(parsed.error || `No se pudo subir la imagen a Railway (HTTP ${resp.status}).`);
+  }
+  return parsed.url;
+}
+
 export async function uploadImageAsset(params: {
   file: File;
   folder: MediaAssetFolder;
@@ -95,31 +126,20 @@ export async function uploadImageAsset(params: {
     params.maxUploadLength ?? defaultUploadLen
   );
 
-  try {
-    const idToken = await auth.currentUser?.getIdToken();
-    if (idToken) {
-      const resp = await fetch('/api/media/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          folder: params.folder,
-          dataUrl: highResDataUrl,
-        }),
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await uploadDataUrlToMediaServer({
+        dataUrl: highResDataUrl,
+        folder: params.folder,
       });
-      if (resp.ok) {
-        const parsed = (await resp.json()) as { ok?: boolean; url?: string };
-        if (parsed.ok && typeof parsed.url === 'string' && isSafeStoredMediaPath(parsed.url)) {
-          return parsed.url;
-        }
+    } catch {
+      if (attempt === 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
       }
     }
-  } catch {
-    // Fallback automático a DataURL compacto si el endpoint de medios no responde
   }
 
+  console.warn('No se pudo subir la imagen a Railway; usando respaldo temporal en línea.');
   if (highResDataUrl.length <= defaultFallbackLen) {
     return highResDataUrl;
   }

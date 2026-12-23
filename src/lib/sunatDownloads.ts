@@ -83,6 +83,50 @@ export async function downloadStoredSunatFile(
   triggerBlobDownload(new Blob([bytes], { type: 'application/zip' }), filename);
 }
 
+export async function fetchStoredSunatPayloadText(url: string): Promise<string> {
+  if (!url.startsWith('/api/sunat/file?')) {
+    throw new Error('Ruta de payload SUNAT inválida.');
+  }
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('Sesión expirada. Vuelve a iniciar sesión para ver este JSON.');
+  }
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!resp.ok) {
+    throw new Error('No se pudo cargar el JSON del comprobante desde Railway.');
+  }
+  return await resp.text();
+}
+
+export async function verifyStoredSunatFileBytes(url: string): Promise<number> {
+  if (!url.startsWith('/api/sunat/file?')) {
+    throw new Error('Ruta de archivo SUNAT inválida.');
+  }
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('Sesión expirada.');
+  }
+  const resp = await fetch(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!resp.ok) {
+    throw new Error(`No se pudo verificar el archivo en Railway (HTTP ${resp.status}).`);
+  }
+  const buf = await resp.arrayBuffer();
+  if (buf.byteLength <= 0) {
+    throw new Error('El archivo verificado en Railway está vacío.');
+  }
+  return buf.byteLength;
+}
+
+export function downloadTextAsJson(text: string, filename: string): void {
+  triggerBlobDownload(new Blob([text], { type: 'application/json;charset=utf-8' }), filename);
+}
+
 function toYmdLima(ts?: Timestamp | null): string {
   try {
     const date = ts ? ts.toDate() : new Date();

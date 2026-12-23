@@ -2594,6 +2594,18 @@ export async function fetchSalesSnapshotOnce(
   return page.items;
 }
 
+export async function fetchSaleById(saleId: string): Promise<SaleRecord | null> {
+  const cleanId = saleId.trim();
+  if (!cleanId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'sales', cleanId));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<SaleRecord, 'id'>) };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `sales/${cleanId}`);
+  }
+}
+
 export async function fetchCustomersSnapshotOnce(
   isAdminUser: boolean,
   maxItems = 250

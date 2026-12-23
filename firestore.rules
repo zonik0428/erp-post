@@ -585,7 +585,7 @@ service cloud.firestore {
       allow create: if docId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
         (isAdmin() || (hasBranch(request.resource.data.branchCode) && (hasPerms('facturacion_sunat', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear'])))) &&
         request.resource.data.keys().hasAll(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
-        request.resource.data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['saleId', 'branchId', 'branchCode', 'documentType', 'series', 'correlative', 'fullNumber', 'customerDocType', 'customerDocNumber', 'customerName', 'total', 'taxTotal', 'pseProvider', 'pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'payloadUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'relatedFullNumber', 'creditNoteReason', 'restocked', 'actorUid', 'actorName', 'createdAt', 'updatedAt']) &&
         request.resource.data.documentType in ['boleta', 'factura', 'nota_credito'] &&
         request.resource.data.pseStatus in ['pending_send', 'sent_accepted', 'observed', 'rejected', 'voided_communicated'] &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
@@ -593,7 +593,7 @@ service cloud.firestore {
         (isAdmin() || (hasBranch(resource.data.branchCode) && hasPerms('facturacion_sunat', ['crear', 'editar', 'anular']))) &&
         request.resource.data.pseStatus in ['pending_send', 'sent_accepted', 'observed', 'rejected', 'voided_communicated'] &&
         request.resource.data.updatedAt == request.time &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'updatedAt']);
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pseStatus', 'pseMessage', 'pseHash', 'psePayloadJson', 'pdfUrl', 'xmlUrl', 'cdrUrl', 'payloadUrl', 'qrCodeString', 'xmlBase64', 'cdrBase64', 'sunatCode', 'emitterRuc', 'emitterBusinessName', 'updatedAt']);
       allow delete: if false;
     }
 
