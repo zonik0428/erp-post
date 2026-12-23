@@ -116,9 +116,6 @@ export async function uploadImageAsset(params: {
 }): Promise<string> {
   const defaultDim = params.folder === 'login' ? 1440 : 640;
   const defaultUploadLen = params.folder === 'login' ? 420000 : 240000;
-  const defaultFallbackLen =
-    params.fallbackMaxLength ??
-    (params.folder === 'login' ? 80000 : params.folder === 'logos' ? 48000 : MAX_FIRESTORE_IMAGE_DATA_URL_LENGTH);
 
   const highResDataUrl = await compressImageFileToDataUrl(
     params.file,
@@ -126,28 +123,26 @@ export async function uploadImageAsset(params: {
     params.maxUploadLength ?? defaultUploadLen
   );
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       return await uploadDataUrlToMediaServer({
         dataUrl: highResDataUrl,
         folder: params.folder,
       });
-    } catch {
-      if (attempt === 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, 250));
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350 * (attempt + 1)));
       }
     }
   }
 
-  console.warn('No se pudo subir la imagen a Railway; usando respaldo temporal en línea.');
-  if (highResDataUrl.length <= defaultFallbackLen) {
-    return highResDataUrl;
-  }
-
-  return compressImageFileToDataUrl(
-    params.file,
-    params.folder === 'login' ? 900 : params.folder === 'logos' ? 420 : 320,
-    defaultFallbackLen
+  const reason = lastErr instanceof Error ? lastErr.message : '';
+  throw new Error(
+    reason
+      ? `No se pudo subir la imagen a Railway: ${reason}`
+      : 'No se pudo subir la imagen a Railway. Verifica tu conexión e intenta nuevamente.'
   );
 }
 

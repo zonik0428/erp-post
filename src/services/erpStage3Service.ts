@@ -113,11 +113,8 @@ export function normalizeSafeImageUrl(raw: string): string {
   if (isSafeStoredMediaPath(trimmed)) {
     return trimmed;
   }
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
-    if (trimmed.length > 60000) {
-      throw new Error('La imagen seleccionada supera el tamaño máximo permitido.');
-    }
-    return trimmed;
+  if (/^data:image\//i.test(trimmed)) {
+    throw new Error('Las imágenes deben subirse al servidor (Railway) y no guardarse como texto en la base de datos.');
   }
   try {
     const parsed = new URL(trimmed);
@@ -5256,8 +5253,8 @@ export async function updateProductImageUrl(params: {
   imageUrl: string;
 }): Promise<Product> {
   const cleanUrl = (params.imageUrl || '').trim();
-  if (cleanUrl && (cleanUrl.length > 60000 || !isSafeStoredMediaPath(cleanUrl))) {
-    throw new Error('La imagen seleccionada no es válida o supera el tamaño permitido.');
+  if (cleanUrl && (cleanUrl.length > 500 || /^data:image\//i.test(cleanUrl) || !isSafeStoredMediaPath(cleanUrl))) {
+    throw new Error('La imagen seleccionada debe estar almacenada en Railway.');
   }
   const prodRef = doc(db, 'products', params.product.id);
   try {

@@ -3852,7 +3852,13 @@ export async function saveCompanySettings(params: {
       phone: truncate(params.settings.phone, 30),
       email: truncate(params.settings.email, 160),
       ticketFooter: truncate(params.settings.ticketFooter, 300),
-      logoUrl: truncate(params.settings.logoUrl, 60000),
+      logoUrl: (() => {
+        const cleanLogo = (params.settings.logoUrl || '').trim();
+        if (/^data:image\//i.test(cleanLogo)) {
+          throw new Error('El logo debe subirse al servidor (Railway) y no guardarse en base64.');
+        }
+        return truncate(cleanLogo, 500);
+      })(),
       ticketTemplate: params.settings.ticketTemplate || 'classic',
       ticketPaperSize: params.settings.ticketPaperSize || '80mm',
       cardSurchargeEnabled,
@@ -3974,10 +3980,14 @@ export async function saveBranchCompanyAndTicket(params: {
   const cleanEmail = truncate(params.email, 160);
   const cleanEstCode = (params.sunatEstablishmentCode || '0000').replace(/\D/g, '').slice(0, 8) || '0000';
   const cleanFooter = truncate(params.ticketFooter, 300);
-  const resolvedLogoUrl =
+  const rawLogoCandidate =
     params.logoUrl !== undefined
-      ? truncate(params.logoUrl, 60000)
-      : truncate(params.branch.logoUrl || params.globalCompanyForMainSync?.logoUrl || '', 60000);
+      ? params.logoUrl.trim()
+      : (params.branch.logoUrl || params.globalCompanyForMainSync?.logoUrl || '').trim();
+  if (/^data:image\//i.test(rawLogoCandidate)) {
+    throw new Error('El logo debe subirse al servidor (Railway) y no guardarse en base64.');
+  }
+  const resolvedLogoUrl = truncate(rawLogoCandidate, 500);
 
   try {
     await updateDoc(doc(db, 'branches', params.branch.id), {
@@ -4138,9 +4148,16 @@ export async function saveUiPreferences(params: {
   const posGridColumns = params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns;
   const posCardSize = params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize;
   const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
-  const loginImageGlassUrl = sanitizeLoginImageUrl(params.prefs.loginImageGlassUrl);
-  const loginImageSplitUrl = sanitizeLoginImageUrl(params.prefs.loginImageSplitUrl);
-  const loginImageDarkUrl = sanitizeLoginImageUrl(params.prefs.loginImageDarkUrl);
+  const cleanLoginUrl = (val: unknown): string => {
+    const sanitized = sanitizeLoginImageUrl(val);
+    if (/^data:image\//i.test(sanitized)) {
+      throw new Error('Las imágenes de login deben subirse al servidor (Railway) y no guardarse en base64.');
+    }
+    return truncate(sanitized, 500);
+  };
+  const loginImageGlassUrl = cleanLoginUrl(params.prefs.loginImageGlassUrl);
+  const loginImageSplitUrl = cleanLoginUrl(params.prefs.loginImageSplitUrl);
+  const loginImageDarkUrl = cleanLoginUrl(params.prefs.loginImageDarkUrl);
   const loginWelcomeEnabled = params.prefs.loginWelcomeEnabled !== false;
   const loginWelcomeText = sanitizeLoginWelcomeText(params.prefs.loginWelcomeText);
   const loginWelcomeDynamicGreeting = params.prefs.loginWelcomeDynamicGreeting !== false;

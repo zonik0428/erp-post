@@ -369,7 +369,7 @@ export async function saveBranch(params: {
     district: truncate((params.district ?? 'HUACHO').toUpperCase(), 60),
     email: truncate(resolvedEmail, 160),
     ticketFooter: truncate(resolvedFooter, 300),
-    logoUrl: truncate(resolvedLogoUrl, 60000),
+    logoUrl: /^data:image\//i.test(resolvedLogoUrl) ? '' : truncate(resolvedLogoUrl, 500),
     ...(resolvedTemplate ? { ticketTemplate: resolvedTemplate } : {}),
     ...(resolvedPaperSize ? { ticketPaperSize: resolvedPaperSize } : {}),
     ...(typeof resolvedSurchargeEnabled === 'boolean'

@@ -38,7 +38,12 @@ import { useIdleSleep } from './hooks/useIdleSleep.ts';
 import { subscribeErpRefresh } from './lib/erpRefreshBus.ts';
 import { extractReadableError } from './lib/firestoreErrors.ts';
 import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
-import { buildCatalogScopeKey, loadPosCatalogCache } from './lib/posCatalogCache.ts';
+import {
+  buildCatalogScopeKey,
+  getPosCatalogStaleAtMs,
+  loadPosCatalogCache,
+  savePosCatalogCache,
+} from './lib/posCatalogCache.ts';
 import {
   ensureInitialRolesSeeded,
   fetchRolesOnce,
@@ -1265,6 +1270,9 @@ function ErpWorkspace() {
   const [usersRefreshTick, setUsersRefreshTick] = useState(0);
   const [inventoryRefreshTick, setInventoryRefreshTick] = useState(0);
   const [comprasRefreshTick, setComprasRefreshTick] = useState(0);
+  const productsLoadedKeyRef = useRef('');
+  const balancesLoadedKeyRef = useRef('');
+  const branchConfigsLoadedKeyRef = useRef('');
 
   useEffect(() => {
     return subscribeErpRefresh((scope) => {
@@ -1531,26 +1539,76 @@ function ErpWorkspace() {
     let cancelled = false;
     const isAdminUser = profileIsSuperAdmin;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
+    const scopeKey = buildCatalogScopeKey(isAdminUser, branchScope);
+    const productsKey = `${scopeKey}|p:${productsRefreshTick}|m:${catalogMetaTick}`;
+    const balancesKey = `${scopeKey}|i:${inventoryRefreshTick}`;
+    const configsKey = `${scopeKey}|c:${productsRefreshTick}|m:${catalogMetaTick}`;
     const onErr = (err: unknown) => {
       if (!cancelled) setSyncError(extractReadableError(err));
     };
-    void fetchProductsOnce(isAdminUser, branchScope, 1500)
-      .then((list) => {
-        if (!cancelled) setProducts(list);
-      })
-      .catch(onErr);
-    void fetchInventoryBalancesOnce(isAdminUser, branchScope, 1500)
-      .then((list) => {
-        if (!cancelled) setBalances(list);
-      })
-      .catch(onErr);
-    if (currentTab === 'catalog') {
-      void fetchBranchProductConfigsOnce(isAdminUser, branchScope, 1500)
+
+    if (productsLoadedKeyRef.current !== productsKey) {
+      const canUseLocalCache = productsRefreshTick === 0 && catalogMetaTick === 0;
+      const loadProducts = async () => {
+        if (canUseLocalCache) {
+          try {
+            const cached = await loadPosCatalogCache(scopeKey);
+            const staleAt = getPosCatalogStaleAtMs();
+            if (
+              cached &&
+              cached.complete &&
+              cached.products.length > 0 &&
+              cached.syncedAtMs >= staleAt
+            ) {
+              if (!cancelled) {
+                setProducts(cached.products);
+                productsLoadedKeyRef.current = productsKey;
+              }
+              return;
+            }
+          } catch {
+            // Continuar con lectura desde Firestore si el caché local no está disponible
+          }
+        }
+        const list = await fetchProductsOnce(isAdminUser, branchScope, 1500);
+        if (!cancelled) {
+          setProducts(list);
+          productsLoadedKeyRef.current = productsKey;
+        }
+        if (list.length > 0) {
+          void savePosCatalogCache({
+            scopeKey,
+            syncedAtMs: Date.now(),
+            complete: list.length < 1500,
+            products: list,
+          });
+        }
+      };
+      void loadProducts().catch(onErr);
+    }
+
+    if (balancesLoadedKeyRef.current !== balancesKey) {
+      void fetchInventoryBalancesOnce(isAdminUser, branchScope, 1500)
         .then((list) => {
-          if (!cancelled) setBranchConfigs(list);
+          if (!cancelled) {
+            setBalances(list);
+            balancesLoadedKeyRef.current = balancesKey;
+          }
         })
         .catch(onErr);
     }
+
+    if (currentTab === 'catalog' && branchConfigsLoadedKeyRef.current !== configsKey) {
+      void fetchBranchProductConfigsOnce(isAdminUser, branchScope, 1500)
+        .then((list) => {
+          if (!cancelled) {
+            setBranchConfigs(list);
+            branchConfigsLoadedKeyRef.current = configsKey;
+          }
+        })
+        .catch(onErr);
+    }
+
     return () => {
       cancelled = true;
     };
@@ -1743,7 +1801,7 @@ function ErpWorkspace() {
       return;
     }
     let cancelled = false;
-    void fetchCustomersSnapshotOnce(profileIsSuperAdmin, 250)
+    void fetchCustomersSnapshotOnce(profileIsSuperAdmin, 50)
       .then((list) => {
         if (!cancelled) setCustomers(list);
       })
@@ -1866,12 +1924,12 @@ function ErpWorkspace() {
     const onErr = (err: unknown) => {
       if (!cancelled) setSyncError(extractReadableError(err));
     };
-    void fetchPurchasesOnce(profileIsSuperAdmin, branchScope, 150)
+    void fetchPurchasesOnce(profileIsSuperAdmin, branchScope, 50)
       .then((list) => {
         if (!cancelled) setPurchases(list);
       })
       .catch(onErr);
-    void fetchPurchaseOrdersOnce(profileIsSuperAdmin, branchScope, 100)
+    void fetchPurchaseOrdersOnce(profileIsSuperAdmin, branchScope, 50)
       .then((list) => {
         if (!cancelled) setPurchaseOrders(list);
       })
@@ -1897,7 +1955,7 @@ function ErpWorkspace() {
         if (!cancelled) setSuppliers(list);
       })
       .catch(onErr);
-    void fetchSupplierReturnsOnce(profileIsSuperAdmin, branchScope, 100)
+    void fetchSupplierReturnsOnce(profileIsSuperAdmin, branchScope, 50)
       .then((list) => {
         if (!cancelled) setSupplierReturns(list);
       })
