@@ -375,37 +375,28 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     });
   };
 
-  useEffect(() => {
+  const runPurchaseProductServerSearch = async () => {
     const term = productSearch.trim();
-    if (!profile || term.length < 2) {
-      setPurchaseServerHits([]);
-      setSearchingPurchaseProd(false);
-      return;
-    }
-    let cancelled = false;
+    if (!profile || term.length < 2) return;
     setSearchingPurchaseProd(true);
-    const timer = window.setTimeout(() => {
-      void searchProductsServer({
+    try {
+      const hits = await searchProductsServer({
         term,
         isAdminUser,
         branchScope: profile.branchScope ?? [],
         maxResults: 40,
-      })
-        .then((hits) => {
-          if (!cancelled) setPurchaseServerHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setPurchaseServerHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingPurchaseProd(false);
-        });
-    }, 180);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [productSearch, profile?.uid, isAdminUser, profile?.branchScope]);
+      });
+      setPurchaseServerHits(hits);
+    } catch {
+      setPurchaseServerHits([]);
+    } finally {
+      setSearchingPurchaseProd(false);
+    }
+  };
+
+  useEffect(() => {
+    if (productSearch.trim().length < 2) setPurchaseServerHits([]);
+  }, [productSearch]);
 
   const filteredProducts = useMemo(() => {
     const activeItems = mergedProducts
@@ -878,37 +869,28 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     [warehouses, poBranchId, allowedBranches]
   );
 
-  useEffect(() => {
+  const runPoProductServerSearch = async () => {
     const term = poSearch.trim();
-    if (!profile || term.length < 2) {
-      setPoServerHits([]);
-      setSearchingPoProd(false);
-      return;
-    }
-    let cancelled = false;
+    if (!profile || term.length < 2) return;
     setSearchingPoProd(true);
-    const timer = window.setTimeout(() => {
-      void searchProductsServer({
+    try {
+      const hits = await searchProductsServer({
         term,
         isAdminUser,
         branchScope: profile.branchScope ?? [],
         maxResults: 40,
-      })
-        .then((hits) => {
-          if (!cancelled) setPoServerHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setPoServerHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingPoProd(false);
-        });
-    }, 180);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [poSearch, profile?.uid, isAdminUser, profile?.branchScope]);
+      });
+      setPoServerHits(hits);
+    } catch {
+      setPoServerHits([]);
+    } finally {
+      setSearchingPoProd(false);
+    }
+  };
+
+  useEffect(() => {
+    if (poSearch.trim().length < 2) setPoServerHits([]);
+  }, [poSearch]);
 
   const poFilteredProducts = useMemo(() => {
     const activeItems = mergedProducts
@@ -1417,7 +1399,13 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                     <input
                       value={productSearch}
                       onChange={(e) => setProductSearch(e.target.value)}
-                      placeholder="Código o palabras (ej: shampoo romero)..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void runPurchaseProductServerSearch();
+                        }
+                      }}
+                      placeholder="Código o palabras (Enter busca en servidor)..."
                       className="w-full rounded-lg border border-slate-200 py-2 pl-8 pr-8 text-xs"
                     />
                     {searchingPurchaseProd && (
@@ -2045,7 +2033,13 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
                       <input
                         value={poSearch}
                         onChange={(e) => setPoSearch(e.target.value)}
-                        placeholder="Buscar producto (ej: shampoo romero)..."
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void runPoProductServerSearch();
+                          }
+                        }}
+                        placeholder="Buscar producto (Enter busca en servidor)..."
                         className="w-full rounded-lg border border-slate-200 px-3 py-2 pr-8 text-xs"
                       />
                       {searchingPoProd && (

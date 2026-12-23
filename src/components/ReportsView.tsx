@@ -27,6 +27,7 @@ import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
 import { extractReadableError, formatLimaDateTime, formatPEN } from '../lib/firestoreErrors.ts';
+import { buildCatalogScopeKey, loadPosCatalogCache } from '../lib/posCatalogCache.ts';
 import {
   downloadManagerialReportPdf,
   downloadRankingReportPdf,
@@ -181,94 +182,92 @@ export function ReportsView({
   const [periodData, setPeriodData] = useState<ReportPeriodFetchResult | null>(null);
   const [loadingPeriod, setLoadingPeriod] = useState(false);
   const [periodError, setPeriodError] = useState<string | null>(null);
-  const [reloadPeriodTick, setReloadPeriodTick] = useState(0);
 
   const [catalogSnapshot, setCatalogSnapshot] = useState<ReportCatalogSnapshot | null>(null);
+  const [cachedCatalogProducts, setCachedCatalogProducts] = useState<Product[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [reloadCatalogTick, setReloadCatalogTick] = useState(0);
 
   const hasDateRangeFilter = Boolean(fromDate || toDate);
   const needsFullCatalog =
     tab === 'items' || tab === 'investment' || tab === 'stock_alerts' || tab === 'kardex';
 
+  // Hidratación gratuita desde caché local (0 lecturas a Firestore)
   useEffect(() => {
-    if (!hasDateRangeFilter) {
-      setPeriodData(null);
-      setLoadingPeriod(false);
-      setPeriodError(null);
-      return;
-    }
+    if (!profile) return;
+    const scopeKey = buildCatalogScopeKey(isAdmin, profile.branchScope ?? []);
+    let cancelled = false;
+    void loadPosCatalogCache(scopeKey)
+      .then((rec) => {
+        if (!cancelled && rec?.products?.length) {
+          setCachedCatalogProducts(rec.products);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, isAdmin, profile?.branchScope]);
+
+  const runReportPeriodQuery = async () => {
     if (fromDate && toDate && fromDate > toDate) {
       setPeriodData(null);
-      setLoadingPeriod(false);
       setPeriodError('La fecha "Desde" no puede ser mayor que "Hasta".');
       return;
     }
-
-    let cancelled = false;
+    const today = getLimaTodayKey();
+    const effectiveFrom = fromDate || toDate || today;
+    const effectiveTo = toDate || fromDate || today;
+    if (!fromDate && !toDate) {
+      setDatePreset('today');
+      setFromDate(effectiveFrom);
+      setToDate(effectiveTo);
+    }
     setLoadingPeriod(true);
     setPeriodError(null);
-
-    fetchReportPeriodData({
-      isAdminUser: isAdmin,
-      branchScope: profile?.branchScope ?? [],
-      branchFilter,
-      fromDate,
-      toDate,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setPeriodData(res);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setPeriodError(extractReadableError(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingPeriod(false);
+    try {
+      const res = await fetchReportPeriodData({
+        isAdminUser: isAdmin,
+        branchScope: profile?.branchScope ?? [],
+        branchFilter,
+        fromDate: effectiveFrom,
+        toDate: effectiveTo,
       });
+      setPeriodData(res);
+    } catch (err) {
+      setPeriodError(extractReadableError(err));
+    } finally {
+      setLoadingPeriod(false);
+    }
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [hasDateRangeFilter, isAdmin, profile?.branchScope, branchFilter, fromDate, toDate, reloadPeriodTick]);
-
-  useEffect(() => {
-    if (!needsFullCatalog) return;
-    let cancelled = false;
+  const runFullCatalogQuery = async () => {
     setLoadingCatalog(true);
     setCatalogError(null);
-
-    fetchAllCatalogAndBalancesForReport({
-      isAdminUser: isAdmin,
-      branchScope: profile?.branchScope ?? [],
-      branchFilter,
-    })
-      .then((res) => {
-        if (cancelled) return;
-        setCatalogSnapshot(res);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setCatalogError(extractReadableError(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingCatalog(false);
+    try {
+      const res = await fetchAllCatalogAndBalancesForReport({
+        isAdminUser: isAdmin,
+        branchScope: profile?.branchScope ?? [],
+        branchFilter,
       });
+      setCatalogSnapshot(res);
+    } catch (err) {
+      setCatalogError(extractReadableError(err));
+    } finally {
+      setLoadingCatalog(false);
+    }
+  };
 
-    return () => {
-      cancelled = true;
-    };
-  }, [needsFullCatalog, isAdmin, profile?.branchScope, branchFilter, reloadCatalogTick]);
-
-  const activeSales = hasDateRangeFilter && periodData ? periodData.sales : sales;
-  const activePurchases = hasDateRangeFilter && periodData ? periodData.purchases : purchases;
-  const activeCashSessions = hasDateRangeFilter && periodData ? periodData.cashSessions : cashSessions;
-  const activeMovements = hasDateRangeFilter && periodData ? periodData.movements : movements;
-  const activeSunatDocuments =
-    hasDateRangeFilter && periodData ? periodData.sunatDocuments : sunatDocuments;
-  const activeProducts = catalogSnapshot ? catalogSnapshot.products : products;
+  const activeSales = periodData ? periodData.sales : sales;
+  const activePurchases = periodData ? periodData.purchases : purchases;
+  const activeCashSessions = periodData ? periodData.cashSessions : cashSessions;
+  const activeMovements = periodData ? periodData.movements : movements;
+  const activeSunatDocuments = periodData ? periodData.sunatDocuments : sunatDocuments;
+  const activeProducts = catalogSnapshot
+    ? catalogSnapshot.products
+    : products.length > 0
+      ? products
+      : cachedCatalogProducts;
   const activeBalances = catalogSnapshot ? catalogSnapshot.balances : balances;
 
   const authorizedBranches = useMemo(() => {
@@ -2754,58 +2753,72 @@ export function ReportsView({
               })}
             </div>
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              <button
+                type="button"
+                disabled={loadingPeriod}
+                onClick={() => void runReportPeriodQuery()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-sans font-medium text-xs hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                title="Consultar ventas, compras, caja, movimientos y SUNAT del periodo seleccionado"
+              >
+                {loadingPeriod ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Calendar className="w-3.5 h-3.5" />
+                )}
+                Consultar reporte
+              </button>
+              {needsFullCatalog && !loadingCatalog && (
+                <button
+                  type="button"
+                  onClick={() => void runFullCatalogQuery()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-sans text-xs cursor-pointer"
+                  title="Cargar catálogo y saldos completos desde Firestore (bajo demanda)"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  {catalogSnapshot
+                    ? `Catálogo: ${catalogSnapshot.products.length} SKUs · ${catalogSnapshot.balances.length} saldos`
+                    : cachedCatalogProducts.length > 0
+                      ? `Cargar stock completo (${cachedCatalogProducts.length} en caché)`
+                      : 'Cargar catálogo y stock'}
+                </button>
+              )}
               {needsFullCatalog && loadingCatalog && (
                 <span className="inline-flex items-center gap-1.5 text-slate-600">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Cargando catálogo y saldos completos...
+                  Cargando catálogo y saldos...
                 </span>
-              )}
-              {needsFullCatalog && !loadingCatalog && catalogSnapshot && (
-                <button
-                  type="button"
-                  onClick={() => setReloadCatalogTick((n) => n + 1)}
-                  className="inline-flex items-center gap-1 text-emerald-700 hover:text-emerald-800 cursor-pointer"
-                  title="Actualizar catálogo y saldos completos desde servidor"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  Catálogo 100%: {catalogSnapshot.products.length} SKUs · {catalogSnapshot.balances.length} saldos
-                  {(catalogSnapshot.productsTruncated || catalogSnapshot.balancesTruncated)
-                    ? ' (límite 15,000)'
-                    : ''}
-                </button>
               )}
               {needsFullCatalog && !loadingCatalog && catalogError && (
                 <button
                   type="button"
-                  onClick={() => setReloadCatalogTick((n) => n + 1)}
+                  onClick={() => void runFullCatalogQuery()}
                   className="text-amber-700 underline cursor-pointer"
                 >
                   Error catálogo · Reintentar
                 </button>
               )}
-              {loadingPeriod && (
-                <span className="inline-flex items-center gap-1.5 text-slate-600">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  Consultando histórico completo...
-                </span>
-              )}
-              {!loadingPeriod && hasDateRangeFilter && periodData && (
+              {!loadingPeriod && periodData && (
                 <span className="text-emerald-700">
-                  Histórico cargado: {periodData.sales.length} ventas
+                  Cargado: {periodData.sales.length} ventas
                   {periodData.truncated ? ' (máx. 10,000; divide el rango para más)' : ''}
                 </span>
               )}
               {!loadingPeriod && periodError && (
                 <button
                   type="button"
-                  onClick={() => setReloadPeriodTick((n) => n + 1)}
+                  onClick={() => void runReportPeriodQuery()}
                   className="text-amber-700 underline cursor-pointer"
                 >
                   {periodError} · Reintentar
                 </button>
               )}
+              {!loadingPeriod && !periodData && (
+                <span className="text-slate-500 font-sans">
+                  Sin consumo automático · elige rango y pulsa Consultar reporte
+                </span>
+              )}
               <span className="text-slate-500">
-                Activo: <strong className="text-slate-800">{periodLabel}</strong>
+                Activo: <strong className="text-slate-800">{hasDateRangeFilter ? periodLabel : 'Sin consultar'}</strong>
               </span>
             </div>
           </div>

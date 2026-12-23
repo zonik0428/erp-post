@@ -471,7 +471,7 @@ export function PosTerminalView({
     );
   }, [cashSessions, activeRegister, profile?.uid]);
 
-  // Latido de caja cada 5 min y recuperación automática si quedó desconectada tras microcorte
+  // Latido de caja cada 20 min (ahorro 4x en escrituras) y recuperación automática si quedó desconectada tras microcorte
   useEffect(() => {
     if (!activeSession || !activeRegister || !isOnline || isSleeping) return;
     const needsRecover = activeRegister.status === 'disconnected';
@@ -480,7 +480,7 @@ export function PosTerminalView({
       if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
         void updateRegisterHeartbeat(activeRegister.id, activeRegister.status === 'disconnected');
       }
-    }, 300_000);
+    }, 1_200_000);
     return () => window.clearInterval(intervalId);
   }, [activeSession?.id, activeRegister?.id, activeRegister?.status, isOnline, isSleeping]);
 

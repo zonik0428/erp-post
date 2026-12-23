@@ -23,6 +23,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { sha256Hex } from '../lib/authUtils.ts';
 import { auth, db } from '../lib/firebase.ts';
+import { notifyErpRefreshed } from '../lib/erpRefreshBus.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   extractLoginAppearance,
@@ -396,6 +397,124 @@ export async function fetchSunatDocumentsPage(params: {
     nextCursor: snap.docs[snap.docs.length - 1] ?? null,
     hasMore: snap.docs.length === pageSize,
   };
+}
+
+export async function fetchPendingSunatDocuments(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter?: string;
+  maxResults?: number;
+}): Promise<SunatDocumentRecord[]> {
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const selectedBranch =
+    params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
+
+  if (!hasGlobal && scopes.length === 0) return [];
+  if (selectedBranch && !hasGlobal && !scopes.includes(selectedBranch)) return [];
+
+  const maxResults = Math.max(20, Math.min(300, Math.trunc(params.maxResults ?? 150)));
+  const constraints: QueryConstraint[] = [];
+  if (selectedBranch) {
+    constraints.push(where('branchCode', '==', selectedBranch));
+  } else if (!hasGlobal) {
+    constraints.push(where('branchCode', 'in', scopes));
+  }
+  constraints.push(where('pseStatus', 'in', ['pending_send', 'observed', 'rejected']));
+  constraints.push(limit(maxResults));
+
+  const snap = await getDocs(query(collection(db, 'sunat_documents'), ...constraints));
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SunatDocumentRecord, 'id'>) }));
+  list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+  return list;
+}
+
+export async function fetchSunatSnapshotOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 250
+): Promise<SunatDocumentRecord[]> {
+  const page = await fetchSunatDocumentsPage({
+    isAdminUser,
+    branchScope,
+    pageSize: Math.max(50, Math.min(500, maxItems)),
+  });
+  return page.items;
+}
+
+export async function fetchProductPacksOnce(
+  isAdminUser: boolean,
+  branchScope: string[]
+): Promise<ProductPack[]> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const q = hasGlobal
+    ? query(collection(db, 'product_packs'), limit(200))
+    : query(collection(db, 'product_packs'), where('isGlobal', '==', true), limit(200));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProductPack, 'id'>) }));
+  list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return list;
+}
+
+export async function fetchSuppliersOnce(): Promise<Supplier[]> {
+  const snap = await getDocs(query(collection(db, 'suppliers'), limit(250)));
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Supplier, 'id'>) }));
+  list.sort((a, b) => a.businessName.localeCompare(b.businessName, 'es'));
+  return list;
+}
+
+export async function fetchPurchaseOrdersOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 150
+): Promise<PurchaseOrder[]> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobal && scopes.length === 0) return [];
+  const safeLimit = Math.max(20, Math.min(250, maxItems));
+  const q = hasGlobal
+    ? query(collection(db, 'purchase_orders'), orderBy('createdAt', 'desc'), limit(safeLimit))
+    : query(collection(db, 'purchase_orders'), where('branchCode', 'in', scopes), limit(safeLimit));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseOrder, 'id'>) }));
+  list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+  return list;
+}
+
+export async function fetchPurchasesOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 200
+): Promise<PurchaseRecord[]> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobal && scopes.length === 0) return [];
+  const safeLimit = Math.max(20, Math.min(300, maxItems));
+  const q = hasGlobal
+    ? query(collection(db, 'purchases'), orderBy('createdAt', 'desc'), limit(safeLimit))
+    : query(collection(db, 'purchases'), where('branchCode', 'in', scopes), limit(safeLimit));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PurchaseRecord, 'id'>) }));
+  list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+  return list;
+}
+
+export async function fetchSupplierReturnsOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 150
+): Promise<SupplierReturn[]> {
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobal && scopes.length === 0) return [];
+  const safeLimit = Math.max(20, Math.min(250, maxItems));
+  const q = hasGlobal
+    ? query(collection(db, 'supplier_returns'), orderBy('createdAt', 'desc'), limit(safeLimit))
+    : query(collection(db, 'supplier_returns'), where('branchCode', 'in', scopes), limit(safeLimit));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SupplierReturn, 'id'>) }));
+  list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+  return list;
 }
 
 export async function searchSunatDocumentsServer(params: {
@@ -955,6 +1074,7 @@ export async function saveProductPack(params: {
       summary: `Pack ${cleanCode} — ${cleanName} (${cleanItems.length} componentes, S/ ${packPrice.toFixed(2)}).`,
     });
 
+    notifyErpRefreshed('catalog_meta');
     return packId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1039,6 +1159,7 @@ export async function saveSupplier(params: {
       summary: `Proveedor ${cleanDoc} — ${cleanName} guardado.`,
     });
 
+    notifyErpRefreshed('compras');
     return supplierId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -1103,6 +1224,7 @@ export async function createPurchaseOrder(params: {
       summary: `Orden de compra ${code} emitida a ${params.supplier.businessName} (S/ ${totalEstimatedPen.toFixed(2)}).`,
     });
 
+    notifyErpRefreshed('compras');
     return code;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'purchase_orders');
@@ -1135,6 +1257,7 @@ export async function updatePurchaseOrderStatus(params: {
       result: 'success',
       summary: `Orden ${params.order.code} actualizada a estado "${params.status}".`,
     });
+    notifyErpRefreshed('compras');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `purchase_orders/${params.order.id}`);
   }
@@ -1582,6 +1705,8 @@ export async function confirmPurchaseWithProration(params: {
       summary: `Compra ${code} (${params.purchaseType}) ingresada a ${params.warehouse.code} por S/ ${computed.totalLandedPen.toFixed(2)}.`,
     });
 
+    notifyErpRefreshed('compras');
+    notifyErpRefreshed('inventory');
     return {
       id: purchaseRef.id,
       code,
@@ -1763,6 +1888,8 @@ export async function voidConfirmedPurchase(params: {
       result: 'success',
       summary: `Compra ${params.purchase.code} anulada con reversión de stock en ${params.purchase.warehouseCode}: ${cleanReason}`,
     });
+    notifyErpRefreshed('compras');
+    notifyErpRefreshed('inventory');
   } catch (error) {
     if (
       error instanceof Error &&
@@ -2316,6 +2443,8 @@ export async function replaceConfirmedPurchase(params: {
       summary: `Compra ${newCode} editada (S/ ${computed.totalLandedPen.toFixed(2)}).`,
     });
 
+    notifyErpRefreshed('compras');
+    notifyErpRefreshed('inventory');
     return {
       id: newPurchaseRef.id,
       code: newCode,
@@ -2459,6 +2588,8 @@ export async function createSupplierReturn(params: {
       summary: `Devolución a proveedor ${code} (${params.purchase.supplierName}) por S/ ${totalPen.toFixed(2)}.`,
     });
 
+    notifyErpRefreshed('compras');
+    notifyErpRefreshed('inventory');
     return code;
   } catch (error) {
     if (error instanceof Error && error.message.includes('Stock insuficiente')) {

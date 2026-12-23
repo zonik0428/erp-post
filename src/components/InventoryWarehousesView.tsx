@@ -216,16 +216,14 @@ export function InventoryWarehousesView({
     return () => {
       active = false;
     };
-  }, [profile?.uid, isAdminUser, profile?.branchScope, balances.length, movements.length]);
+  }, [profile?.uid, isAdminUser, profile?.branchScope]);
 
-  useEffect(() => {
+  const runServerBalanceSearch = async () => {
     const trimmed = searchTerm.trim();
-    if (!profile || subTab !== 'stock' || trimmed.length < 2) {
+    if (!profile || trimmed.length < 2) {
       setServerBalSearchResults(null);
-      setSearchingServerBal(false);
       return;
     }
-
     const tokens = tokenizeSearchQuery(trimmed);
     const localIds: string[] = [];
     if (tokens.length > 0) {
@@ -243,43 +241,30 @@ export function InventoryWarehousesView({
         }
       }
     }
-
-    let cancelled = false;
     setSearchingServerBal(true);
-    const timer = window.setTimeout(() => {
-      void searchInventoryBalancesServer({
+    try {
+      const res = await searchInventoryBalancesServer({
         isAdminUser,
         branchScope: profile.branchScope,
         warehouseId: warehouseFilter,
         searchTerm: trimmed,
         productIds: localIds,
         maxResults: 80,
-      })
-        .then((res) => {
-          if (!cancelled) setServerBalSearchResults(res);
-        })
-        .catch(() => {
-          if (!cancelled) setServerBalSearchResults(null);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingServerBal(false);
-        });
-    }, 240);
+      });
+      setServerBalSearchResults(res);
+    } catch {
+      setServerBalSearchResults(null);
+    } finally {
+      setSearchingServerBal(false);
+    }
+  };
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope, products, cachedCatalog]);
-
-  useEffect(() => {
+  const runServerMovementSearch = async () => {
     const trimmed = searchTerm.trim();
-    if (!profile || subTab !== 'kardex' || trimmed.length < 2) {
+    if (!profile || trimmed.length < 2) {
       setServerMovSearchResults(null);
-      setSearchingServerMov(false);
       return;
     }
-
     const tokens = tokenizeSearchQuery(trimmed);
     const localIds: string[] = [];
     if (tokens.length > 0) {
@@ -297,39 +282,33 @@ export function InventoryWarehousesView({
         }
       }
     }
-
     if (localIds.length === 0) {
       setServerMovSearchResults(null);
-      setSearchingServerMov(false);
       return;
     }
-
-    let cancelled = false;
     setSearchingServerMov(true);
-    const timer = window.setTimeout(() => {
-      void searchInventoryMovementsServer({
+    try {
+      const res = await searchInventoryMovementsServer({
         isAdminUser,
         branchScope: profile.branchScope,
         warehouseId: warehouseFilter,
         productIds: localIds,
         maxResults: 120,
-      })
-        .then((res) => {
-          if (!cancelled) setServerMovSearchResults(res);
-        })
-        .catch(() => {
-          if (!cancelled) setServerMovSearchResults(null);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingServerMov(false);
-        });
-    }, 240);
+      });
+      setServerMovSearchResults(res);
+    } catch {
+      setServerMovSearchResults(null);
+    } finally {
+      setSearchingServerMov(false);
+    }
+  };
 
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchTerm, warehouseFilter, subTab, profile?.uid, isAdminUser, profile?.branchScope, products, cachedCatalog]);
+  useEffect(() => {
+    if (searchTerm.trim().length < 2) {
+      setServerBalSearchResults(null);
+      setServerMovSearchResults(null);
+    }
+  }, [searchTerm]);
 
   const branchScopeKey = useMemo(
     () => (profile?.branchScope ?? []).slice().sort().join('|'),
@@ -361,79 +340,51 @@ export function InventoryWarehousesView({
     };
   }, [profile?.uid, isAdminUser, branchScopeKey, catalogCacheTick]);
 
-  useEffect(() => {
-    if (!profile || !movModalOpen) {
-      setMovServerHits([]);
-      setMovSearching(false);
-      return;
-    }
+  const runMovProductServerSearch = async () => {
     const trimmed = movProductSearch.trim();
-    if (trimmed.length < 2) {
-      setMovServerHits([]);
-      setMovSearching(false);
-      return;
-    }
-    let cancelled = false;
+    if (!profile || trimmed.length < 2) return;
     setMovSearching(true);
-    const timer = window.setTimeout(() => {
-      void searchProductsServer({
+    try {
+      const hits = await searchProductsServer({
         term: trimmed,
         isAdminUser,
         branchScope: profile.branchScope,
         maxResults: 30,
-      })
-        .then((hits) => {
-          if (!cancelled) setMovServerHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setMovServerHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setMovSearching(false);
-        });
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [movProductSearch, movModalOpen, profile?.uid, isAdminUser, branchScopeKey]);
+      });
+      setMovServerHits(hits);
+    } catch {
+      setMovServerHits([]);
+    } finally {
+      setMovSearching(false);
+    }
+  };
+
+  const runTrProductServerSearch = async () => {
+    const trimmed = trProductSearch.trim();
+    if (!profile || trimmed.length < 2) return;
+    setTrSearching(true);
+    try {
+      const hits = await searchProductsServer({
+        term: trimmed,
+        isAdminUser,
+        branchScope: profile.branchScope,
+        maxResults: 30,
+      });
+      setTrServerHits(hits);
+    } catch {
+      setTrServerHits([]);
+    } finally {
+      setTrSearching(false);
+    }
+  };
 
   useEffect(() => {
-    if (!profile || !transferModalOpen) {
-      setTrServerHits([]);
-      setTrSearching(false);
-      return;
-    }
-    const trimmed = trProductSearch.trim();
-    if (trimmed.length < 2) {
-      setTrServerHits([]);
-      setTrSearching(false);
-      return;
-    }
-    let cancelled = false;
-    setTrSearching(true);
-    const timer = window.setTimeout(() => {
-      void searchProductsServer({
-        term: trimmed,
-        isAdminUser,
-        branchScope: profile.branchScope,
-        maxResults: 30,
-      })
-        .then((hits) => {
-          if (!cancelled) setTrServerHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setTrServerHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setTrSearching(false);
-        });
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [trProductSearch, transferModalOpen, profile?.uid, isAdminUser, branchScopeKey]);
+    if (movProductSearch.trim().length < 2) setMovServerHits([]);
+  }, [movProductSearch]);
+
+  useEffect(() => {
+    if (trProductSearch.trim().length < 2) setTrServerHits([]);
+  }, [trProductSearch]);
 
   const handleLoadMoreBalances = async () => {
     if (!profile || loadingMoreBal) return;
@@ -1397,7 +1348,13 @@ export function InventoryWarehousesView({
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar producto, SKU o código..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runServerBalanceSearch();
+                  }
+                }}
+                placeholder="Buscar local o Enter en servidor..."
                 className="w-full pl-9 pr-16 py-2 text-xs border border-slate-300 rounded-lg"
               />
               {searchingServerBal && (
@@ -1694,7 +1651,13 @@ export function InventoryWarehousesView({
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar SKU, producto o nota..."
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void runServerMovementSearch();
+                  }
+                }}
+                placeholder="Buscar local o Enter en servidor..."
                 className="w-full pl-9 pr-9 py-2 text-xs border border-slate-300 rounded-lg"
               />
               {searchingServerMov && (
@@ -2220,7 +2183,13 @@ export function InventoryWarehousesView({
                       setMovProductId('');
                       setMovPickerOpen(true);
                     }}
-                    placeholder="Buscar por nombre, SKU o código de barras..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void runMovProductServerSearch();
+                      }
+                    }}
+                    placeholder="Buscar local (Enter busca en servidor)..."
                     className="w-full pl-8 pr-8 py-2 border border-slate-300 rounded-lg bg-white"
                   />
                   {movSearching ? (
@@ -2762,7 +2731,13 @@ export function InventoryWarehousesView({
                         setTrPickProductId('');
                         setTrPickerOpen(true);
                       }}
-                      placeholder="Buscar producto por nombre, SKU o barras..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void runTrProductServerSearch();
+                        }
+                      }}
+                      placeholder="Buscar local (Enter busca en servidor)..."
                       className="w-full pl-8 pr-8 py-2 border border-slate-300 rounded-lg bg-white"
                     />
                     {trSearching ? (

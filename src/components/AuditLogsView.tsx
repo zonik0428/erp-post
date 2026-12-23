@@ -5,7 +5,7 @@ import { extractReadableError, formatLimaDateTime } from '../lib/firestoreErrors
 import {
   deleteAuditLogsByIds,
   fetchAuditLogsByLimaDate,
-  subscribeAuditLogs,
+  fetchAuditLogsOnce,
 } from '../services/erpStage1Service.ts';
 import { ERP_MODULES, type AuditLogEntry } from '../types/erp.ts';
 
@@ -29,12 +29,13 @@ export function AuditLogsView() {
   const canExport = can('auditoria', 'exportar');
 
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const [search, setSearch] = useState('');
-  const [dateFilter, setDateFilter] = useState(''); // '' = últimos registros en vivo; YYYY-MM-DD = día exacto (Lima)
+  const [dateFilter, setDateFilter] = useState('');
+  const [hasQueriedRecent, setHasQueriedRecent] = useState(false);
   const [moduleFilter, setModuleFilter] = useState('all');
   const [resultFilter, setResultFilter] = useState<'all' | 'success' | 'denied' | 'error'>('all');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
@@ -56,19 +57,28 @@ export function AuditLogsView() {
     setConfirmClearOpen(false);
 
     if (!dateFilter) {
-      const unsub = subscribeAuditLogs(
-        isAdmin,
-        uid,
-        (items) => {
-          setLogs(items);
-          setLoading(false);
-        },
-        (err) => {
-          setErrorMsg(extractReadableError(err));
-          setLoading(false);
-        }
-      );
-      return () => unsub();
+      if (!hasQueriedRecent) {
+        setLogs([]);
+        setLoading(false);
+        return;
+      }
+      let cancelled = false;
+      void fetchAuditLogsOnce(isAdmin, uid, 50)
+        .then((items) => {
+          if (!cancelled) {
+            setLogs(items);
+            setLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setErrorMsg(extractReadableError(err));
+            setLoading(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
     }
 
     let cancelled = false;
@@ -89,7 +99,7 @@ export function AuditLogsView() {
     return () => {
       cancelled = true;
     };
-  }, [isAdmin, uid, dateFilter, reloadNonce]);
+  }, [isAdmin, uid, dateFilter, hasQueriedRecent, reloadNonce]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -169,11 +179,23 @@ export function AuditLogsView() {
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
           <p className="text-xs font-medium text-slate-500">
-            Solo acciones críticas y de administración · Carga al abrir esta pestaña
+            Solo acciones críticas y de administración · Consulta bajo demanda
           </p>
           <h1 className="mt-1 text-2xl font-semibold text-slate-900">Historial de Auditoría</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setDateFilter('');
+              setHasQueriedRecent(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+          >
+            Últimos 50
+          </button>
           {dateFilter && (
             <button
               type="button"
@@ -334,7 +356,9 @@ export function AuditLogsView() {
       <p className="text-[11px] text-slate-500">
         {dateFilter
           ? `Mostrando registros del ${dateFilter} (hora de Lima).`
-          : `Mostrando los últimos ${isAdmin ? 80 : 40} registros. Selecciona una fecha para consultar o limpiar un día específico.`}
+          : hasQueriedRecent
+            ? `Mostrando los últimos ${isAdmin ? 50 : 40} registros. Selecciona una fecha para consultar o limpiar un día específico.`
+            : 'Sin consumo automático: pulsa "Últimos 50" o selecciona una fecha para consultar auditoría.'}
       </p>
 
       {/* Tabla de eventos */}

@@ -35,50 +35,51 @@ import { SleepOverlay } from './components/SleepOverlay.tsx';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { UiSettingsProvider, useUiSettings } from './context/UiSettingsContext.tsx';
 import { useIdleSleep } from './hooks/useIdleSleep.ts';
+import { subscribeErpRefresh } from './lib/erpRefreshBus.ts';
 import { extractReadableError } from './lib/firestoreErrors.ts';
 import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
+import { buildCatalogScopeKey, loadPosCatalogCache } from './lib/posCatalogCache.ts';
 import {
   ensureInitialRolesSeeded,
+  fetchRolesOnce,
+  fetchSessionsOnce,
+  fetchSupervisorPinsOnce,
+  fetchUsersOnce,
   saveSupervisorPin,
-  subscribeRoles,
-  subscribeSessions,
-  subscribeSupervisorPins,
-  subscribeUsers,
 } from './services/erpStage1Service.ts';
 import {
-  subscribeBranches,
-  subscribeCashRegisters,
-  subscribeDocumentSeries,
-  subscribeWarehouses,
+  fetchBranchesOnce,
+  fetchCashRegistersOnce,
+  fetchDocumentSeriesOnce,
+  fetchWarehousesOnce,
 } from './services/erpStage2Service.ts';
 import {
-  subscribeBranchProductConfigs,
-  subscribeBrands,
-  subscribeCategories,
-  subscribeInventoryBalances,
-  subscribeInventoryMovements,
-  subscribePriceHistory,
-  subscribeProducts,
-  subscribeStockTransfers,
+  fetchBrandsOnce,
+  fetchBranchProductConfigsOnce,
+  fetchCategoriesOnce,
+  fetchInventoryBalancesOnce,
+  fetchInventoryMovementsOnce,
+  fetchPriceHistoryOnce,
+  fetchProductsOnce,
+  fetchStockTransfersOnce,
 } from './services/erpStage3Service.ts';
 import {
-  subscribeCashMovements,
+  fetchCashSessionsOnce,
+  fetchCustomersSnapshotOnce,
+  fetchSalesSnapshotOnce,
   subscribeCashSessions,
-  subscribeCustomers,
   subscribeHeldOrders,
-  subscribeSales,
 } from './services/erpStage4Service.ts';
 import {
   ensurePublicLoginBrandingBackfilled,
+  fetchProductPacksOnce,
+  fetchPurchaseOrdersOnce,
+  fetchPurchasesOnce,
+  fetchSupplierReturnsOnce,
+  fetchSuppliersOnce,
   readCachedUiPreferences,
   saveUiPreferences,
   subscribeCompanySettings,
-  subscribeProductPacks,
-  subscribePurchaseOrders,
-  subscribePurchases,
-  subscribeSunatDocuments,
-  subscribeSupplierReturns,
-  subscribeSuppliers,
   subscribeUiPreferences,
 } from './services/erpStage5Service.ts';
 import {
@@ -1257,23 +1258,25 @@ function ErpWorkspace() {
     }
   }, [screenState]);
 
-  const [visitedTabs, setVisitedTabs] = useState<Partial<Record<WorkspaceTab, boolean>>>(() => {
-    if (typeof window !== 'undefined') {
-      const route = resolveRouteFromPathname(window.location.pathname);
-      if (route) {
-        return { [route.tab]: true };
-      }
-    }
-    try {
-      const saved = window.localStorage.getItem('erp_last_active_tab_v1') as WorkspaceTab | null;
-      if (saved && VALID_WORKSPACE_TABS.includes(saved)) {
-        return { [saved]: true };
-      }
-    } catch {
-      // Ignorar errores de almacenamiento local
-    }
-    return { overview: true };
-  });
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [orgRefreshTick, setOrgRefreshTick] = useState(0);
+  const [catalogMetaTick, setCatalogMetaTick] = useState(0);
+  const [productsRefreshTick, setProductsRefreshTick] = useState(0);
+  const [usersRefreshTick, setUsersRefreshTick] = useState(0);
+  const [inventoryRefreshTick, setInventoryRefreshTick] = useState(0);
+  const [comprasRefreshTick, setComprasRefreshTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeErpRefresh((scope) => {
+      if (scope === 'org' || scope === 'all') setOrgRefreshTick((t) => t + 1);
+      if (scope === 'catalog_meta' || scope === 'all') setCatalogMetaTick((t) => t + 1);
+      if (scope === 'products' || scope === 'all') setProductsRefreshTick((t) => t + 1);
+      if (scope === 'users' || scope === 'all') setUsersRefreshTick((t) => t + 1);
+      if (scope === 'inventory' || scope === 'all') setInventoryRefreshTick((t) => t + 1);
+      if (scope === 'compras' || scope === 'all') setComprasRefreshTick((t) => t + 1);
+      setRefreshTick((t) => t + 1);
+    });
+  }, []);
 
   const [currentTab, setCurrentTab] = useState<WorkspaceTab>(() => {
     if (typeof window !== 'undefined') {
@@ -1291,7 +1294,6 @@ function ErpWorkspace() {
 
   const handleActiveTabChange = React.useCallback((tab: WorkspaceTab) => {
     setCurrentTab(tab);
-    setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
   }, []);
 
   const [roles, setRoles] = useState<ErpRole[]>([]);
@@ -1406,10 +1408,9 @@ function ErpWorkspace() {
     (roleReady &&
       (can('reportes', 'ver') || can('pos_ventas', 'autorizar') || can('pos_ventas', 'reportes')));
 
-  // 0. Suscripciones prioritarias de apariencia y configuración (1 KB c/u)
-  // Se adjuntan ANTES del catálogo y saldos masivos para evitar que la cola de Firestore retrase el tema.
+  // 0. Suscripciones prioritarias de apariencia y configuración (solo 2 documentos, no se re-leen al despertar de reposo)
   useEffect(() => {
-    if (!workspaceReady || isSleeping) return;
+    if (!workspaceReady) return;
     const onErr = (err: unknown) => setSyncError(extractReadableError(err));
     const uPrefs = subscribeUiPreferences(setUiPreferences, onErr);
     const uCompany = subscribeCompanySettings(setCompanySettings, onErr);
@@ -1417,107 +1418,233 @@ function ErpWorkspace() {
       uPrefs();
       uCompany();
     };
-  }, [workspaceReady, isSleeping, profileUid]);
+  }, [workspaceReady, profileUid]);
 
-  // 1. Suscripciones base inmediatas (roles, sedes/cajas, categorías, marcas, sesiones de caja y usuarios)
+  // 1A. Configuración base (lectura única con getDocs; sin onSnapshot continuo para no pagar pushes por cada venta o latido)
   useEffect(() => {
-    if (!workspaceReady || isSleeping) return;
+    if (!workspaceReady) return;
+    let cancelled = false;
     setSyncError(null);
     const isAdminUser = profileIsSuperAdmin;
-    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const onErr = (err: unknown) => setSyncError(extractReadableError(err));
-
-    const unsubs = [
-      subscribeRoles(isAdminUser, setRoles, onErr),
-      subscribeBranches(isAdminUser, setBranches, onErr),
-      subscribeWarehouses(isAdminUser, setWarehouses, onErr),
-      subscribeCashRegisters(isAdminUser, setRegisters, onErr),
-      subscribeDocumentSeries(isAdminUser, setSeriesList, onErr),
-      subscribeCategories(isAdminUser, setCategories, onErr),
-      subscribeBrands(isAdminUser, setBrands, onErr),
-      subscribeCashSessions(isAdminUser, branchScope, setCashSessions, onErr),
-    ];
-
-    if (isAdminUser) {
-      unsubs.push(subscribeUsers(setUsers, onErr));
-    } else if (profile) {
-      setUsers([profile]);
-    }
-
-    // Deferimos brevemente las dos suscripciones masivas (productos + saldos) para que
-    // ui_preferences y company_settings lleguen primero en el stream en sesiones en frío / incógnito.
-    let heavyUnsubs: Array<() => void> = [];
-    const heavyTimer = window.setTimeout(() => {
-      heavyUnsubs = [
-        subscribeProducts(isAdminUser, branchScope, setProducts, onErr),
-        subscribeInventoryBalances(isAdminUser, branchScope, setBalances, onErr),
-      ];
-    }, 80);
-
+    void Promise.all([
+      fetchRolesOnce(isAdminUser),
+      fetchBranchesOnce(isAdminUser),
+      fetchWarehousesOnce(isAdminUser),
+      fetchCashRegistersOnce(isAdminUser),
+      fetchDocumentSeriesOnce(isAdminUser),
+    ])
+      .then(([r, b, w, reg, ser]) => {
+        if (cancelled) return;
+        setRoles(r);
+        setBranches(b);
+        setWarehouses(w);
+        setRegisters(reg);
+        setSeriesList(ser);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
     return () => {
-      window.clearTimeout(heavyTimer);
-      unsubs.forEach((u) => u());
-      heavyUnsubs.forEach((u) => u());
+      cancelled = true;
     };
-  }, [workspaceReady, isSleeping, profileUid, profileIsSuperAdmin, profileBranchScopeKey]);
+  }, [workspaceReady, profileUid, profileIsSuperAdmin, orgRefreshTick]);
 
-  // 1B. Sesiones y auditoría (bajo demanda y solo si el rol tiene permiso real)
+  // 1B. Categorías y marcas (lectura única con getDocs; se conserva en memoria al despertar de reposo)
   useEffect(() => {
+    if (!workspaceReady) return;
+    let cancelled = false;
+    const isAdminUser = profileIsSuperAdmin;
+    void Promise.all([fetchCategoriesOnce(isAdminUser), fetchBrandsOnce(isAdminUser)])
+      .then(([cats, brs]) => {
+        if (cancelled) return;
+        setCategories(cats);
+        setBrands(brs);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, profileUid, profileIsSuperAdmin, catalogMetaTick]);
+
+  // 1C. Turnos de caja (en vivo límite 40 solo en POS y Ventas/Caja; lectura única en Resumen; pausado en reposo)
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
+    if (currentTab === 'overview') {
+      let cancelled = false;
+      void fetchCashSessionsOnce(profileIsSuperAdmin, branchScope, 40)
+        .then((list) => {
+          if (!cancelled) setCashSessions(list);
+        })
+        .catch((err) => {
+          if (!cancelled) setSyncError(extractReadableError(err));
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
     if (isSleeping) return;
+    const needLiveCashSessions = currentTab === 'pos' || currentTab === 'sales_cash';
+    if (!needLiveCashSessions) return;
+    return subscribeCashSessions(
+      profileIsSuperAdmin,
+      branchScope,
+      setCashSessions,
+      (err) => setSyncError(extractReadableError(err))
+    );
+  }, [workspaceReady, isSleeping, currentTab, profileIsSuperAdmin, profileBranchScopeKey]);
+
+  // 1D. Usuarios (lectura única solo en Resumen o Centro Admin)
+  useEffect(() => {
+    if (!workspaceReady) return;
+    if (!profileIsSuperAdmin) {
+      if (profile) setUsers([profile]);
+      return;
+    }
+    const needUsers = currentTab === 'overview' || currentTab === 'admin_hub';
+    if (!needUsers) return;
+    let cancelled = false;
+    void fetchUsersOnce()
+      .then((list) => {
+        if (!cancelled) setUsers(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, profileIsSuperAdmin, profile, currentTab, usersRefreshTick]);
+
+  // 1E. Productos, saldos y tarifas por sede:
+  // Lectura única con getDocs (sin escuchas en vivo onSnapshot) solo al entrar a Catálogo, Inventario o Compras,
+  // refrescada automáticamente por erpRefreshBus cuando el usuario guarda/edita/importa/ajusta algo.
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const needCatalogData =
+      (currentTab === 'catalog' && canViewCatalogOnly) ||
+      (currentTab === 'inventory' && canViewInventory) ||
+      (currentTab === 'compras' && canViewCompras);
+    if (!needCatalogData) return;
+    let cancelled = false;
+    const isAdminUser = profileIsSuperAdmin;
+    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
+    const onErr = (err: unknown) => {
+      if (!cancelled) setSyncError(extractReadableError(err));
+    };
+    void fetchProductsOnce(isAdminUser, branchScope, 1500)
+      .then((list) => {
+        if (!cancelled) setProducts(list);
+      })
+      .catch(onErr);
+    void fetchInventoryBalancesOnce(isAdminUser, branchScope, 1500)
+      .then((list) => {
+        if (!cancelled) setBalances(list);
+      })
+      .catch(onErr);
+    if (currentTab === 'catalog') {
+      void fetchBranchProductConfigsOnce(isAdminUser, branchScope, 1500)
+        .then((list) => {
+          if (!cancelled) setBranchConfigs(list);
+        })
+        .catch(onErr);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    workspaceReady,
+    currentTab,
+    canViewCatalogOnly,
+    canViewInventory,
+    canViewCompras,
+    profileIsSuperAdmin,
+    profileBranchScopeKey,
+    productsRefreshTick,
+    inventoryRefreshTick,
+    catalogMetaTick,
+  ]);
+
+  // Hidratación suave desde caché local (0 lecturas a Firestore) para el Resumen
+  useEffect(() => {
+    if (!workspaceReady || currentTab !== 'overview' || products.length > 0) return;
+    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
+    const scopeKey = buildCatalogScopeKey(profileIsSuperAdmin, branchScope);
+    let cancelled = false;
+    void loadPosCatalogCache(scopeKey)
+      .then((cached) => {
+        if (!cancelled && cached && cached.products.length > 0) {
+          setProducts((prev) => (prev.length === 0 ? cached.products : prev));
+        }
+      })
+      .catch(() => {
+        // Ignorar si IndexedDB no está disponible
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, currentTab, products.length, profileIsSuperAdmin, profileBranchScopeKey]);
+
+  // 1F. Sesiones (lectura única solo en Resumen o Centro Admin)
+  useEffect(() => {
+    if (!workspaceReady) return;
     const needSessions =
-      workspaceReady &&
       canViewAdminSessions &&
-      ((Boolean(visitedTabs.overview) && canViewOverviewData) || Boolean(visitedTabs.admin_hub));
+      ((currentTab === 'overview' && canViewOverviewData) || currentTab === 'admin_hub');
     if (!needSessions) {
       setSessions([]);
       return;
     }
-    return subscribeSessions(profileIsSuperAdmin, profileUid, setSessions, (err) =>
-      setSyncError(extractReadableError(err))
-    );
+    let cancelled = false;
+    void fetchSessionsOnce(profileIsSuperAdmin, profileUid)
+      .then((list) => {
+        if (!cancelled) setSessions(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     workspaceReady,
-    isSleeping,
-    visitedTabs.overview,
-    visitedTabs.admin_hub,
+    currentTab,
     canViewOverviewData,
     canViewAdminSessions,
     profileIsSuperAdmin,
     profileUid,
+    usersRefreshTick,
   ]);
 
-  // 1C. Ventas en vivo (bajo demanda para Resumen, Ventas/Caja y Reportes; los cajeros en POS no descargan ventas globales)
+  // 1G. Ventas: CERO lectura automática en Ventas/Caja ni en Reportes (se consulta bajo demanda); lectura única compacta (50) en Resumen
   useEffect(() => {
-    if (isSleeping) return;
-    const needSales =
-      workspaceReady &&
-      (Boolean(visitedTabs.overview) ||
-        (Boolean(visitedTabs.sales_cash) && canViewPosAny) ||
-        (Boolean(visitedTabs.reports) && canViewReports));
-    if (!needSales) {
+    if (!workspaceReady) return;
+    const needSalesOnce = currentTab === 'overview' && canViewOverviewData;
+    if (!needSalesOnce) {
       setSales([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const salesLimit = visitedTabs.reports ? 300 : canAuthorizeOrReport ? 200 : 80;
-    return subscribeSales(
-      profileIsSuperAdmin,
-      branchScope,
-      setSales,
-      (err) => setSyncError(extractReadableError(err)),
-      salesLimit
-    );
+    void fetchSalesSnapshotOnce(profileIsSuperAdmin, branchScope, 50)
+      .then((list) => {
+        if (!cancelled) setSales(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     workspaceReady,
-    isSleeping,
-    visitedTabs.overview,
-    visitedTabs.sales_cash,
-    visitedTabs.reports,
-    canViewPosAny,
-    canViewReports,
-    canAuthorizeOrReport,
+    currentTab,
+    canViewOverviewData,
     profileIsSuperAdmin,
     profileBranchScopeKey,
+    refreshTick,
   ]);
 
   const missingRolesSeedAttemptedRef = useRef(false);
@@ -1570,81 +1697,68 @@ function ErpWorkspace() {
     }
   }, [workspaceReady, branches, profile?.branchScope, companySettings.tradeName]);
 
-  // 2. Suscripciones bajo demanda para POS y Catálogo (packs, precios por sede)
+  // 2. Packs comerciales (lectura única solo en POS o Catálogo)
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !(visitedTabs.pos || visitedTabs.catalog) || !canViewCatalog) {
-      setProductPacks([]);
-      setBranchConfigs([]);
+    if (!workspaceReady || !(currentTab === 'pos' || currentTab === 'catalog') || !canViewCatalog) {
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const onErr = (err: unknown) => setSyncError(extractReadableError(err));
-    const u1 = subscribeProductPacks(profileIsSuperAdmin, branchScope, setProductPacks, onErr);
-    const u2 = subscribeBranchProductConfigs(profileIsSuperAdmin, branchScope, setBranchConfigs, onErr);
+    void fetchProductPacksOnce(profileIsSuperAdmin, branchScope)
+      .then((list) => {
+        if (!cancelled) setProductPacks(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
     return () => {
-      u1();
-      u2();
+      cancelled = true;
     };
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.pos,
-    visitedTabs.catalog,
-    canViewCatalog,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
+  }, [workspaceReady, currentTab, canViewCatalog, profileIsSuperAdmin, profileBranchScopeKey, catalogMetaTick]);
 
-  // 3. Historial de precios (solo Catálogo)
+  // 3. Historial de precios (lectura única solo en Catálogo)
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.catalog || !canViewCatalogOnly) {
+    if (!workspaceReady || currentTab !== 'catalog' || !canViewCatalogOnly) {
       setPriceHistory([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribePriceHistory(profileIsSuperAdmin, branchScope, setPriceHistory, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.catalog,
-    canViewCatalogOnly,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
+    void fetchPriceHistoryOnce(profileIsSuperAdmin, branchScope)
+      .then((list) => {
+        if (!cancelled) setPriceHistory(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, currentTab, canViewCatalogOnly, profileIsSuperAdmin, profileBranchScopeKey, catalogMetaTick]);
 
-  // 4. Clientes (POS y Gestión de Clientes en Ventas/Caja cuando corresponde)
+  // 4. Clientes (lectura única solo en POS; en Ventas/Caja → Clientes se consulta bajo demanda)
   useEffect(() => {
-    if (isSleeping) return;
-    const needCustomers =
-      workspaceReady &&
-      ((Boolean(visitedTabs.pos) && canViewPosCreate) ||
-        (Boolean(visitedTabs.sales_cash) && (canAuthorizeOrReport || canEditPosVentas)));
-    if (!needCustomers) {
-      setCustomers([]);
+    if (!workspaceReady || currentTab !== 'pos' || !canViewPosCreate) {
+      if (currentTab !== 'pos') setCustomers([]);
       return;
     }
-    return subscribeCustomers(profileIsSuperAdmin, setCustomers, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.pos,
-    visitedTabs.sales_cash,
-    canViewPosCreate,
-    canAuthorizeOrReport,
-    canEditPosVentas,
-    profileIsSuperAdmin,
-  ]);
+    let cancelled = false;
+    void fetchCustomersSnapshotOnce(profileIsSuperAdmin, 250)
+      .then((list) => {
+        if (!cancelled) setCustomers(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, currentTab, canViewPosCreate, profileIsSuperAdmin]);
 
-  // 5. Notas / pedidos en espera (solo POS)
+  // 5. Notas / pedidos en espera (en vivo con límite 60 solo mientras el cajero está en POS)
   useEffect(() => {
     if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.pos || !canViewPosCreate) {
+    if (!workspaceReady || currentTab !== 'pos' || !canViewPosCreate) {
       setHeldOrders([]);
       return;
     }
@@ -1652,186 +1766,153 @@ function ErpWorkspace() {
     return subscribeHeldOrders(profileIsSuperAdmin, branchScope, setHeldOrders, (err) =>
       setSyncError(extractReadableError(err))
     );
-  }, [workspaceReady, isSleeping, visitedTabs.pos, canViewPosCreate, profileIsSuperAdmin, profileBranchScopeKey]);
+  }, [workspaceReady, isSleeping, currentTab, canViewPosCreate, profileIsSuperAdmin, profileBranchScopeKey]);
 
-  // 6. PINes de supervisor (POS y Centro Admin)
+  // 6. PINes de supervisor (lectura única en POS o Centro Admin)
   useEffect(() => {
-    if (isSleeping) return;
     if (
       !workspaceReady ||
-      !(visitedTabs.pos || visitedTabs.admin_hub) ||
+      !(currentTab === 'pos' || currentTab === 'admin_hub') ||
       !(profileIsSuperAdmin || canViewPosCreate)
     ) {
-      setSupervisorPins([]);
       return;
     }
-    return subscribeSupervisorPins(setSupervisorPins, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [workspaceReady, isSleeping, visitedTabs.pos, visitedTabs.admin_hub, profileIsSuperAdmin, canViewPosCreate]);
+    let cancelled = false;
+    void fetchSupervisorPinsOnce()
+      .then((list) => {
+        if (!cancelled) setSupervisorPins(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, currentTab, profileIsSuperAdmin, canViewPosCreate, usersRefreshTick]);
 
-  // 7. Movimientos de caja (supervisión ve todos; cajero ve solo los suyos)
+  // 7. Movimientos de caja: CERO escucha automática (consulta bajo demanda en Ventas/Caja y modal de POS)
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.sales_cash || !canViewCashMovements) {
-      setCashMovements([]);
-      return;
-    }
-    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const onlyActorUid = canViewAllCashMovements ? undefined : profile?.uid;
-    return subscribeCashMovements(
-      profileIsSuperAdmin,
-      branchScope,
-      setCashMovements,
-      (err) => setSyncError(extractReadableError(err)),
-      onlyActorUid
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.sales_cash,
-    canViewCashMovements,
-    canViewAllCashMovements,
-    profile?.uid,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
+    setCashMovements([]);
+  }, [currentTab]);
 
-  // 8. Documentos SUNAT (con control RBAC estricto para evitar exposición a cajeros básicos)
+  // 8. Documentos SUNAT: CERO lectura automática (se consulta bajo demanda en Ventas/Caja y en Reportes)
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !(visitedTabs.sales_cash || visitedTabs.reports) || !canViewSunatDocs) {
-      setSunatDocuments([]);
-      return;
-    }
-    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const sunatLimit = visitedTabs.reports ? 350 : canAuthorizeOrReport ? 250 : 120;
-    return subscribeSunatDocuments(
-      profileIsSuperAdmin,
-      branchScope,
-      setSunatDocuments,
-      (err) => setSyncError(extractReadableError(err)),
-      sunatLimit
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.sales_cash,
-    visitedTabs.reports,
-    canViewSunatDocs,
-    canAuthorizeOrReport,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
+    setSunatDocuments([]);
+  }, [currentTab]);
 
-  // 9. Movimientos de inventario y transferencias (Inventario / Reportes)
+  // 9. Movimientos de inventario y transferencias (lectura única compacta solo en Inventario; CERO en Reportes)
   useEffect(() => {
-    if (isSleeping) return;
-    const needMovements =
-      workspaceReady &&
-      ((Boolean(visitedTabs.inventory) && canViewInventory) ||
-        (Boolean(visitedTabs.reports) && canViewReports));
+    const needMovements = workspaceReady && currentTab === 'inventory' && canViewInventory;
     if (!needMovements) {
       setMovements([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribeInventoryMovements(profileIsSuperAdmin, branchScope, setMovements, (err) =>
-      setSyncError(extractReadableError(err))
-    );
+    void fetchInventoryMovementsOnce(profileIsSuperAdmin, branchScope, 60)
+      .then((list) => {
+        if (!cancelled) setMovements(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     workspaceReady,
-    isSleeping,
-    visitedTabs.inventory,
-    visitedTabs.reports,
+    currentTab,
     canViewInventory,
-    canViewReports,
     profileIsSuperAdmin,
     profileBranchScopeKey,
+    inventoryRefreshTick,
   ]);
 
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.inventory || !canViewInventory) {
+    if (!workspaceReady || currentTab !== 'inventory' || !canViewInventory) {
       setTransfers([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribeStockTransfers(profileIsSuperAdmin, branchScope, setTransfers, (err) =>
-      setSyncError(extractReadableError(err))
-    );
+    void fetchStockTransfersOnce(profileIsSuperAdmin, branchScope)
+      .then((list) => {
+        if (!cancelled) setTransfers(list);
+      })
+      .catch((err) => {
+        if (!cancelled) setSyncError(extractReadableError(err));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [
     workspaceReady,
-    isSleeping,
-    visitedTabs.inventory,
+    currentTab,
     canViewInventory,
     profileIsSuperAdmin,
     profileBranchScopeKey,
+    inventoryRefreshTick,
   ]);
 
-  // 10. Compras, Órdenes de Compra, Proveedores y Devoluciones (con control RBAC estricto)
+  // 10. Compras, Órdenes de Compra, Proveedores y Devoluciones (lectura única con getDocs SOLO en Compras; refrescada al guardar/editar/anular)
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !(visitedTabs.compras || visitedTabs.reports) || !canViewCompras) {
+    if (!workspaceReady || currentTab !== 'compras' || !canViewCompras) {
       setPurchases([]);
-      return;
-    }
-    const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribePurchases(profileIsSuperAdmin, branchScope, setPurchases, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.compras,
-    visitedTabs.reports,
-    canViewCompras,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
-
-  useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.compras || !canViewCompras) {
       setPurchaseOrders([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    return subscribePurchaseOrders(profileIsSuperAdmin, branchScope, setPurchaseOrders, (err) =>
-      setSyncError(extractReadableError(err))
-    );
-  }, [
-    workspaceReady,
-    isSleeping,
-    visitedTabs.compras,
-    canViewCompras,
-    profileIsSuperAdmin,
-    profileBranchScopeKey,
-  ]);
+    const onErr = (err: unknown) => {
+      if (!cancelled) setSyncError(extractReadableError(err));
+    };
+    void fetchPurchasesOnce(profileIsSuperAdmin, branchScope, 150)
+      .then((list) => {
+        if (!cancelled) setPurchases(list);
+      })
+      .catch(onErr);
+    void fetchPurchaseOrdersOnce(profileIsSuperAdmin, branchScope, 100)
+      .then((list) => {
+        if (!cancelled) setPurchaseOrders(list);
+      })
+      .catch(onErr);
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceReady, currentTab, canViewCompras, profileIsSuperAdmin, profileBranchScopeKey, comprasRefreshTick]);
 
   useEffect(() => {
-    if (isSleeping) return;
-    if (!workspaceReady || !visitedTabs.compras || !(canViewCompras || canViewInventory)) {
+    if (!workspaceReady || currentTab !== 'compras' || !(canViewCompras || canViewInventory)) {
       setSuppliers([]);
       setSupplierReturns([]);
       return;
     }
+    let cancelled = false;
     const branchScope = profileBranchScopeKey ? profileBranchScopeKey.split(',') : [];
-    const onErr = (err: unknown) => setSyncError(extractReadableError(err));
-    const u1 = subscribeSuppliers(setSuppliers, onErr);
-    const u2 = subscribeSupplierReturns(profileIsSuperAdmin, branchScope, setSupplierReturns, onErr);
+    const onErr = (err: unknown) => {
+      if (!cancelled) setSyncError(extractReadableError(err));
+    };
+    void fetchSuppliersOnce()
+      .then((list) => {
+        if (!cancelled) setSuppliers(list);
+      })
+      .catch(onErr);
+    void fetchSupplierReturnsOnce(profileIsSuperAdmin, branchScope, 100)
+      .then((list) => {
+        if (!cancelled) setSupplierReturns(list);
+      })
+      .catch(onErr);
     return () => {
-      u1();
-      u2();
+      cancelled = true;
     };
   }, [
     workspaceReady,
-    isSleeping,
-    visitedTabs.compras,
+    currentTab,
     canViewCompras,
     canViewInventory,
     profileIsSuperAdmin,
     profileBranchScopeKey,
+    comprasRefreshTick,
   ]);
 
   const handleQuickToggleTheme = (nextMode: 'light' | 'dark') => {

@@ -42,6 +42,7 @@ import {
   verifySupervisorPinHash,
 } from '../lib/authUtils.ts';
 import { auth, db, getSecondaryProvisioningApp } from '../lib/firebase.ts';
+import { notifyErpRefreshed } from '../lib/erpRefreshBus.ts';
 import { handleFirestoreError, isFirestoreOfflineError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -1001,6 +1002,59 @@ export async function fetchAuditLogsByLimaDate(
   }
 }
 
+export async function fetchAuditLogsOnce(
+  isAdminUser: boolean,
+  uid: string,
+  maxItems = 50
+): Promise<AuditLogEntry[]> {
+  const path = 'audit_logs';
+  const safeLimit = Math.max(10, Math.min(120, maxItems));
+  const q = isAdminUser
+    ? query(collection(db, path), orderBy('createdAt', 'desc'), limit(safeLimit))
+    : query(collection(db, path), where('actorUid', '==', uid), orderBy('createdAt', 'desc'), limit(Math.min(40, safeLimit)));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<AuditLogEntry, 'id'>),
+  }));
+}
+
+export async function fetchRolesOnce(isAdminUser: boolean): Promise<ErpRole[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'roles'), limit(50))
+    : query(collection(db, 'roles'), where('isActive', '==', true), limit(50));
+  const snap = await getDocs(q);
+  const items: ErpRole[] = snap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<ErpRole, 'id'>),
+  }));
+  items.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return items;
+}
+
+export async function fetchUsersOnce(): Promise<UserProfile[]> {
+  const snap = await getDocs(query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(200)));
+  return snap.docs.map((d) => d.data() as UserProfile);
+}
+
+export async function fetchSupervisorPinsOnce(): Promise<SupervisorPin[]> {
+  const snap = await getDocs(query(collection(db, 'supervisor_pins'), limit(50)));
+  const list = snap.docs.map((d) => d.data() as SupervisorPin);
+  list.sort((a, b) => a.fullName.localeCompare(b.fullName, 'es'));
+  return list;
+}
+
+export async function fetchSessionsOnce(isAdminUser: boolean, uid: string): Promise<UserSession[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'sessions'), orderBy('startedAt', 'desc'), limit(100))
+    : query(collection(db, 'sessions'), where('uid', '==', uid), orderBy('startedAt', 'desc'), limit(30));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<UserSession, 'id'>),
+  }));
+}
+
 export async function deleteAuditLogsByIds(ids: string[]): Promise<number> {
   if (ids.length === 0) return 0;
   const CHUNK_SIZE = 400;
@@ -1141,6 +1195,7 @@ export async function createStaffWorker(params: {
       summary: `Creación de trabajador ${params.fullName} (usuario: ${cleanUsername}, rol: ${params.roleName}).`,
     });
 
+    notifyErpRefreshed('users');
     return { uid: newUid, username: cleanUsername, authEmail };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `users/${newUid}`);
@@ -1238,6 +1293,7 @@ export async function updateUserAccess(params: {
       result: 'success',
       summary: `Actualización de accesos y rol para ${params.updates.fullName}.`,
     });
+    notifyErpRefreshed('users');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1300,6 +1356,7 @@ export async function setUserStatusAndRevokeSessions(params: {
       result: 'success',
       summary: `Estado de ${params.target.fullName} cambiado a "${params.nextStatus}" con revocación de sesiones.`,
     });
+    notifyErpRefreshed('users');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1352,6 +1409,7 @@ export async function saveSupervisorPin(params: {
       result: 'success',
       summary: `PIN de autorización configurado con hash SHA-256 para ${params.targetFullName} (@${fmt.normalized}).`,
     });
+    notifyErpRefreshed('users');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1511,6 +1569,7 @@ export async function saveRoleDefinition(params: {
         summary: `Creación de nuevo rol personalizado "${params.name}".`,
       });
     }
+    notifyErpRefreshed('org');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1540,6 +1599,7 @@ export async function revokeUserSessionByAdmin(params: {
       result: 'success',
       summary: `Sesión revocada remotamente para ${params.session.userFullName}.`,
     });
+    notifyErpRefreshed('users');
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

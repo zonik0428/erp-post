@@ -15,6 +15,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase.ts';
+import { notifyErpRefreshed } from '../lib/erpRefreshBus.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import {
   MULTI_RUC_BRANCH_PRESETS,
@@ -296,6 +297,7 @@ export async function initializeBaseOrganizationStructure(actorUid: string, acto
       summary: 'Inicialización de estructura base: 2 sedes, 2 almacenes, 7 cajas y 6 series documentales.',
     });
 
+    notifyErpRefreshed('org');
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'branches');
@@ -432,6 +434,7 @@ export async function saveBranch(params: {
         summary: `Creación de nueva sede ${cleanCode} (${params.name}${cleanRuc ? ` · RUC ${cleanRuc}` : ''}).`,
       });
     }
+    notifyErpRefreshed('org');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -491,6 +494,7 @@ export async function applyMultiRucBranchPresets(params: {
       result: 'success',
       summary: 'Configuración fiscal Multi-RUC aplicada a Sede 1 (20613593692) y Sede 2 (20616332920).',
     });
+    notifyErpRefreshed('org');
     return updatedCount;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'branches');
@@ -563,6 +567,7 @@ export async function saveWarehouse(params: {
         summary: `Nuevo almacén ${cleanCode} creado en sede ${params.branchCode}.`,
       });
     }
+    notifyErpRefreshed('org');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -647,6 +652,7 @@ export async function saveCashRegister(params: {
         summary: `Nueva caja registradora ${cleanCode} creada en sede ${params.branchCode}.`,
       });
     }
+    notifyErpRefreshed('org');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -722,6 +728,7 @@ export async function saveDocumentSeries(params: {
         summary: `Serie documental ${cleanSeries} (${params.documentType}) creada en sede ${params.branchCode}.`,
       });
     }
+    notifyErpRefreshed('org');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -815,6 +822,7 @@ export async function saveDocumentSeriesBatch(params: {
       summary: `Configuración múltiple de ${seriesCodes.length} series en ${params.branchCode}: ${seriesCodes.join(', ')}.`,
     });
 
+    notifyErpRefreshed('org');
     return { created, updated, seriesCodes };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'document_series/batch');
@@ -870,10 +878,51 @@ export async function deleteDocumentSeries(params: {
       result: 'success',
       summary: `Serie documental ${seriesRecord.series} (${seriesRecord.branchCode}) eliminada.`,
     });
+    notifyErpRefreshed('org');
   } catch (error) {
     if (error instanceof Error && error.message.includes('No se puede eliminar')) {
       throw error;
     }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+export async function fetchBranchesOnce(isAdminUser: boolean): Promise<Branch[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'branches'), limit(100))
+    : query(collection(db, 'branches'), where('isActive', '==', true), limit(100));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Branch, 'id'>) }));
+  list.sort((a, b) => a.code.localeCompare(b.code, 'es'));
+  return list;
+}
+
+export async function fetchWarehousesOnce(isAdminUser: boolean): Promise<Warehouse[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'warehouses'), limit(150))
+    : query(collection(db, 'warehouses'), where('isActive', '==', true), limit(150));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Warehouse, 'id'>) }));
+  list.sort((a, b) => a.code.localeCompare(b.code, 'es'));
+  return list;
+}
+
+export async function fetchCashRegistersOnce(isAdminUser: boolean): Promise<CashRegister[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'cash_registers'), limit(200))
+    : query(collection(db, 'cash_registers'), where('isActive', '==', true), limit(200));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CashRegister, 'id'>) }));
+  list.sort((a, b) => a.code.localeCompare(b.code, 'es'));
+  return list;
+}
+
+export async function fetchDocumentSeriesOnce(isAdminUser: boolean): Promise<DocumentSeries[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'document_series'), limit(200))
+    : query(collection(db, 'document_series'), where('isActive', '==', true), limit(200));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DocumentSeries, 'id'>) }));
+  list.sort((a, b) => a.series.localeCompare(b.series, 'es'));
+  return list;
 }

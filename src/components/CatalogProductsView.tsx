@@ -481,83 +481,72 @@ export function CatalogProductsView({
     };
   }, [profile?.uid, isAdminUser, branchScopeKey, catalogCacheTick]);
 
-  useEffect(() => {
-    const term = searchTerm.trim();
-    if (!profile || term.length < 2) {
-      setServerSearchHits([]);
-      setSearchingServer(false);
-      return;
-    }
-    let cancelled = false;
-    setSearchingServer(true);
-    const timer = window.setTimeout(() => {
-      void searchProductsServer({
-        term,
-        isAdminUser,
-        branchScope: profile.branchScope,
-        maxResults: 120,
-      })
-        .then((hits) => {
-          if (!cancelled) setServerSearchHits(hits);
-        })
-        .catch(() => {
-          if (!cancelled) setServerSearchHits([]);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingServer(false);
-        });
-    }, 240);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [searchTerm, profile?.uid, isAdminUser, profile?.branchScope]);
-
   const hasAttributeFilter =
     categoryFilter !== 'all' ||
     brandFilter !== 'all' ||
     scopeFilter !== 'all' ||
     statusFilter === 'inactive';
 
-  useEffect(() => {
-    if (!profile || !hasAttributeFilter || searchTerm.trim().length >= 2) {
-      setServerFilterHits([]);
+  const runServerCatalogSearch = useCallback(async () => {
+    if (!profile) return;
+    const term = searchTerm.trim();
+    if (term.length >= 2) {
+      setSearchingServer(true);
+      try {
+        const hits = await searchProductsServer({
+          term,
+          isAdminUser,
+          branchScope: profile.branchScope,
+          maxResults: 120,
+        });
+        setServerSearchHits(hits);
+        setServerFilterHits([]);
+      } catch {
+        setServerSearchHits([]);
+      } finally {
+        setSearchingServer(false);
+      }
       return;
     }
-    let cancelled = false;
-    setSearchingServer(true);
-    void fetchFilteredProductsServer({
-      isAdminUser,
-      branchScope: profile.branchScope,
-      categoryId: categoryFilter,
-      brandId: brandFilter,
-      scopeFilter,
-      statusFilter,
-      maxResults: 600,
-    })
-      .then((hits) => {
-        if (!cancelled) setServerFilterHits(hits);
-      })
-      .catch(() => {
-        if (!cancelled) setServerFilterHits([]);
-      })
-      .finally(() => {
-        if (!cancelled) setSearchingServer(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (hasAttributeFilter) {
+      setSearchingServer(true);
+      try {
+        const hits = await fetchFilteredProductsServer({
+          isAdminUser,
+          branchScope: profile.branchScope,
+          categoryId: categoryFilter,
+          brandId: brandFilter,
+          scopeFilter,
+          statusFilter,
+          maxResults: 600,
+        });
+        setServerFilterHits(hits);
+      } catch {
+        setServerFilterHits([]);
+      } finally {
+        setSearchingServer(false);
+      }
+    }
   }, [
-    profile?.uid,
+    profile,
+    searchTerm,
     isAdminUser,
-    profile?.branchScope,
     hasAttributeFilter,
     categoryFilter,
     brandFilter,
     scopeFilter,
     statusFilter,
-    searchTerm,
   ]);
+
+  // Limpiar resultados remotos cuando el usuario borra la búsqueda
+  useEffect(() => {
+    if (searchTerm.trim().length < 2) {
+      setServerSearchHits([]);
+    }
+    if (!hasAttributeFilter) {
+      setServerFilterHits([]);
+    }
+  }, [searchTerm, hasAttributeFilter]);
 
   // Reiniciar a página 1 al cambiar cualquier filtro o búsqueda
   useEffect(() => {
@@ -1657,20 +1646,32 @@ export function CatalogProductsView({
       {subTab === 'catalog' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <div className="lg:col-span-2 relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="Buscar en servidor por nombre, SKU interno o código de barras..."
-                className="w-full pl-9 pr-24 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
-              />
-              {searchingServer && (
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-slate-500">
-                  Buscando...
-                </span>
-              )}
+            <div className="lg:col-span-2 relative flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void runServerCatalogSearch();
+                    }
+                  }}
+                  placeholder="Filtrar local o Enter para buscar en servidor..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={searchingServer || (searchTerm.trim().length < 2 && !hasAttributeFilter)}
+                onClick={() => void runServerCatalogSearch()}
+                className="px-3 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-40 cursor-pointer shrink-0"
+                title="Consultar en Firestore (evita lecturas mientras escribes)"
+              >
+                {searchingServer ? 'Buscando...' : 'Buscar'}
+              </button>
             </div>
 
             <select

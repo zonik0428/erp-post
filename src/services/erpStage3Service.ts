@@ -26,6 +26,7 @@ import {
 import { readSheet } from 'read-excel-file/browser';
 import writeXlsxFile, { type SheetData } from 'write-excel-file/browser';
 import { db } from '../lib/firebase.ts';
+import { notifyErpRefreshed } from '../lib/erpRefreshBus.ts';
 import { handleFirestoreError, OperationType } from '../lib/firestoreErrors.ts';
 import { isSafeStoredMediaPath } from '../lib/imageUtils.ts';
 import {
@@ -671,6 +672,192 @@ export function subscribeStockTransfers(
   return () => unsubs.forEach((u) => u());
 }
 
+export async function fetchCategoriesOnce(isAdminUser: boolean): Promise<Category[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'categories'), limit(1000))
+    : query(collection(db, 'categories'), where('isActive', '==', true), limit(1000));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Category, 'id'>) }));
+  list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return list;
+}
+
+export async function fetchBrandsOnce(isAdminUser: boolean): Promise<Brand[]> {
+  const q = isAdminUser
+    ? query(collection(db, 'brands'), limit(1000))
+    : query(collection(db, 'brands'), where('isActive', '==', true), limit(1000));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Brand, 'id'>) }));
+  list.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  return list;
+}
+
+export async function fetchProductsOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 1500
+): Promise<Product[]> {
+  const path = 'products';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobalScope && scopes.length === 0) return [];
+  const safeLimit = Math.max(100, Math.min(2000, maxItems));
+  if (hasGlobalScope) {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('nameLower', 'asc'), limit(safeLimit))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+  }
+  const [globalSnap, branchSnap] = await Promise.all([
+    getDocs(query(collection(db, path), where('isGlobal', '==', true), orderBy('nameLower', 'asc'), limit(1200))),
+    getDocs(query(collection(db, path), where('exclusiveBranchCode', 'in', scopes), limit(400))),
+  ]);
+  const map = new Map<string, Product>();
+  globalSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+  branchSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+  return Array.from(map.values()).sort((a, b) => {
+    const an = (a.nameLower || a.name).toLowerCase();
+    const bn = (b.nameLower || b.name).toLowerCase();
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
+}
+
+export async function fetchBranchProductConfigsOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 1500
+): Promise<BranchProductConfig[]> {
+  const path = 'branch_product_configs';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobalScope && scopes.length === 0) return [];
+  const safeLimit = Math.max(100, Math.min(2000, maxItems));
+  const q = hasGlobalScope
+    ? query(collection(db, path), limit(safeLimit))
+    : query(collection(db, path), where('branchCode', 'in', scopes), limit(safeLimit));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<BranchProductConfig, 'id'>) }));
+}
+
+export async function fetchInventoryBalancesOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 1500
+): Promise<InventoryBalance[]> {
+  const path = 'inventory_balances';
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobalScope && scopes.length === 0) return [];
+  const safeLimit = Math.max(100, Math.min(2000, maxItems));
+  if (hasGlobalScope || scopes.length === 1) {
+    const q = hasGlobalScope
+      ? query(collection(db, path), orderBy('productName', 'asc'), limit(safeLimit))
+      : query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('productName', 'asc'), limit(Math.min(1200, safeLimit)));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }))
+      .sort((a, b) => {
+        const an = a.productName.toLowerCase();
+        const bn = b.productName.toLowerCase();
+        return an < bn ? -1 : an > bn ? 1 : 0;
+      });
+  }
+  const perBranch = Math.max(150, Math.floor(safeLimit / scopes.length));
+  const snaps = await Promise.all(
+    scopes.map((bCode) =>
+      getDocs(query(collection(db, path), where('branchCode', '==', bCode), orderBy('productName', 'asc'), limit(perBranch)))
+    )
+  );
+  const map = new Map<string, InventoryBalance>();
+  snaps.forEach((snap) =>
+    snap.docs.forEach((d) => map.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }))
+  );
+  return Array.from(map.values()).sort((a, b) => {
+    const an = a.productName.toLowerCase();
+    const bn = b.productName.toLowerCase();
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
+}
+
+export async function fetchPriceHistoryOnce(
+  isAdminUser: boolean,
+  branchScope: string[]
+): Promise<PriceHistoryEntry[]> {
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = ['GLOBAL', ...branchScope.filter((s) => s && s !== 'ALL')].slice(0, 10);
+  const q = hasGlobalScope
+    ? query(collection(db, 'price_history'), orderBy('createdAt', 'desc'), limit(200))
+    : query(collection(db, 'price_history'), where('branchCode', 'in', scopes), limit(200));
+  const snap = await getDocs(q);
+  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PriceHistoryEntry, 'id'>) }));
+  list.sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+  return list;
+}
+
+export async function fetchInventoryMovementsOnce(
+  isAdminUser: boolean,
+  branchScope: string[],
+  maxItems = 150
+): Promise<InventoryMovement[]> {
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (!hasGlobalScope && scopes.length === 0) return [];
+  const safeLimit = Math.max(30, Math.min(300, maxItems));
+  if (hasGlobalScope || scopes.length === 1) {
+    const q = hasGlobalScope
+      ? query(collection(db, 'inventory_movements'), orderBy('createdAt', 'desc'), limit(safeLimit))
+      : query(
+          collection(db, 'inventory_movements'),
+          where('branchCode', '==', scopes[0]),
+          orderBy('createdAt', 'desc'),
+          limit(safeLimit)
+        );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }));
+  }
+  const perBranch = Math.max(30, Math.floor(safeLimit / scopes.length));
+  const snaps = await Promise.all(
+    scopes.map((bCode) =>
+      getDocs(
+        query(
+          collection(db, 'inventory_movements'),
+          where('branchCode', '==', bCode),
+          orderBy('createdAt', 'desc'),
+          limit(perBranch)
+        )
+      )
+    )
+  );
+  const merged = new Map<string, InventoryMovement>();
+  snaps.forEach((s) =>
+    s.docs.forEach((d) => merged.set(d.id, { id: d.id, ...(d.data() as Omit<InventoryMovement, 'id'>) }))
+  );
+  return Array.from(merged.values())
+    .sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt))
+    .slice(0, safeLimit);
+}
+
+export async function fetchStockTransfersOnce(
+  isAdminUser: boolean,
+  branchScope: string[]
+): Promise<StockTransfer[]> {
+  const hasGlobalScope = isAdminUser || branchScope.includes('ALL');
+  if (hasGlobalScope) {
+    const snap = await getDocs(query(collection(db, 'stock_transfers'), orderBy('createdAt', 'desc'), limit(150)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+  }
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  if (scopes.length === 0) return [];
+  const [fromSnap, toSnap] = await Promise.all([
+    getDocs(query(collection(db, 'stock_transfers'), where('fromBranchCode', 'in', scopes), limit(100))),
+    getDocs(query(collection(db, 'stock_transfers'), where('toBranchCode', 'in', scopes), limit(100))),
+  ]);
+  const merged = new Map<string, StockTransfer>();
+  fromSnap.docs.forEach((d) => merged.set(d.id, { id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+  toSnap.docs.forEach((d) => merged.set(d.id, { id: d.id, ...(d.data() as Omit<StockTransfer, 'id'>) }));
+  return Array.from(merged.values()).sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+}
+
 // ============================================================
 // INICIALIZACIÓN EXPLÍCITA DE CATEGORÍAS Y MARCAS COMERCIALES
 // ============================================================
@@ -795,6 +982,7 @@ export async function saveCategory(params: {
       result: 'success',
       summary: `${params.existing ? 'Actualización' : 'Creación'} de categoría "${cleanName}".`,
     });
+    notifyErpRefreshed('catalog_meta');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -843,6 +1031,7 @@ export async function saveBrand(params: {
       result: 'success',
       summary: `${params.existing ? 'Actualización' : 'Creación'} de marca "${cleanName}".`,
     });
+    notifyErpRefreshed('catalog_meta');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1125,6 +1314,7 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
     markPosCatalogCacheStale();
     void bumpCatalogVersionSeal(params.actorUid);
     await upsertProductsInAllCachedCatalogs([savedProduct]);
+    notifyErpRefreshed('products');
 
     return savedProduct;
   } catch (error) {
@@ -1184,6 +1374,7 @@ export async function batchSetProductsActive(params: {
         .filter((p) => p.isActive !== params.isActive)
         .map((p) => ({ ...p, isActive: params.isActive }));
       await upsertProductsInAllCachedCatalogs(updatedProducts);
+      notifyErpRefreshed('products');
     }
 
     return updatedCount;
@@ -1477,6 +1668,7 @@ export async function batchDeleteUnusedProducts(params: {
       markPosCatalogCacheStale();
       void bumpCatalogVersionSeal(params.actorUid);
       await removeProductsFromAllCachedCatalogs(deletedIds);
+      notifyErpRefreshed('products');
     }
 
     return { deletedIds, deletedNames, blocked };
@@ -1946,6 +2138,7 @@ export async function deleteCatalogProductsBatchChunked(params: {
       markPosCatalogCacheStale();
       void bumpCatalogVersionSeal(params.actorUid);
       await removeProductsFromAllCachedCatalogs(deletedIds);
+      notifyErpRefreshed('products');
     }
 
     return { deletedIds, deletedNames, blocked, paused };
@@ -2033,6 +2226,7 @@ export async function saveBranchProductConfig(params: {
       result: 'success',
       summary: `Tarifa en ${params.branch.code} para ${params.product.internalCode}: S/ ${newSalePrice.toFixed(2)}.`,
     });
+    notifyErpRefreshed('catalog_meta');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -2409,6 +2603,7 @@ export async function importProductsBatch(params: {
 
     markPosCatalogCacheStale();
     void bumpCatalogVersionSeal(params.actorUid);
+    notifyErpRefreshed('products');
     return { createdCount, updatedCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'products');
@@ -2690,6 +2885,7 @@ export async function recordInventoryMovement(params: {
       summary: `${params.movementType}: ${params.product.internalCode} en ${params.warehouse.code} (${resultPrev} → ${resultNew}).`,
     });
 
+    notifyErpRefreshed('inventory');
     return { previousQuantity: resultPrev, newQuantity: resultNew };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Stock insuficiente')) {
@@ -2861,6 +3057,7 @@ export async function transferBetweenWarehousesImmediate(params: {
       summary: `Traslado de ${qty} und. de ${params.product.internalCode}: ${params.fromWarehouse.code} → ${params.toWarehouse.code}.`,
     });
 
+    notifyErpRefreshed('inventory');
     return { fromPrevious, fromNew, toPrevious, toNew };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Stock insuficiente')) {
@@ -2978,6 +3175,7 @@ export async function applyBulkInventoryAdjustments(params: {
     });
   }
 
+  if (adjustedCount > 0) notifyErpRefreshed('inventory');
   return adjustedCount;
 }
 
@@ -3061,6 +3259,7 @@ export async function createStockTransfer(params: {
       summary: `Solicitud de transferencia ${code}: ${params.fromWarehouse.code} → ${params.toWarehouse.code} (${cleanItems.length} ítems).`,
     });
 
+    notifyErpRefreshed('inventory');
     return transferRef.id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'stock_transfers');
@@ -3315,6 +3514,7 @@ export async function advanceStockTransfer(params: {
         summary: `Recepción confirmada de ${params.transfer.code} en ${params.transfer.toWarehouseCode}.`,
       });
     }
+    notifyErpRefreshed('inventory');
   } catch (error) {
     if (
       error instanceof Error &&
@@ -5073,6 +5273,7 @@ export async function updateProductImageUrl(params: {
     imageUrl: cleanUrl,
   };
   await upsertProductsInAllCachedCatalogs([updated]).catch(() => undefined);
+  notifyErpRefreshed('products');
   return updated;
 }
 

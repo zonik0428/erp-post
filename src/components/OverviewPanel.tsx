@@ -283,10 +283,11 @@ export function OverviewPanel({
         <div className={`bg-white border border-slate-200 ${radiusClass} p-5`}>
           <p className="text-xs font-medium text-slate-500">Catálogo y sedes</p>
           <p className="mt-2 text-3xl font-semibold text-slate-900 tabular-nums font-mono">
-            {activeProductsCount}
+            {products.length > 0 ? activeProductsCount : '—'}
           </p>
           <p className="mt-2 text-xs text-slate-500 tabular-nums">
-            {lowStockCount} alertas stock · {branches.filter((b) => b.isActive).length} sedes ·{' '}
+            {balances.length > 0 ? `${lowStockCount} alertas stock · ` : ''}
+            {branches.filter((b) => b.isActive).length} sedes ·{' '}
             {registers.filter((r) => r.isActive).length} cajas
           </p>
         </div>
