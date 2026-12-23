@@ -909,25 +909,39 @@ export function PosTerminalView({
     return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
   }, [catalogScopeKey]);
 
-  const handleForceRefreshCatalog = () => {
+  const handleForceRefreshCatalog = (e?: React.MouseEvent<HTMLButtonElement>) => {
     if (!isOnline || !activeBranch || !activeWarehouse || syncingFullCatalog) return;
+    const isFull = Boolean(e?.shiftKey);
     setSyncingFullCatalog(true);
     void syncPosCatalogSnapshot({
       isAdminUser: isAdmin,
       branchScope: profile?.branchScope ?? [],
       branchCode: activeBranch.code,
       warehouseId: activeWarehouse.id,
-      forceFull: true,
+      forceFull: isFull,
+      incrementalRefresh: !isFull,
     })
       .then((res) => {
         if (res.products.length > 0) setCachedCatalogProducts(res.products);
         setCachedBranchBalances(res.balances);
         setCachedBranchConfigs(res.branchConfigs);
         setFullCatalogSynced(res.complete);
-        setFeedback({
-          type: 'success',
-          text: `Catálogo actualizado (${res.products.length.toLocaleString('es-PE')} productos disponibles).`,
-        });
+        if (isFull || res.usedFullSync) {
+          setFeedback({
+            type: 'success',
+            text: `Catálogo completo recargado (${res.products.length.toLocaleString('es-PE')} productos).`,
+          });
+        } else if (res.noChanges) {
+          setFeedback({
+            type: 'success',
+            text: 'Catálogo al día (sin cambios nuevos).',
+          });
+        } else {
+          setFeedback({
+            type: 'success',
+            text: `Catálogo actualizado: ${res.updatedCount ?? 0} producto(s) sincronizado(s).`,
+          });
+        }
       })
       .catch((err) => {
         setFeedback({ type: 'error', text: extractReadableError(err) });
@@ -1354,12 +1368,44 @@ export function PosTerminalView({
           : selectedCategoryId === '__unassigned__'
             ? branchUnassignedProducts
             : branchProducts;
+    const hasSearchQuery = effectiveSearchQuery.trim().length > 0;
+    const baseLimit =
+      selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
+        ? Math.max(60, sourcePool.length)
+        : 60;
+    const prioritizeFavorites =
+      selectedCategoryId !== '__favorites__' &&
+      (localPrefs.defaultSort === 'favorites_first' ||
+        (hasSearchQuery && localPrefs.defaultSort === 'default'));
+
+    if (prioritizeFavorites) {
+      const favPool: typeof sourcePool = [];
+      const nonFavPool: typeof sourcePool = [];
+      for (let i = 0; i < sourcePool.length; i += 1) {
+        if (isProductFavorite(sourcePool[i].product)) {
+          favPool.push(sourcePool[i]);
+        } else {
+          nonFavPool.push(sourcePool[i]);
+        }
+      }
+      const favHits = filterAndRankProducts(favPool, effectiveSearchQuery, {
+        categoryId: 'all',
+        limit: Math.max(baseLimit, favPool.length),
+      });
+      const nonFavHits = filterAndRankProducts(nonFavPool, effectiveSearchQuery, {
+        categoryId: 'all',
+        limit: baseLimit,
+      });
+      if (!hasSearchQuery && localPrefs.defaultSort === 'favorites_first') {
+        favHits.sort((a, b) => a.product.name.localeCompare(b.product.name, 'es'));
+        nonFavHits.sort((a, b) => a.product.name.localeCompare(b.product.name, 'es'));
+      }
+      return [...favHits, ...nonFavHits].slice(0, Math.max(baseLimit, favHits.length));
+    }
+
     const hits = filterAndRankProducts(sourcePool, effectiveSearchQuery, {
       categoryId: 'all',
-      limit:
-        selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
-          ? Math.max(60, sourcePool.length)
-          : 60,
+      limit: baseLimit,
     });
     if (localPrefs.defaultSort === 'default') return hits;
     const sorted = [...hits];
@@ -1375,12 +1421,6 @@ export function PosTerminalView({
           return priceB - priceA;
         case 'stock_desc':
           return b.stock - a.stock;
-        case 'favorites_first': {
-          const fa = isProductFavorite(a.product) ? 1 : 0;
-          const fb = isProductFavorite(b.product) ? 1 : 0;
-          if (fb !== fa) return fb - fa;
-          return a.product.name.localeCompare(b.product.name, 'es');
-        }
         case 'offers_first': {
           const oa = Number(a.product.extraPrices?.oferta) > 0 ? 1 : 0;
           const ob = Number(b.product.extraPrices?.oferta) > 0 ? 1 : 0;
@@ -1549,18 +1589,47 @@ export function PosTerminalView({
         : (hit.reservedStock ?? 0);
       merged.push({ ...hit, stock: liveStock, reserved: liveReserved });
     }
+    const baseLimit =
+      selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
+        ? Math.max(60, merged.length)
+        : 60;
+    const hasSearchQuery = effectiveSearchQuery.trim().length > 0;
+    const prioritizeFavorites =
+      selectedCategoryId !== '__favorites__' &&
+      (localPrefs.defaultSort === 'favorites_first' ||
+        (hasSearchQuery && localPrefs.defaultSort === 'default'));
+
+    if (prioritizeFavorites) {
+      const favPool: typeof merged = [];
+      const nonFavPool: typeof merged = [];
+      for (let i = 0; i < merged.length; i += 1) {
+        if (isProductFavorite(merged[i].product)) {
+          favPool.push(merged[i]);
+        } else {
+          nonFavPool.push(merged[i]);
+        }
+      }
+      const favHits = filterAndRankProducts(favPool, effectiveSearchQuery, {
+        categoryId: 'all',
+        limit: Math.max(baseLimit, favPool.length),
+      });
+      const nonFavHits = filterAndRankProducts(nonFavPool, effectiveSearchQuery, {
+        categoryId: 'all',
+        limit: baseLimit,
+      });
+      return [...favHits, ...nonFavHits].slice(0, Math.max(baseLimit, favHits.length));
+    }
+
     return filterAndRankProducts(merged, effectiveSearchQuery, {
       categoryId: 'all',
-      limit:
-        selectedCategoryId === '__favorites__' || selectedCategoryId === '__offers__'
-          ? Math.max(60, merged.length)
-          : 60,
+      limit: baseLimit,
     });
   }, [
     localCatalogHits,
     serverHits,
     effectiveSearchQuery,
     selectedCategoryId,
+    localPrefs.defaultSort,
     favoriteOverrides,
     activeCategoryIdSet,
     stockByProdId,
@@ -3482,7 +3551,7 @@ export function PosTerminalView({
                 type="button"
                 onClick={handleForceRefreshCatalog}
                 disabled={syncingFullCatalog || !isOnline}
-                title="Actualizar catálogo y existencias"
+                title="Actualizar cambios del catálogo (Shift+clic para recarga completa)"
                 className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${syncingFullCatalog ? 'animate-spin text-emerald-600' : ''}`} />

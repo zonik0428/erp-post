@@ -598,57 +598,69 @@ service cloud.firestore {
     }
 
     match /company_settings/{docId} {
-      allow get: if docId in ['main', 'ui_preferences'] && request.auth != null;
+      allow get: if docId in ['main', 'ui_preferences', 'catalog_meta'] && request.auth != null;
       allow list: if false;
-      allow create, update: if (isAdmin() || hasPerms('panel_admin', ['editar']) || (request.auth != null && request.auth.token.email in ['zonik201694@gmail.com', 'zonik202004@gmail.com'])) &&
+      allow create, update: if (
         (
+          docId == 'catalog_meta' &&
+          (isAdmin() || hasPerms('productos', ['crear', 'editar', 'desactivar', 'anular']) || hasPerms('compras', ['crear', 'anular']) || hasPerms('pos_ventas', ['crear']) || hasPerms('panel_admin', ['editar'])) &&
+          request.resource.data.keys().hasAll(['version', 'updatedByUid', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['version', 'updatedByUid', 'updatedAt']) &&
+          request.resource.data.version is int && request.resource.data.version >= 1 &&
+          request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
+        ) ||
+        (
+          (isAdmin() || hasPerms('panel_admin', ['editar']) || (request.auth != null && request.auth.token.email in ['zonik201694@gmail.com', 'zonik202004@gmail.com'])) &&
           (
-            docId == 'main' &&
-            request.resource.data.keys().hasAll(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'allowNegativeStock', 'maxDiscountWithoutPinPercent', 'autoPrintReceiptOnSale', 'allowManualUnitPriceEditInPos', 'defaultPosDocumentType', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.ruc is string && request.resource.data.ruc.matches('^[0-9]{11}$') &&
-            (!('ticketTemplate' in request.resource.data) || request.resource.data.ticketTemplate in ['classic', 'modern', 'compact', 'detailed']) &&
-            (!('ticketPaperSize' in request.resource.data) || request.resource.data.ticketPaperSize in ['80mm', '58mm', 'a4']) &&
-            (!('cardSurchargeEnabled' in request.resource.data) || request.resource.data.cardSurchargeEnabled is bool) &&
-            (!('cardSurchargePercent' in request.resource.data) || (request.resource.data.cardSurchargePercent is number && request.resource.data.cardSurchargePercent >= 0 && request.resource.data.cardSurchargePercent <= 25)) &&
-            (!('allowNegativeStock' in request.resource.data) || request.resource.data.allowNegativeStock is bool) &&
-            (!('maxDiscountWithoutPinPercent' in request.resource.data) || (request.resource.data.maxDiscountWithoutPinPercent is number && request.resource.data.maxDiscountWithoutPinPercent >= 0 && request.resource.data.maxDiscountWithoutPinPercent <= 100)) &&
-            (!('autoPrintReceiptOnSale' in request.resource.data) || request.resource.data.autoPrintReceiptOnSale is bool) &&
-            (!('allowManualUnitPriceEditInPos' in request.resource.data) || request.resource.data.allowManualUnitPriceEditInPos is bool) &&
-            (!('defaultPosDocumentType' in request.resource.data) || request.resource.data.defaultPosDocumentType in ['ticket', 'boleta', 'factura']) &&
-            request.resource.data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
-            request.resource.data.pseMode in ['sandbox', 'produccion'] &&
-            request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
-          ) ||
-          (
-            docId == 'ui_preferences' &&
-            request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'sleepPosEnabled', 'sleepPosMinutes', 'sleepAdminEnabled', 'sleepAdminMinutes', 'updatedByUid', 'updatedAt']) &&
-            request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
-            request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
-            (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
-            (!('darkSidebarHoverHex' in request.resource.data) || (request.resource.data.darkSidebarHoverHex is string && request.resource.data.darkSidebarHoverHex.matches('^#[0-9a-fA-F]{6}$'))) &&
-            (!('sidebarBlurPx' in request.resource.data) || (request.resource.data.sidebarBlurPx is number && request.resource.data.sidebarBlurPx >= 0 && request.resource.data.sidebarBlurPx <= 32)) &&
-            (!('sidebarTransparency' in request.resource.data) || (request.resource.data.sidebarTransparency is number && request.resource.data.sidebarTransparency >= 10 && request.resource.data.sidebarTransparency <= 85)) &&
-            (!('themeMode' in request.resource.data) || request.resource.data.themeMode in ['light', 'dark', 'auto']) &&
-            (!('cardStyle' in request.resource.data) || request.resource.data.cardStyle in ['pure_white', 'soft_gray', 'high_contrast', 'accent_tint']) &&
-            (!('interactiveHoverEffects' in request.resource.data) || request.resource.data.interactiveHoverEffects is bool) &&
-            (!('loginDesign' in request.resource.data) || request.resource.data.loginDesign in ['glass_blur', 'split_photo', 'dark_aurora']) &&
-            (!('loginImageGlassUrl' in request.resource.data) || (request.resource.data.loginImageGlassUrl is string && request.resource.data.loginImageGlassUrl.size() <= 90000)) &&
-            (!('loginImageSplitUrl' in request.resource.data) || (request.resource.data.loginImageSplitUrl is string && request.resource.data.loginImageSplitUrl.size() <= 90000)) &&
-            (!('loginImageDarkUrl' in request.resource.data) || (request.resource.data.loginImageDarkUrl is string && request.resource.data.loginImageDarkUrl.size() <= 90000)) &&
-            (!('loginWelcomeEnabled' in request.resource.data) || request.resource.data.loginWelcomeEnabled is bool) &&
-            (!('loginWelcomeText' in request.resource.data) || (request.resource.data.loginWelcomeText is string && request.resource.data.loginWelcomeText.size() <= 120)) &&
-            (!('loginWelcomeDynamicGreeting' in request.resource.data) || request.resource.data.loginWelcomeDynamicGreeting is bool) &&
-            (!('loginWelcomeAnimation' in request.resource.data) || request.resource.data.loginWelcomeAnimation in ['typing', 'fade_up', 'word_reveal', 'glow_slide']) &&
-            (!('loginSupportText' in request.resource.data) || (request.resource.data.loginSupportText is string && request.resource.data.loginSupportText.size() <= 120)) &&
-            (!('sleepPosEnabled' in request.resource.data) || request.resource.data.sleepPosEnabled is bool) &&
-            (!('sleepPosMinutes' in request.resource.data) || (request.resource.data.sleepPosMinutes is number && request.resource.data.sleepPosMinutes >= 1 && request.resource.data.sleepPosMinutes <= 240)) &&
-            (!('sleepAdminEnabled' in request.resource.data) || request.resource.data.sleepAdminEnabled is bool) &&
-            (!('sleepAdminMinutes' in request.resource.data) || (request.resource.data.sleepAdminMinutes is number && request.resource.data.sleepAdminMinutes >= 1 && request.resource.data.sleepAdminMinutes <= 240)) &&
-            request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
+            (
+              docId == 'main' &&
+              request.resource.data.keys().hasAll(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+              request.resource.data.keys().hasOnly(['ruc', 'businessName', 'tradeName', 'fiscalAddress', 'phone', 'email', 'ticketFooter', 'logoUrl', 'ticketTemplate', 'ticketPaperSize', 'cardSurchargeEnabled', 'cardSurchargePercent', 'allowNegativeStock', 'maxDiscountWithoutPinPercent', 'autoPrintReceiptOnSale', 'allowManualUnitPriceEditInPos', 'defaultPosDocumentType', 'pseProvider', 'pseMode', 'pseEndpointUrl', 'updatedByUid', 'updatedAt']) &&
+              request.resource.data.ruc is string && request.resource.data.ruc.matches('^[0-9]{11}$') &&
+              (!('ticketTemplate' in request.resource.data) || request.resource.data.ticketTemplate in ['classic', 'modern', 'compact', 'detailed']) &&
+              (!('ticketPaperSize' in request.resource.data) || request.resource.data.ticketPaperSize in ['80mm', '58mm', 'a4']) &&
+              (!('cardSurchargeEnabled' in request.resource.data) || request.resource.data.cardSurchargeEnabled is bool) &&
+              (!('cardSurchargePercent' in request.resource.data) || (request.resource.data.cardSurchargePercent is number && request.resource.data.cardSurchargePercent >= 0 && request.resource.data.cardSurchargePercent <= 25)) &&
+              (!('allowNegativeStock' in request.resource.data) || request.resource.data.allowNegativeStock is bool) &&
+              (!('maxDiscountWithoutPinPercent' in request.resource.data) || (request.resource.data.maxDiscountWithoutPinPercent is number && request.resource.data.maxDiscountWithoutPinPercent >= 0 && request.resource.data.maxDiscountWithoutPinPercent <= 100)) &&
+              (!('autoPrintReceiptOnSale' in request.resource.data) || request.resource.data.autoPrintReceiptOnSale is bool) &&
+              (!('allowManualUnitPriceEditInPos' in request.resource.data) || request.resource.data.allowManualUnitPriceEditInPos is bool) &&
+              (!('defaultPosDocumentType' in request.resource.data) || request.resource.data.defaultPosDocumentType in ['ticket', 'boleta', 'factura']) &&
+              request.resource.data.pseProvider in ['sunat_beta', 'sunat_prod', 'nubefact_sandbox', 'nubefact_prod', 'interno'] &&
+              request.resource.data.pseMode in ['sandbox', 'produccion'] &&
+              request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
+            ) ||
+            (
+              docId == 'ui_preferences' &&
+              request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
+              request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'sleepPosEnabled', 'sleepPosMinutes', 'sleepAdminEnabled', 'sleepAdminMinutes', 'updatedByUid', 'updatedAt']) &&
+              request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
+              request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
+              (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+              (!('darkSidebarHoverHex' in request.resource.data) || (request.resource.data.darkSidebarHoverHex is string && request.resource.data.darkSidebarHoverHex.matches('^#[0-9a-fA-F]{6}$'))) &&
+              (!('sidebarBlurPx' in request.resource.data) || (request.resource.data.sidebarBlurPx is number && request.resource.data.sidebarBlurPx >= 0 && request.resource.data.sidebarBlurPx <= 32)) &&
+              (!('sidebarTransparency' in request.resource.data) || (request.resource.data.sidebarTransparency is number && request.resource.data.sidebarTransparency >= 10 && request.resource.data.sidebarTransparency <= 85)) &&
+              (!('themeMode' in request.resource.data) || request.resource.data.themeMode in ['light', 'dark', 'auto']) &&
+              (!('cardStyle' in request.resource.data) || request.resource.data.cardStyle in ['pure_white', 'soft_gray', 'high_contrast', 'accent_tint']) &&
+              (!('interactiveHoverEffects' in request.resource.data) || request.resource.data.interactiveHoverEffects is bool) &&
+              (!('loginDesign' in request.resource.data) || request.resource.data.loginDesign in ['glass_blur', 'split_photo', 'dark_aurora']) &&
+              (!('loginImageGlassUrl' in request.resource.data) || (request.resource.data.loginImageGlassUrl is string && request.resource.data.loginImageGlassUrl.size() <= 90000)) &&
+              (!('loginImageSplitUrl' in request.resource.data) || (request.resource.data.loginImageSplitUrl is string && request.resource.data.loginImageSplitUrl.size() <= 90000)) &&
+              (!('loginImageDarkUrl' in request.resource.data) || (request.resource.data.loginImageDarkUrl is string && request.resource.data.loginImageDarkUrl.size() <= 90000)) &&
+              (!('loginWelcomeEnabled' in request.resource.data) || request.resource.data.loginWelcomeEnabled is bool) &&
+              (!('loginWelcomeText' in request.resource.data) || (request.resource.data.loginWelcomeText is string && request.resource.data.loginWelcomeText.size() <= 120)) &&
+              (!('loginWelcomeDynamicGreeting' in request.resource.data) || request.resource.data.loginWelcomeDynamicGreeting is bool) &&
+              (!('loginWelcomeAnimation' in request.resource.data) || request.resource.data.loginWelcomeAnimation in ['typing', 'fade_up', 'word_reveal', 'glow_slide']) &&
+              (!('loginSupportText' in request.resource.data) || (request.resource.data.loginSupportText is string && request.resource.data.loginSupportText.size() <= 120)) &&
+              (!('sleepPosEnabled' in request.resource.data) || request.resource.data.sleepPosEnabled is bool) &&
+              (!('sleepPosMinutes' in request.resource.data) || (request.resource.data.sleepPosMinutes is number && request.resource.data.sleepPosMinutes >= 1 && request.resource.data.sleepPosMinutes <= 240)) &&
+              (!('sleepAdminEnabled' in request.resource.data) || request.resource.data.sleepAdminEnabled is bool) &&
+              (!('sleepAdminMinutes' in request.resource.data) || (request.resource.data.sleepAdminMinutes is number && request.resource.data.sleepAdminMinutes >= 1 && request.resource.data.sleepAdminMinutes <= 240)) &&
+              request.resource.data.updatedByUid == request.auth.uid && request.resource.data.updatedAt == request.time
+            )
           )
-        );
+        )
+      );
       allow delete: if false;
     }
 

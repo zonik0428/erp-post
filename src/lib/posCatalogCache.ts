@@ -11,6 +11,7 @@ export interface PosCatalogCacheRecord {
   syncedAtMs: number;
   complete: boolean;
   products: Product[];
+  catalogVersion?: number;
 }
 
 export interface PosBranchDataCacheRecord {
@@ -182,6 +183,7 @@ export async function savePosCatalogCache(record: PosCatalogCacheRecord): Promis
     syncedAtMs: record.syncedAtMs,
     complete: record.complete,
     products: record.products.map(sanitizeProductForCache),
+    ...(typeof record.catalogVersion === 'number' ? { catalogVersion: record.catalogVersion } : {}),
   };
   await new Promise<void>((resolve) => {
     try {
@@ -234,6 +236,9 @@ export async function upsertProductsInAllCachedCatalogs(
               syncedAtMs: rec.syncedAtMs,
               complete: rec.complete,
               products: Array.from(map.values()),
+              ...(typeof rec.catalogVersion === 'number'
+                ? { catalogVersion: rec.catalogVersion }
+                : {}),
             });
           }
         }
@@ -272,6 +277,9 @@ export async function removeProductsFromAllCachedCatalogs(
               syncedAtMs: rec.syncedAtMs,
               complete: rec.complete,
               products: filtered,
+              ...(typeof rec.catalogVersion === 'number'
+                ? { catalogVersion: rec.catalogVersion }
+                : {}),
             });
           }
         }

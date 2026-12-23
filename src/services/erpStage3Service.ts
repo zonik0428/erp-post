@@ -5,6 +5,7 @@ import {
   getCountFromServer,
   getDoc,
   getDocs,
+  increment,
   limit,
   onSnapshot,
   orderBy,
@@ -1116,9 +1117,13 @@ export async function saveProduct(params: SaveProductParams): Promise<Product> {
       isGlobal: params.isGlobal,
       exclusiveBranchCode: exclusiveCode,
       isActive: params.isActive,
+      ...(typeof params.existing?.isPosFavorite === 'boolean'
+        ? { isPosFavorite: params.existing.isPosFavorite }
+        : {}),
     };
 
     markPosCatalogCacheStale();
+    void bumpCatalogVersionSeal(params.actorUid);
     await upsertProductsInAllCachedCatalogs([savedProduct]);
 
     return savedProduct;
@@ -1174,6 +1179,7 @@ export async function batchSetProductsActive(params: {
         summary: `${params.isActive ? 'Habilitación' : 'Inhabilitación'} masiva de ${updatedCount} producto(s).`,
       });
       markPosCatalogCacheStale();
+      void bumpCatalogVersionSeal(params.actorUid);
       const updatedProducts = params.products
         .filter((p) => p.isActive !== params.isActive)
         .map((p) => ({ ...p, isActive: params.isActive }));
@@ -1469,6 +1475,7 @@ export async function batchDeleteUnusedProducts(params: {
         summary: `Eliminación segura de ${deletedIds.length} producto(s) nuevos sin ventas (${blocked.length} protegidos).`,
       });
       markPosCatalogCacheStale();
+      void bumpCatalogVersionSeal(params.actorUid);
       await removeProductsFromAllCachedCatalogs(deletedIds);
     }
 
@@ -1937,6 +1944,7 @@ export async function deleteCatalogProductsBatchChunked(params: {
         summary: `Eliminación masiva por lote completo: ${deletedIds.length} producto(s) eliminados (${blocked.length} protegidos).`,
       });
       markPosCatalogCacheStale();
+      void bumpCatalogVersionSeal(params.actorUid);
       await removeProductsFromAllCachedCatalogs(deletedIds);
     }
 
@@ -2400,6 +2408,7 @@ export async function importProductsBatch(params: {
     });
 
     markPosCatalogCacheStale();
+    void bumpCatalogVersionSeal(params.actorUid);
     return { createdCount, updatedCount };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'products');
@@ -3726,18 +3735,100 @@ export async function fetchAllScopeProductsForCache(params: {
   return { products: list, complete };
 }
 
-export async function fetchProductDeltasSince(sinceMs: number): Promise<Product[]> {
+export interface CatalogVersionSeal {
+  version: number;
+  updatedAtMs: number;
+}
+
+const CATALOG_META_PATH = 'company_settings';
+const CATALOG_META_DOC_ID = 'catalog_meta';
+
+export async function bumpCatalogVersionSeal(actorUid: string): Promise<void> {
+  if (!actorUid) return;
+  try {
+    await setDoc(
+      doc(db, CATALOG_META_PATH, CATALOG_META_DOC_ID),
+      {
+        version: increment(1),
+        updatedByUid: actorUid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // No bloquear operaciones de catálogo si las reglas aún no se han publicado
+  }
+}
+
+export async function fetchCatalogVersionSeal(): Promise<CatalogVersionSeal | null> {
+  try {
+    const snap = await getDoc(doc(db, CATALOG_META_PATH, CATALOG_META_DOC_ID));
+    if (!snap.exists()) return null;
+    const data = snap.data() as { version?: unknown; updatedAt?: Timestamp | null };
+    const version = Number(data.version);
+    const updatedAtMs = data.updatedAt?.toMillis ? data.updatedAt.toMillis() : 0;
+    if (!Number.isFinite(version) || version < 1) return null;
+    return { version: Math.trunc(version), updatedAtMs };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchProductDeltasSince(
+  sinceMs: number,
+  isAdminUser = true,
+  branchScope: string[] = ['ALL']
+): Promise<Product[]> {
   if (!Number.isFinite(sinceMs) || sinceMs <= 0) return [];
-  const safeSince = Timestamp.fromMillis(Math.max(0, sinceMs - 60_000));
-  const snap = await getDocs(
-    query(
-      collection(db, 'products'),
-      where('updatedAt', '>', safeSince),
-      orderBy('updatedAt', 'asc'),
-      limit(500)
-    )
-  );
-  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+  const safeSince = Timestamp.fromMillis(Math.max(0, sinceMs - 2 * 60_000));
+  const hasGlobal = isAdminUser || branchScope.includes('ALL');
+
+  if (hasGlobal) {
+    const snap = await getDocs(
+      query(
+        collection(db, 'products'),
+        where('updatedAt', '>', safeSince),
+        orderBy('updatedAt', 'asc'),
+        limit(500)
+      )
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) }));
+  }
+
+  const scopes = branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const queries = [
+    getDocs(
+      query(
+        collection(db, 'products'),
+        where('isGlobal', '==', true),
+        where('updatedAt', '>', safeSince),
+        orderBy('updatedAt', 'asc'),
+        limit(500)
+      )
+    ),
+    ...scopes.map((branchCode) =>
+      getDocs(
+        query(
+          collection(db, 'products'),
+          where('exclusiveBranchCode', '==', branchCode),
+          where('updatedAt', '>', safeSince),
+          orderBy('updatedAt', 'asc'),
+          limit(200)
+        )
+      )
+    ),
+  ];
+
+  const snaps = await Promise.all(queries);
+  const byId = new Map<string, Product>();
+  for (const snap of snaps) {
+    snap.docs.forEach((d) => {
+      if (!byId.has(d.id)) {
+        byId.set(d.id, { id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      }
+    });
+  }
+  return Array.from(byId.values());
 }
 
 export async function fetchAllBranchBalancesForCache(params: {
@@ -4783,6 +4874,7 @@ export async function importProductsChunked(params: {
   }
 
   markPosCatalogCacheStale();
+  void bumpCatalogVersionSeal(params.actorUid);
 
   await recordAuditLog({
     actorUid: params.actorUid,

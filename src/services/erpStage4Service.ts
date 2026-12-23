@@ -72,6 +72,7 @@ import {
   fetchAllBranchBalancesForCache,
   fetchAllBranchConfigsForCache,
   fetchAllScopeProductsForCache,
+  fetchCatalogVersionSeal,
   fetchProductDeltasSince,
   searchProductsServer,
   type CursorPageResult,
@@ -2067,8 +2068,8 @@ export async function searchPosProductsServer(params: {
   return finalHits;
 }
 
-const ADMIN_CATALOG_DELTA_TTL_MS = 15 * 60 * 1000; // 15 min (solo deltas livianos)
-const CATALOG_FULL_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas (evita descargas masivas constantes)
+const ADMIN_CATALOG_DELTA_TTL_MS = 15 * 60 * 1000; // 15 min (admin)
+const CATALOG_FULL_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas (cajeros)
 const BRANCH_DATA_TTL_MS = 2 * 60 * 60 * 1000; // 2 horas
 
 export async function syncPosCatalogSnapshot(params: {
@@ -2077,11 +2078,15 @@ export async function syncPosCatalogSnapshot(params: {
   branchCode: string;
   warehouseId: string;
   forceFull?: boolean;
+  incrementalRefresh?: boolean;
 }): Promise<{
   products: Product[];
   balances: InventoryBalance[];
   branchConfigs: BranchProductConfig[];
   complete: boolean;
+  noChanges?: boolean;
+  updatedCount?: number;
+  usedFullSync?: boolean;
 }> {
   const scopeKey = buildCatalogScopeKey(params.isAdminUser, params.branchScope);
   const now = Date.now();
@@ -2092,16 +2097,15 @@ export async function syncPosCatalogSnapshot(params: {
     loadPosBranchDataCache(params.branchCode, params.warehouseId),
   ]);
 
-  const effectiveCatalogTtl = params.isAdminUser
-    ? ADMIN_CATALOG_DELTA_TTL_MS
-    : CATALOG_FULL_TTL_MS;
+  const hasCompleteCache =
+    Boolean(cachedCatalog) && cachedCatalog!.complete && cachedCatalog!.products.length > 0;
+  const catalogTtlMs = params.isAdminUser ? ADMIN_CATALOG_DELTA_TTL_MS : CATALOG_FULL_TTL_MS;
 
   const catalogFresh =
     !params.forceFull &&
-    Boolean(cachedCatalog) &&
-    cachedCatalog!.complete &&
-    cachedCatalog!.products.length > 0 &&
-    now - cachedCatalog!.syncedAtMs < effectiveCatalogTtl &&
+    !params.incrementalRefresh &&
+    hasCompleteCache &&
+    now - cachedCatalog!.syncedAtMs < catalogTtlMs &&
     cachedCatalog!.syncedAtMs >= staleAt;
 
   const branchFresh =
@@ -2112,47 +2116,96 @@ export async function syncPosCatalogSnapshot(params: {
 
   let products: Product[] = cachedCatalog?.products ?? [];
   let complete = cachedCatalog?.complete ?? false;
+  let noChanges = false;
+  let updatedCount = 0;
+  let usedFullSync = false;
 
   if (!catalogFresh) {
     const canDeltaSync =
       !params.forceFull &&
-      params.isAdminUser &&
-      Boolean(cachedCatalog) &&
-      cachedCatalog!.complete &&
-      cachedCatalog!.products.length > 0 &&
+      hasCompleteCache &&
       now - cachedCatalog!.syncedAtMs < 24 * 60 * 60 * 1000;
 
+    let didFullFetch = false;
+    let resolvedCatalogVersion = cachedCatalog?.catalogVersion;
+
     if (canDeltaSync) {
-      const deltas = await fetchProductDeltasSince(cachedCatalog!.syncedAtMs);
-      if (deltas.length < 450) {
-        const mergedMap = new Map<string, Product>();
-        cachedCatalog!.products.forEach((p) => mergedMap.set(p.id, p));
-        deltas.forEach((d) => mergedMap.set(d.id, d));
-        products = Array.from(mergedMap.values());
-        complete = true;
-      } else {
-        const full = await fetchAllScopeProductsForCache({
-          isAdminUser: params.isAdminUser,
-          branchScope: params.branchScope,
+      // 1 sola lectura al sello global para saber si alguien creó o editó productos antes de pedir cambios
+      const seal = await fetchCatalogVersionSeal();
+      if (
+        seal &&
+        cachedCatalog!.catalogVersion === seal.version &&
+        cachedCatalog!.syncedAtMs >= staleAt
+      ) {
+        noChanges = true;
+        updatedCount = 0;
+        resolvedCatalogVersion = seal.version;
+        await savePosCatalogCache({
+          scopeKey,
+          syncedAtMs: Date.now(),
+          complete: true,
+          products,
+          catalogVersion: resolvedCatalogVersion,
         });
-        products = full.products;
-        complete = full.complete;
+      } else {
+        try {
+          const deltas = await fetchProductDeltasSince(
+            cachedCatalog!.syncedAtMs,
+            params.isAdminUser,
+            params.branchScope
+          );
+          if (deltas.length < 450) {
+            const mergedMap = new Map<string, Product>();
+            cachedCatalog!.products.forEach((p) => mergedMap.set(p.id, p));
+            deltas.forEach((d) => mergedMap.set(d.id, d));
+            products = Array.from(mergedMap.values());
+            complete = true;
+            updatedCount = deltas.length;
+            noChanges = deltas.length === 0;
+            resolvedCatalogVersion = seal?.version ?? cachedCatalog!.catalogVersion;
+            await savePosCatalogCache({
+              scopeKey,
+              syncedAtMs: Date.now(),
+              complete,
+              products,
+              catalogVersion: resolvedCatalogVersion,
+            });
+          } else {
+            didFullFetch = true;
+          }
+        } catch {
+          // Si la consulta incremental requiere índice adicional o falla, recargar catálogo completo
+          didFullFetch = true;
+        }
       }
     } else {
-      const full = await fetchAllScopeProductsForCache({
-        isAdminUser: params.isAdminUser,
-        branchScope: params.branchScope,
-      });
-      products = full.products;
-      complete = full.complete;
+      didFullFetch = true;
     }
 
-    await savePosCatalogCache({
-      scopeKey,
-      syncedAtMs: Date.now(),
-      complete,
-      products,
-    });
+    if (didFullFetch) {
+      const [full, seal] = await Promise.all([
+        fetchAllScopeProductsForCache({
+          isAdminUser: params.isAdminUser,
+          branchScope: params.branchScope,
+        }),
+        fetchCatalogVersionSeal().catch(() => null),
+      ]);
+      products = full.products;
+      complete = full.complete;
+      usedFullSync = true;
+      updatedCount = products.length;
+      noChanges = false;
+      resolvedCatalogVersion = seal?.version;
+      await savePosCatalogCache({
+        scopeKey,
+        syncedAtMs: Date.now(),
+        complete,
+        products,
+        catalogVersion: resolvedCatalogVersion,
+      });
+    }
+  } else {
+    noChanges = true;
   }
 
   let balances: InventoryBalance[] = cachedBranch?.balances ?? [];
@@ -2172,7 +2225,7 @@ export async function syncPosCatalogSnapshot(params: {
     });
   }
 
-  return { products, balances, branchConfigs, complete };
+  return { products, balances, branchConfigs, complete, noChanges, updatedCount, usedFullSync };
 }
 
 export async function getCollectionCountScoped(params: {

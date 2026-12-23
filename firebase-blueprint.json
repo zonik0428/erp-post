@@ -798,6 +798,17 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["loginDesign", "loginImageGlassUrl", "loginImageSplitUrl", "loginImageDarkUrl", "loginWelcomeEnabled", "loginWelcomeText", "loginWelcomeDynamicGreeting", "loginWelcomeAnimation", "loginSupportText", "updatedByUid", "updatedAt"]
+    },
+    "CatalogMeta": {
+      "title": "CatalogMeta",
+      "description": "Sello único de versión del catálogo (company_settings/catalog_meta) para verificar cambios con 1 sola lectura.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["version", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -927,7 +938,7 @@
     },
     "/company_settings/{docId}": {
       "schema": { "$ref": "#/entities/CompanySettings" },
-      "description": "Configuración global de empresa, PSE y personalización UI."
+      "description": "Configuración global de empresa, PSE, personalización UI y sello único catalog_meta."
     },
     "/public_branding/{docId}": {
       "schema": { "$ref": "#/entities/PublicLoginBranding" },

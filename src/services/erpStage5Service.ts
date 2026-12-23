@@ -35,7 +35,10 @@ import {
   writeLoginAppearanceCache,
   type LoginAppearanceSettings,
 } from '../lib/loginAppearance.ts';
-import { upsertProductsInAllCachedCatalogs } from '../lib/posCatalogCache.ts';
+import {
+  markPosCatalogCacheStale,
+  upsertProductsInAllCachedCatalogs,
+} from '../lib/posCatalogCache.ts';
 import {
   DEFAULT_COMPANY_SETTINGS,
   DEFAULT_UI_PREFERENCES,
@@ -70,6 +73,7 @@ import {
   type Warehouse,
 } from '../types/erp.ts';
 import { recordAuditLog } from './erpStage1Service.ts';
+import { bumpCatalogVersionSeal } from './erpStage3Service.ts';
 
 function sanitizeDocId(raw: string): string {
   return raw
@@ -1553,6 +1557,8 @@ export async function confirmPurchaseWithProration(params: {
     }
 
     if (updatedCatalogProducts.length > 0) {
+      markPosCatalogCacheStale();
+      void bumpCatalogVersionSeal(params.actorUid);
       await upsertProductsInAllCachedCatalogs(updatedCatalogProducts).catch(() => undefined);
     }
 
@@ -2284,6 +2290,8 @@ export async function replaceConfirmedPurchase(params: {
     }
 
     if (updatedCatalogProducts.length > 0) {
+      markPosCatalogCacheStale();
+      void bumpCatalogVersionSeal(params.actorUid);
       await upsertProductsInAllCachedCatalogs(updatedCatalogProducts).catch(() => undefined);
     }
 
