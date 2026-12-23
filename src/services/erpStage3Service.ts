@@ -3971,6 +3971,34 @@ export async function fetchCatalogVersionSeal(): Promise<CatalogVersionSeal | nu
   }
 }
 
+/**
+ * Escucha ligera sobre el único documento de versión del catálogo (1 lectura al abrir
+ * y 1 lectura únicamente cuando alguien crea, edita o importa productos).
+ * Falla en silencio si las reglas aún no están publicadas.
+ */
+export function subscribeCatalogVersionSeal(
+  onSeal: (seal: CatalogVersionSeal) => void
+): Unsubscribe {
+  try {
+    return onSnapshot(
+      doc(db, CATALOG_META_PATH, CATALOG_META_DOC_ID),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as { version?: unknown; updatedAt?: Timestamp | null };
+        const version = Number(data.version);
+        if (!Number.isFinite(version) || version < 1) return;
+        const updatedAtMs = data.updatedAt?.toMillis ? data.updatedAt.toMillis() : 0;
+        onSeal({ version: Math.trunc(version), updatedAtMs });
+      },
+      () => {
+        // Fallback silencioso: el POS continúa operando con caché local y recarga manual
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
 export async function fetchProductDeltasSince(
   sinceMs: number,
   isAdminUser = true,

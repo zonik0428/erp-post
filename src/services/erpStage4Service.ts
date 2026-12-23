@@ -75,6 +75,7 @@ import {
   fetchCatalogVersionSeal,
   fetchProductDeltasSince,
   searchProductsServer,
+  type CatalogVersionSeal,
   type CursorPageResult,
 } from './erpStage3Service.ts';
 
@@ -2098,6 +2099,7 @@ export async function syncPosCatalogSnapshot(params: {
   warehouseId: string;
   forceFull?: boolean;
   incrementalRefresh?: boolean;
+  knownSeal?: CatalogVersionSeal | null;
 }): Promise<{
   products: Product[];
   balances: InventoryBalance[];
@@ -2106,6 +2108,7 @@ export async function syncPosCatalogSnapshot(params: {
   noChanges?: boolean;
   updatedCount?: number;
   usedFullSync?: boolean;
+  catalogVersion?: number;
 }> {
   const scopeKey = buildCatalogScopeKey(params.isAdminUser, params.branchScope);
   const now = Date.now();
@@ -2138,6 +2141,7 @@ export async function syncPosCatalogSnapshot(params: {
   let noChanges = false;
   let updatedCount = 0;
   let usedFullSync = false;
+  let resolvedCatalogVersion = cachedCatalog?.catalogVersion;
 
   if (!catalogFresh) {
     const canDeltaSync =
@@ -2146,11 +2150,11 @@ export async function syncPosCatalogSnapshot(params: {
       now - cachedCatalog!.syncedAtMs < 24 * 60 * 60 * 1000;
 
     let didFullFetch = false;
-    let resolvedCatalogVersion = cachedCatalog?.catalogVersion;
 
     if (canDeltaSync) {
-      // 1 sola lectura al sello global para saber si alguien creó o editó productos antes de pedir cambios
-      const seal = await fetchCatalogVersionSeal();
+      // Usa el sello ya recibido por escucha ligera (0 lecturas extra) o lee 1 solo documento
+      const seal =
+        params.knownSeal !== undefined ? params.knownSeal : await fetchCatalogVersionSeal();
       if (
         seal &&
         cachedCatalog!.catalogVersion === seal.version &&
@@ -2207,7 +2211,9 @@ export async function syncPosCatalogSnapshot(params: {
           isAdminUser: params.isAdminUser,
           branchScope: params.branchScope,
         }),
-        fetchCatalogVersionSeal().catch(() => null),
+        params.knownSeal !== undefined
+          ? Promise.resolve(params.knownSeal)
+          : fetchCatalogVersionSeal().catch(() => null),
       ]);
       products = full.products;
       complete = full.complete;
@@ -2244,7 +2250,16 @@ export async function syncPosCatalogSnapshot(params: {
     });
   }
 
-  return { products, balances, branchConfigs, complete, noChanges, updatedCount, usedFullSync };
+  return {
+    products,
+    balances,
+    branchConfigs,
+    complete,
+    noChanges,
+    updatedCount,
+    usedFullSync,
+    catalogVersion: resolvedCatalogVersion,
+  };
 }
 
 export async function getCollectionCountScoped(params: {

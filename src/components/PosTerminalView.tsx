@@ -101,6 +101,10 @@ import {
   type PosSearchProductHit,
   type SalePaymentInput,
 } from '../services/erpStage4Service.ts';
+import {
+  subscribeCatalogVersionSeal,
+  type CatalogVersionSeal,
+} from '../services/erpStage3Service.ts';
 import { lookupPeruvianDocument } from '../services/documentLookupService.ts';
 import { emitSunatDocumentForSale } from '../services/erpStage5Service.ts';
 import {
@@ -845,6 +849,11 @@ export function PosTerminalView({
 
   // Hidratación instantánea desde IndexedDB y sincronización incremental/completa en segundo plano
   const catalogScopeKey = buildCatalogScopeKey(isAdmin, profile?.branchScope ?? []);
+  const branchScopeRef = useRef<string[]>(profile?.branchScope ?? []);
+  branchScopeRef.current = profile?.branchScope ?? [];
+  const lastKnownCatalogVersionRef = useRef<number | null>(null);
+  const sealSyncInFlightRef = useRef(false);
+  const pendingSealRef = useRef<CatalogVersionSeal | null>(null);
 
   useEffect(() => {
     if (!activeBranch || !activeWarehouse) return;
@@ -858,6 +867,9 @@ export function PosTerminalView({
       if (catSnap && catSnap.products.length > 0) {
         setCachedCatalogProducts(catSnap.products);
         setFullCatalogSynced(catSnap.complete);
+        if (typeof catSnap.catalogVersion === 'number') {
+          lastKnownCatalogVersionRef.current = catSnap.catalogVersion;
+        }
       }
       if (branchSnap) {
         setCachedBranchBalances(branchSnap.balances);
@@ -867,9 +879,10 @@ export function PosTerminalView({
 
     if (!isOnline) return;
     setSyncingFullCatalog(true);
+    sealSyncInFlightRef.current = true;
     void syncPosCatalogSnapshot({
       isAdminUser: isAdmin,
-      branchScope: profile?.branchScope ?? [],
+      branchScope: branchScopeRef.current,
       branchCode: activeBranch.code,
       warehouseId: activeWarehouse.id,
     })
@@ -881,18 +894,22 @@ export function PosTerminalView({
         setCachedBranchBalances(res.balances);
         setCachedBranchConfigs(res.branchConfigs);
         setFullCatalogSynced(res.complete);
+        if (typeof res.catalogVersion === 'number') {
+          lastKnownCatalogVersionRef.current = res.catalogVersion;
+        }
       })
       .catch(() => {
-        // Fallback silencioso: sigue operando con suscripción en vivo y búsqueda en servidor
+        // Fallback silencioso: sigue operando con caché local y búsqueda en servidor
       })
       .finally(() => {
+        sealSyncInFlightRef.current = false;
         if (!cancelled) setSyncingFullCatalog(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [catalogScopeKey, isAdmin, profile?.branchScope, activeBranch?.code, activeWarehouse?.id, isOnline]);
+  }, [catalogScopeKey, isAdmin, activeBranch?.code, activeWarehouse?.id, isOnline]);
 
   useEffect(() => {
     const onCacheUpdated = () => {
@@ -901,6 +918,9 @@ export function PosTerminalView({
           if (catSnap && Array.isArray(catSnap.products)) {
             setCachedCatalogProducts(catSnap.products);
             setFullCatalogSynced(catSnap.complete);
+            if (typeof catSnap.catalogVersion === 'number') {
+              lastKnownCatalogVersionRef.current = catSnap.catalogVersion;
+            }
           }
         })
         .catch(() => undefined);
@@ -909,13 +929,96 @@ export function PosTerminalView({
     return () => window.removeEventListener(CATALOG_CACHE_UPDATED_EVENT, onCacheUpdated);
   }, [catalogScopeKey]);
 
+  // Escucha ligera sobre 1 solo documento (company_settings/catalog_meta) para detectar
+  // productos nuevos/editados al instante sin mantener escuchas sobre todo el catálogo.
+  // Se detiene automáticamente en modo sleep o sin conexión.
+  useEffect(() => {
+    if (!isOnline || isSleeping || !activeBranch?.code || !activeWarehouse?.id) return;
+    let cancelled = false;
+    let debounceTimer: number | null = null;
+    const branchCode = activeBranch.code;
+    const warehouseId = activeWarehouse.id;
+
+    const runDeltaSyncForSeal = async (seal: CatalogVersionSeal) => {
+      if (cancelled) return;
+      if (lastKnownCatalogVersionRef.current === seal.version) return;
+
+      // Si IndexedDB ya tiene esta versión (p. ej., otra pestaña o recarga inicial), 0 lecturas extra
+      const cached = await loadPosCatalogCache(catalogScopeKey).catch(() => null);
+      if (cancelled) return;
+      if (cached && cached.complete && cached.catalogVersion === seal.version) {
+        lastKnownCatalogVersionRef.current = seal.version;
+        return;
+      }
+
+      if (sealSyncInFlightRef.current) {
+        pendingSealRef.current = seal;
+        return;
+      }
+
+      sealSyncInFlightRef.current = true;
+      try {
+        const res = await syncPosCatalogSnapshot({
+          isAdminUser: isAdmin,
+          branchScope: branchScopeRef.current,
+          branchCode,
+          warehouseId,
+          incrementalRefresh: true,
+          knownSeal: seal,
+        });
+        if (cancelled) return;
+        if (res.products.length > 0) setCachedCatalogProducts(res.products);
+        setCachedBranchBalances(res.balances);
+        setCachedBranchConfigs(res.branchConfigs);
+        setFullCatalogSynced(res.complete);
+        if (typeof res.catalogVersion === 'number') {
+          lastKnownCatalogVersionRef.current = res.catalogVersion;
+        } else {
+          lastKnownCatalogVersionRef.current = seal.version;
+        }
+        if ((res.updatedCount ?? 0) > 0 && !res.usedFullSync) {
+          setFeedback({
+            type: 'success',
+            text: `Catálogo actualizado: ${res.updatedCount} producto(s) sincronizado(s).`,
+          });
+        }
+      } catch {
+        // Fallback silencioso: el cajero conserva el catálogo actual y puede reintentar manualmente
+      } finally {
+        sealSyncInFlightRef.current = false;
+        const queued = pendingSealRef.current;
+        pendingSealRef.current = null;
+        if (!cancelled && queued && queued.version !== lastKnownCatalogVersionRef.current) {
+          void runDeltaSyncForSeal(queued);
+        }
+      }
+    };
+
+    const unsub = subscribeCatalogVersionSeal((seal) => {
+      if (cancelled) return;
+      if (lastKnownCatalogVersionRef.current === seal.version) return;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void runDeltaSyncForSeal(seal);
+      }, 500);
+    });
+
+    return () => {
+      cancelled = true;
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      unsub();
+    };
+  }, [isOnline, isSleeping, catalogScopeKey, isAdmin, activeBranch?.code, activeWarehouse?.id]);
+
   const handleForceRefreshCatalog = (e?: React.MouseEvent<HTMLButtonElement>) => {
     if (!isOnline || !activeBranch || !activeWarehouse || syncingFullCatalog) return;
     const isFull = Boolean(e?.shiftKey);
     setSyncingFullCatalog(true);
+    sealSyncInFlightRef.current = true;
     void syncPosCatalogSnapshot({
       isAdminUser: isAdmin,
-      branchScope: profile?.branchScope ?? [],
+      branchScope: branchScopeRef.current,
       branchCode: activeBranch.code,
       warehouseId: activeWarehouse.id,
       forceFull: isFull,
@@ -926,6 +1029,9 @@ export function PosTerminalView({
         setCachedBranchBalances(res.balances);
         setCachedBranchConfigs(res.branchConfigs);
         setFullCatalogSynced(res.complete);
+        if (typeof res.catalogVersion === 'number') {
+          lastKnownCatalogVersionRef.current = res.catalogVersion;
+        }
         if (isFull || res.usedFullSync) {
           setFeedback({
             type: 'success',
@@ -947,6 +1053,7 @@ export function PosTerminalView({
         setFeedback({ type: 'error', text: extractReadableError(err) });
       })
       .finally(() => {
+        sealSyncInFlightRef.current = false;
         setSyncingFullCatalog(false);
       });
   };

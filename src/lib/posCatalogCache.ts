@@ -156,13 +156,51 @@ export async function loadPosCatalogCache(
 }
 
 export const CATALOG_CACHE_UPDATED_EVENT = 'erp:pos-catalog-cache-updated';
+const CATALOG_CACHE_CHANNEL_NAME = 'erp_pos_catalog_broadcast_v1';
 
-function emitCatalogCacheUpdated(): void {
+let catalogBroadcastChannel: BroadcastChannel | null = null;
+let catalogBroadcastSubscribed = false;
+
+function dispatchLocalCatalogCacheUpdated(): void {
   if (typeof window === 'undefined') return;
   try {
     window.dispatchEvent(new CustomEvent(CATALOG_CACHE_UPDATED_EVENT));
   } catch {
     // ignorar si CustomEvent no está disponible
+  }
+}
+
+function getCatalogBroadcastChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return null;
+  if (!catalogBroadcastChannel) {
+    try {
+      catalogBroadcastChannel = new BroadcastChannel(CATALOG_CACHE_CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  if (!catalogBroadcastSubscribed && catalogBroadcastChannel) {
+    catalogBroadcastSubscribed = true;
+    catalogBroadcastChannel.onmessage = () => {
+      dispatchLocalCatalogCacheUpdated();
+    };
+  }
+  return catalogBroadcastChannel;
+}
+
+if (typeof window !== 'undefined') {
+  getCatalogBroadcastChannel();
+}
+
+function emitCatalogCacheUpdated(): void {
+  dispatchLocalCatalogCacheUpdated();
+  const ch = getCatalogBroadcastChannel();
+  if (ch) {
+    try {
+      ch.postMessage({ at: Date.now() });
+    } catch {
+      // ignorar si el canal no está disponible
+    }
   }
 }
 

@@ -1576,12 +1576,19 @@ function ErpWorkspace() {
           productsLoadedKeyRef.current = productsKey;
         }
         if (list.length > 0) {
-          void savePosCatalogCache({
-            scopeKey,
-            syncedAtMs: Date.now(),
-            complete: list.length < 1500,
-            products: list,
-          });
+          void loadPosCatalogCache(scopeKey)
+            .catch(() => null)
+            .then((existing) =>
+              savePosCatalogCache({
+                scopeKey,
+                syncedAtMs: Date.now(),
+                complete: list.length < 1500,
+                products: list,
+                ...(typeof existing?.catalogVersion === 'number'
+                  ? { catalogVersion: existing.catalogVersion }
+                  : {}),
+              })
+            );
         }
       };
       void loadProducts().catch(onErr);
