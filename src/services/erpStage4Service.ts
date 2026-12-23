@@ -72,6 +72,7 @@ import {
   fetchAllBranchBalancesForCache,
   fetchAllBranchConfigsForCache,
   fetchAllScopeProductsForCache,
+  fetchBranchBalanceDeltasSince,
   fetchCatalogVersionSeal,
   fetchProductDeltasSince,
   searchProductsServer,
@@ -2107,6 +2108,7 @@ export async function syncPosCatalogSnapshot(params: {
   complete: boolean;
   noChanges?: boolean;
   updatedCount?: number;
+  updatedBalanceCount?: number;
   usedFullSync?: boolean;
   catalogVersion?: number;
 }> {
@@ -2235,6 +2237,7 @@ export async function syncPosCatalogSnapshot(params: {
 
   let balances: InventoryBalance[] = cachedBranch?.balances ?? [];
   let branchConfigs: BranchProductConfig[] = cachedBranch?.branchConfigs ?? [];
+  let updatedBalanceCount = 0;
 
   if (!branchFresh && params.branchCode && params.warehouseId) {
     const [allBranchBalances, allConfigs] = await Promise.all([
@@ -2248,6 +2251,37 @@ export async function syncPosCatalogSnapshot(params: {
       balances,
       branchConfigs,
     });
+  } else if (
+    branchFresh &&
+    cachedBranch &&
+    params.branchCode &&
+    params.warehouseId &&
+    (params.incrementalRefresh || params.knownSeal !== undefined) &&
+    (!noChanges || usedFullSync || params.incrementalRefresh)
+  ) {
+    // Descarga únicamente los saldos modificados en esta sede (compras, ajustes de stock, traslados)
+    try {
+      const balanceDeltas = await fetchBranchBalanceDeltasSince(
+        params.branchCode,
+        cachedBranch.syncedAtMs
+      );
+      const warehouseDeltas = balanceDeltas.filter((b) => b.warehouseId === params.warehouseId);
+      if (warehouseDeltas.length > 0 && balanceDeltas.length < 450) {
+        const balMap = new Map<string, InventoryBalance>();
+        cachedBranch.balances.forEach((b) => balMap.set(b.productId, b));
+        warehouseDeltas.forEach((b) => balMap.set(b.productId, b));
+        balances = Array.from(balMap.values());
+        updatedBalanceCount = warehouseDeltas.length;
+        noChanges = false;
+        await savePosBranchDataCache(params.branchCode, params.warehouseId, {
+          syncedAtMs: Date.now(),
+          balances,
+          branchConfigs,
+        });
+      }
+    } catch {
+      // Fallback silencioso si la consulta incremental de saldos aún requiere índice
+    }
   }
 
   return {
@@ -2257,6 +2291,7 @@ export async function syncPosCatalogSnapshot(params: {
     complete,
     noChanges,
     updatedCount,
+    updatedBalanceCount,
     usedFullSync,
     catalogVersion: resolvedCatalogVersion,
   };

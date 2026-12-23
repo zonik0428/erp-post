@@ -854,6 +854,15 @@ export function PosTerminalView({
   const lastKnownCatalogVersionRef = useRef<number | null>(null);
   const sealSyncInFlightRef = useRef(false);
   const pendingSealRef = useRef<CatalogVersionSeal | null>(null);
+  const [reloadCooldownSec, setReloadCooldownSec] = useState(0);
+
+  useEffect(() => {
+    if (reloadCooldownSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      setReloadCooldownSec((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [reloadCooldownSec]);
 
   useEffect(() => {
     if (!activeBranch || !activeWarehouse) return;
@@ -976,11 +985,43 @@ export function PosTerminalView({
         } else {
           lastKnownCatalogVersionRef.current = seal.version;
         }
-        if ((res.updatedCount ?? 0) > 0 && !res.usedFullSync) {
-          setFeedback({
-            type: 'success',
-            text: `Catálogo actualizado: ${res.updatedCount} producto(s) sincronizado(s).`,
+        if ((res.updatedBalanceCount ?? 0) > 0) {
+          const balMap = new Map<string, number>();
+          res.balances.forEach((b) => {
+            if (b.warehouseId === warehouseId) {
+              const physical = Number(b.quantity) || 0;
+              const reserved = Math.max(0, Number(b.reservedQuantity ?? 0));
+              const ownReserved = reservedByActiveOrderMap.get(b.productId) || 0;
+              balMap.set(b.productId, round3Pos(physical - Math.max(0, round3Pos(reserved - ownReserved))));
+            }
           });
+          setCart((prev) =>
+            prev.map((line) =>
+              balMap.has(line.product.id)
+                ? { ...line, availableStock: balMap.get(line.product.id)! }
+                : line
+            )
+          );
+        }
+        const prodCount = res.updatedCount ?? 0;
+        const balCount = res.updatedBalanceCount ?? 0;
+        if (!res.usedFullSync && (prodCount > 0 || balCount > 0)) {
+          if (prodCount > 0 && balCount > 0) {
+            setFeedback({
+              type: 'success',
+              text: `Catálogo y stock actualizados (${prodCount} producto(s), ${balCount} saldo(s)).`,
+            });
+          } else if (prodCount > 0) {
+            setFeedback({
+              type: 'success',
+              text: `Catálogo actualizado: ${prodCount} producto(s) sincronizado(s).`,
+            });
+          } else {
+            setFeedback({
+              type: 'success',
+              text: `Stock actualizado: ${balCount} producto(s) sincronizado(s).`,
+            });
+          }
         }
       } catch {
         // Fallback silencioso: el cajero conserva el catálogo actual y puede reintentar manualmente
@@ -1012,7 +1053,15 @@ export function PosTerminalView({
   }, [isOnline, isSleeping, catalogScopeKey, isAdmin, activeBranch?.code, activeWarehouse?.id]);
 
   const handleForceRefreshCatalog = (e?: React.MouseEvent<HTMLButtonElement>) => {
-    if (!isOnline || !activeBranch || !activeWarehouse || syncingFullCatalog) return;
+    if (
+      !isOnline ||
+      !activeBranch ||
+      !activeWarehouse ||
+      syncingFullCatalog ||
+      reloadCooldownSec > 0
+    ) {
+      return;
+    }
     const isFull = Boolean(e?.shiftKey);
     setSyncingFullCatalog(true);
     sealSyncInFlightRef.current = true;
@@ -1032,6 +1081,7 @@ export function PosTerminalView({
         if (typeof res.catalogVersion === 'number') {
           lastKnownCatalogVersionRef.current = res.catalogVersion;
         }
+        setReloadCooldownSec(30);
         if (isFull || res.usedFullSync) {
           setFeedback({
             type: 'success',
@@ -1043,9 +1093,16 @@ export function PosTerminalView({
             text: 'Catálogo al día (sin cambios nuevos).',
           });
         } else {
+          const prodCount = res.updatedCount ?? 0;
+          const balCount = res.updatedBalanceCount ?? 0;
           setFeedback({
             type: 'success',
-            text: `Catálogo actualizado: ${res.updatedCount ?? 0} producto(s) sincronizado(s).`,
+            text:
+              prodCount > 0 && balCount > 0
+                ? `Catálogo y stock actualizados (${prodCount} producto(s), ${balCount} saldo(s)).`
+                : prodCount > 0
+                  ? `Catálogo actualizado: ${prodCount} producto(s) sincronizado(s).`
+                  : `Stock actualizado: ${balCount} producto(s) sincronizado(s).`,
           });
         }
       })
@@ -3657,11 +3714,20 @@ export function PosTerminalView({
               <button
                 type="button"
                 onClick={handleForceRefreshCatalog}
-                disabled={syncingFullCatalog || !isOnline}
-                title="Actualizar cambios del catálogo (Shift+clic para recarga completa)"
-                className="p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 cursor-pointer shrink-0"
+                disabled={syncingFullCatalog || !isOnline || reloadCooldownSec > 0}
+                title={
+                  reloadCooldownSec > 0
+                    ? `Catálogo recién sincronizado (disponible en ${reloadCooldownSec}s)`
+                    : 'Actualizar cambios del catálogo (Shift+clic para recarga completa)'
+                }
+                className="inline-flex items-center gap-1 p-3 rounded-lg border border-slate-300 bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${syncingFullCatalog ? 'animate-spin text-emerald-600' : ''}`} />
+                {reloadCooldownSec > 0 && !syncingFullCatalog && (
+                  <span className="text-[11px] font-semibold tabular-nums text-slate-500">
+                    {reloadCooldownSec}s
+                  </span>
+                )}
               </button>
             </div>
 

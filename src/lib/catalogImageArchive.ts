@@ -17,6 +17,7 @@ import {
   upsertProductsInAllCachedCatalogs,
 } from './posCatalogCache.ts';
 import {
+  bumpCatalogVersionSeal,
   fetchAllBranchBalancesForCache,
   fetchAllScopeProductsForCache,
   normalizeSafeImageUrl,
@@ -1248,6 +1249,7 @@ export async function importProductsWithImagesArchive(params: {
 
   if (touchedProducts.length > 0) {
     markPosCatalogCacheStale();
+    void bumpCatalogVersionSeal(params.actorUid);
     await upsertProductsInAllCachedCatalogs(touchedProducts).catch(() => undefined);
   }
 

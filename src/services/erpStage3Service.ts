@@ -2882,6 +2882,7 @@ export async function recordInventoryMovement(params: {
       summary: `${params.movementType}: ${params.product.internalCode} en ${params.warehouse.code} (${resultPrev} → ${resultNew}).`,
     });
 
+    void bumpCatalogVersionSeal(params.actorUid);
     notifyErpRefreshed('inventory');
     return { previousQuantity: resultPrev, newQuantity: resultNew };
   } catch (error) {
@@ -3054,6 +3055,7 @@ export async function transferBetweenWarehousesImmediate(params: {
       summary: `Traslado de ${qty} und. de ${params.product.internalCode}: ${params.fromWarehouse.code} → ${params.toWarehouse.code}.`,
     });
 
+    void bumpCatalogVersionSeal(params.actorUid);
     notifyErpRefreshed('inventory');
     return { fromPrevious, fromNew, toPrevious, toNew };
   } catch (error) {
@@ -3172,7 +3174,10 @@ export async function applyBulkInventoryAdjustments(params: {
     });
   }
 
-  if (adjustedCount > 0) notifyErpRefreshed('inventory');
+  if (adjustedCount > 0) {
+    void bumpCatalogVersionSeal(params.actorUid);
+    notifyErpRefreshed('inventory');
+  }
   return adjustedCount;
 }
 
@@ -3511,6 +3516,7 @@ export async function advanceStockTransfer(params: {
         summary: `Recepción confirmada de ${params.transfer.code} en ${params.transfer.toWarehouseCode}.`,
       });
     }
+    void bumpCatalogVersionSeal(params.actorUid);
     notifyErpRefreshed('inventory');
   } catch (error) {
     if (
@@ -3999,6 +4005,21 @@ export function subscribeCatalogVersionSeal(
   }
 }
 
+/**
+ * Consulta puntual (1 sola lectura) del saldo real de un producto en el almacén activo.
+ * Devuelve null si no existe registro de saldo en Firestore.
+ */
+export async function fetchSingleInventoryBalance(
+  warehouseId: string,
+  productId: string
+): Promise<InventoryBalance | null> {
+  if (!warehouseId || !productId) return null;
+  const balanceId = sanitizeDocId(`${warehouseId}_${productId}`);
+  const snap = await getDoc(doc(db, 'inventory_balances', balanceId));
+  if (!snap.exists()) return null;
+  return { id: snap.id, ...(snap.data() as Omit<InventoryBalance, 'id'>) };
+}
+
 export async function fetchProductDeltasSince(
   sinceMs: number,
   isAdminUser = true,
@@ -4054,6 +4075,28 @@ export async function fetchProductDeltasSince(
     });
   }
   return Array.from(byId.values());
+}
+
+/**
+ * Consulta incremental (solo saldos modificados) para una sede desde la última sincronización.
+ * Evita descargar todo el almacén cuando se ajusta stock, se confirma una compra o se traslada mercadería.
+ */
+export async function fetchBranchBalanceDeltasSince(
+  branchCode: string,
+  sinceMs: number
+): Promise<InventoryBalance[]> {
+  if (!branchCode || !Number.isFinite(sinceMs) || sinceMs <= 0) return [];
+  const safeSince = Timestamp.fromMillis(Math.max(0, sinceMs - 2 * 60_000));
+  const snap = await getDocs(
+    query(
+      collection(db, 'inventory_balances'),
+      where('branchCode', '==', branchCode),
+      where('updatedAt', '>', safeSince),
+      orderBy('updatedAt', 'asc'),
+      limit(500)
+    )
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InventoryBalance, 'id'>) }));
 }
 
 export async function fetchAllBranchBalancesForCache(params: {
