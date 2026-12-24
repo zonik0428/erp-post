@@ -2832,25 +2832,55 @@ export async function fetchSunatServerStatus(): Promise<SunatServerStatus | null
 }
 
 export async function storeSunatPayloadOnServer(baseName: string, jsonText: string): Promise<string> {
-  try {
-    const idToken = await auth.currentUser?.getIdToken();
-    if (!idToken) return '';
-    const res = await fetch('/api/sunat/store-payload', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${idToken}`,
-      },
-      body: JSON.stringify({ baseName, jsonText }),
-    });
-    if (!res.ok) return '';
-    const body = (await res.json()) as { ok?: boolean; payloadUrl?: string };
-    return body.ok && typeof body.payloadUrl === 'string' && body.payloadUrl.startsWith('/api/sunat/file?')
-      ? body.payloadUrl
-      : '';
-  } catch {
-    return '';
+  const cleanJson = (jsonText || '').trim();
+  if (!cleanJson || cleanJson.length > 210_000) return '';
+
+  let refreshedToken = false;
+  let lastReason = '';
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const idToken = await auth.currentUser?.getIdToken(refreshedToken && attempt > 0);
+      if (!idToken) return '';
+      const res = await fetch('/api/sunat/store-payload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ baseName, jsonText: cleanJson }),
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { ok?: boolean; payloadUrl?: string };
+        if (
+          body.ok &&
+          typeof body.payloadUrl === 'string' &&
+          body.payloadUrl.startsWith('/api/sunat/file?')
+        ) {
+          return body.payloadUrl;
+        }
+        lastReason = 'Respuesta sin payloadUrl válido';
+      } else {
+        lastReason = `HTTP ${res.status}`;
+        if (res.status === 401 && !refreshedToken && attempt < 2) {
+          refreshedToken = true;
+          continue;
+        }
+        if (res.status === 400 || res.status === 403) {
+          break;
+        }
+      }
+    } catch (err) {
+      lastReason = err instanceof Error ? err.message : 'Error de red';
+    }
+
+    if (attempt < 2) {
+      await new Promise((resolve) => window.setTimeout(resolve, attempt === 0 ? 350 : 800));
+    }
   }
+
+  console.warn(`No se pudo guardar JSON SUNAT en Railway (${baseName}): ${lastReason}`);
+  return '';
 }
 
 export async function migrateSunatBlobToServer(params: {
@@ -3162,7 +3192,8 @@ export async function emitSunatDocumentForSale(params: {
     items: sunatItems,
   });
 
-  const payloadJson = JSON.stringify(payloadObj, null, 2).slice(0, 19800);
+  const fullPayloadJson = JSON.stringify(payloadObj, null, 2);
+  const payloadJson = fullPayloadJson.slice(0, 19800);
   const fallbackHash = await computeDeterministicHash(
     `${effectiveCompany.ruc}|${params.sale.fullNumber}|${params.sale.total}|${params.sale.customerDocNumber}`
   );
@@ -3206,7 +3237,7 @@ export async function emitSunatDocumentForSale(params: {
   if (!payloadUrl) {
     payloadUrl = await storeSunatPayloadOnServer(
       `${effectiveCompany.ruc}-${params.sale.fullNumber}-${Date.now().toString(36)}`,
-      payloadJson
+      fullPayloadJson.length <= 198_000 ? fullPayloadJson : ''
     );
   }
 
@@ -3727,7 +3758,9 @@ export async function issueSunatCreditNote(params: {
     });
 
     if (ncPayloadObj) {
-      const ncPayloadJson = JSON.stringify(ncPayloadObj, null, 2).slice(0, 19800);
+      const fullNcPayloadJson = JSON.stringify(ncPayloadObj, null, 2);
+      const ncPayloadJson = fullNcPayloadJson.slice(0, 19800);
+      const ncUploadJson = fullNcPayloadJson.length <= 198_000 ? fullNcPayloadJson : '';
       if (shouldTransmitToExternalPse(effectiveCompany)) {
         const proxyRes = await sendPayloadToSunatProxy({
           provider: effectiveCompany.pseProvider,
@@ -3742,7 +3775,7 @@ export async function issueSunatCreditNote(params: {
           proxyRes.payloadUrl ||
           (await storeSunatPayloadOnServer(
             `${effectiveCompany.ruc}-${ncFullNumber}-${Date.now().toString(36)}`,
-            ncPayloadJson
+            ncUploadJson
           ));
         await updateDoc(ncRef, {
           pseStatus: proxyRes.pseStatus,
@@ -3761,7 +3794,7 @@ export async function issueSunatCreditNote(params: {
       } else {
         const ncPayloadUrl = await storeSunatPayloadOnServer(
           `${effectiveCompany.ruc}-${ncFullNumber}-${Date.now().toString(36)}`,
-          ncPayloadJson
+          ncUploadJson
         );
         await updateDoc(ncRef, {
           ...(ncPayloadUrl ? { payloadUrl: ncPayloadUrl, psePayloadJson: '' } : { psePayloadJson: ncPayloadJson }),

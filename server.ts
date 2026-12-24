@@ -743,6 +743,9 @@ function saveSunatPayloadFile(baseName: string, jsonText: string): { url: string
   }
 }
 
+const sunatPayloadAuthzCache = new Map<string, number>();
+const SUNAT_PAYLOAD_AUTHZ_TTL_MS = 120_000;
+
 async function authorizeSunatPayloadWrite(
   identity: VerifiedFirebaseIdentity
 ): Promise<{ allowed: boolean; status: number; error?: string }> {
@@ -752,12 +755,32 @@ async function authorizeSunatPayloadWrite(
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(identity.uid)) {
     return { allowed: false, status: 403, error: 'Identificador de usuario inválido.' };
   }
+  const now = Date.now();
+  const cachedUntil = sunatPayloadAuthzCache.get(identity.uid);
+  if (typeof cachedUntil === 'number' && cachedUntil > now) {
+    return { allowed: true, status: 200 };
+  }
+  const cacheAllowed = () => {
+    if (sunatPayloadAuthzCache.size >= 500) {
+      for (const [k, exp] of sunatPayloadAuthzCache) {
+        if (exp <= now) sunatPayloadAuthzCache.delete(k);
+      }
+      if (sunatPayloadAuthzCache.size >= 500) {
+        const oldestKey = sunatPayloadAuthzCache.keys().next().value;
+        if (oldestKey) sunatPayloadAuthzCache.delete(oldestKey);
+      }
+    }
+    sunatPayloadAuthzCache.set(identity.uid, now + SUNAT_PAYLOAD_AUTHZ_TTL_MS);
+  };
   try {
     const adminDoc = await fetchFirestoreDocWithToken(
       `admins/${encodeURIComponent(identity.uid)}`,
       identity.idToken
     );
-    if (adminDoc.exists) return { allowed: true, status: 200 };
+    if (adminDoc.exists) {
+      cacheAllowed();
+      return { allowed: true, status: 200 };
+    }
 
     const userDoc = await fetchFirestoreDocWithToken(
       `users/${encodeURIComponent(identity.uid)}`,
@@ -770,6 +793,7 @@ async function authorizeSunatPayloadWrite(
       return { allowed: false, status: 403, error: 'Cuenta inactiva.' };
     }
     if (userDoc.fields.isSuperAdmin?.booleanValue === true) {
+      cacheAllowed();
       return { allowed: true, status: 200 };
     }
     const roleId = userDoc.fields.roleId?.stringValue ?? '';
@@ -788,6 +812,7 @@ async function authorizeSunatPayloadWrite(
       roleHasAnyAction(perms, 'pos_ventas', ['crear']) ||
       roleHasAnyAction(perms, 'facturacion_sunat', ['crear', 'editar', 'anular'])
     ) {
+      cacheAllowed();
       return { allowed: true, status: 200 };
     }
     return { allowed: false, status: 403, error: 'Sin permiso para guardar comprobantes SUNAT.' };
