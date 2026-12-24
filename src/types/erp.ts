@@ -1023,6 +1023,7 @@ export type UiFontScale = 'normal' | 'large';
 export type UiBorderRadius = 'sharp' | 'standard' | 'rounded';
 export type UiPosGridColumns = 'auto' | '3' | '4' | '5' | '6';
 export type UiPosCardSize = 'compact' | 'standard' | 'large';
+export type UiPosTotalAnimation = 'combo' | 'counter' | 'floating_delta' | 'pulse_box';
 export type UiLoginDesign = 'glass_blur' | 'split_photo' | 'dark_aurora';
 export type UiLoginWelcomeAnimation = 'typing' | 'fade_up' | 'word_reveal' | 'glow_slide';
 
@@ -1043,6 +1044,7 @@ export interface UiPreferences {
   showClockLima: boolean;
   posGridColumns: UiPosGridColumns;
   posCardSize: UiPosCardSize;
+  posTotalAnimation?: UiPosTotalAnimation;
   loginDesign?: UiLoginDesign;
   loginImageGlassUrl?: string;
   loginImageSplitUrl?: string;
@@ -1077,6 +1079,7 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   showClockLima: true,
   posGridColumns: 'auto',
   posCardSize: 'large',
+  posTotalAnimation: 'combo',
   loginDesign: 'glass_blur',
   loginImageGlassUrl: '',
   loginImageSplitUrl: '',

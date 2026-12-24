@@ -4147,6 +4147,13 @@ export async function saveUiPreferences(params: {
   const cleanSubtitle = truncate(params.prefs.brandSubtitle || 'Plataforma Comercial Multi-Sede', 80);
   const posGridColumns = params.prefs.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns;
   const posCardSize = params.prefs.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize;
+  const posTotalAnimation =
+    params.prefs.posTotalAnimation === 'counter' ||
+    params.prefs.posTotalAnimation === 'floating_delta' ||
+    params.prefs.posTotalAnimation === 'pulse_box' ||
+    params.prefs.posTotalAnimation === 'combo'
+      ? params.prefs.posTotalAnimation
+      : 'combo';
   const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
   const cleanLoginUrl = (val: unknown): string => {
     const sanitized = sanitizeLoginImageUrl(val);
@@ -4224,6 +4231,7 @@ export async function saveUiPreferences(params: {
     showClockLima: Boolean(params.prefs.showClockLima),
     posGridColumns,
     posCardSize,
+    posTotalAnimation,
     loginDesign,
     loginImageGlassUrl,
     loginImageSplitUrl,
@@ -4296,6 +4304,7 @@ export async function saveUiPreferences(params: {
           sidebarTheme: params.prefs.sidebarTheme,
           sidebarBlurPx,
           sidebarTransparency,
+          posTotalAnimation,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,
@@ -4327,6 +4336,7 @@ export async function saveUiPreferences(params: {
           interactiveHoverEffects,
           posGridColumns,
           posCardSize,
+          posTotalAnimation,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,

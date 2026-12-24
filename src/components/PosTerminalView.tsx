@@ -70,6 +70,7 @@ import {
   savePosScreenLocked,
   type PosLocalPrefs,
 } from '../lib/posLocalPrefs.ts';
+import { PosAnimatedTotal, normalizePosTotalAnimation } from './PosAnimatedTotal.tsx';
 import { PosCuadreModal } from './PosCuadreModal.tsx';
 import { PosLocalPrefsModal, type PrefsTab } from './PosLocalPrefsModal.tsx';
 import {
@@ -656,6 +657,7 @@ export function PosTerminalView({
   const [editingQtyKey, setEditingQtyKey] = useState<string | null>(null);
   const [editingQtyValue, setEditingQtyValue] = useState('');
   const qtyCancelRef = useRef(false);
+  const qtyOriginalValueRef = useRef<number | null>(null);
   const [heldListTab, setHeldListTab] = useState<'all' | HeldOrderKind>('all');
   const [holdNameModalOpen, setHoldNameModalOpen] = useState(false);
   const [holdOrderKind, setHoldOrderKind] = useState<HeldOrderKind>('espera');
@@ -2877,12 +2879,70 @@ export function PosTerminalView({
     }
   };
 
+  const focusProductSearchInput = () => {
+    window.setTimeout(() => {
+      const el = searchInputRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      el.select();
+    }, 0);
+  };
+
+  const applyLiveCartProductQuantity = (
+    productId: string,
+    availableStock: number,
+    rawInput: string
+  ) => {
+    const normalized = rawInput.trim().replace(',', '.');
+    if (!normalized) return;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    let nextQty = round3Pos(parsed);
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (!allowNegative && availableStock > 0 && nextQty > availableStock) {
+      nextQty = round3Pos(availableStock);
+    }
+    if (!allowNegative && availableStock <= 0) return;
+    setCart((prev) =>
+      prev.map((c) => (c.product.id === productId ? { ...c, quantity: nextQty } : c))
+    );
+  };
+
+  const applyLiveCartPackQuantity = (
+    packId: string,
+    availableStock: number,
+    rawInput: string
+  ) => {
+    const normalized = rawInput.trim().replace(',', '.');
+    if (!normalized) return;
+    const parsed = Number(normalized);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    let nextQty = Math.max(1, Math.round(parsed));
+    const allowNegative = Boolean(companySettings.allowNegativeStock);
+    if (!allowNegative && availableStock > 0 && nextQty > availableStock) {
+      nextQty = Math.max(1, Math.floor(availableStock));
+    }
+    if (!allowNegative && availableStock <= 0) return;
+    setCartPacks((prev) =>
+      prev.map((c) => (c.pack.id === packId ? { ...c, quantity: nextQty } : c))
+    );
+  };
+
   const commitCartProductQuantity = (productId: string, availableStock: number, rawInput: string) => {
     const cancelled = qtyCancelRef.current;
+    const originalQty = qtyOriginalValueRef.current;
     qtyCancelRef.current = false;
+    qtyOriginalValueRef.current = null;
     setEditingQtyKey(null);
     setEditingQtyValue('');
-    if (cancelled) return;
+    if (cancelled) {
+      if (originalQty !== null && originalQty > 0) {
+        setCart((prev) =>
+          prev.map((c) => (c.product.id === productId ? { ...c, quantity: originalQty } : c))
+        );
+      }
+      return;
+    }
     const normalized = rawInput.trim().replace(',', '.');
     if (!normalized) return;
     const parsed = Number(normalized);
@@ -2911,10 +2971,19 @@ export function PosTerminalView({
 
   const commitCartPackQuantity = (packId: string, availableStock: number, rawInput: string) => {
     const cancelled = qtyCancelRef.current;
+    const originalQty = qtyOriginalValueRef.current;
     qtyCancelRef.current = false;
+    qtyOriginalValueRef.current = null;
     setEditingQtyKey(null);
     setEditingQtyValue('');
-    if (cancelled) return;
+    if (cancelled) {
+      if (originalQty !== null && originalQty > 0) {
+        setCartPacks((prev) =>
+          prev.map((c) => (c.pack.id === packId ? { ...c, quantity: originalQty } : c))
+        );
+      }
+      return;
+    }
     const normalized = rawInput.trim().replace(',', '.');
     if (!normalized) return;
     const parsed = Number(normalized);
@@ -4634,13 +4703,22 @@ export function PosTerminalView({
                               : String(pl.quantity)
                           }
                           onFocus={(e) => {
+                            qtyOriginalValueRef.current = pl.quantity;
                             setEditingQtyKey(`pk_${pl.pack.id}`);
                             setEditingQtyValue(String(pl.quantity));
+                            e.currentTarget.select();
+                          }}
+                          onDoubleClick={(e) => {
                             e.currentTarget.select();
                           }}
                           onChange={(e) => {
                             if (/^\d*$/.test(e.target.value)) {
                               setEditingQtyValue(e.target.value);
+                              applyLiveCartPackQuantity(
+                                pl.pack.id,
+                                pl.availableStock,
+                                e.target.value
+                              );
                             }
                           }}
                           onBlur={(e) =>
@@ -4648,15 +4726,15 @@ export function PosTerminalView({
                           }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
+                              e.preventDefault();
                               e.currentTarget.blur();
+                              focusProductSearchInput();
                             } else if (e.key === 'Escape') {
                               qtyCancelRef.current = true;
-                              setEditingQtyKey(null);
-                              setEditingQtyValue('');
                               e.currentTarget.blur();
                             }
                           }}
-                          title="Haz clic para escribir la cantidad manualmente"
+                          title="Haz clic o doble clic para escribir la cantidad; Enter vuelve al buscador"
                           className="w-14 h-9 px-1 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
                         />
                         <button
@@ -4803,13 +4881,22 @@ export function PosTerminalView({
                               : String(line.quantity)
                           }
                           onFocus={(e) => {
+                            qtyOriginalValueRef.current = line.quantity;
                             setEditingQtyKey(`p_${line.product.id}`);
                             setEditingQtyValue(String(line.quantity));
+                            e.currentTarget.select();
+                          }}
+                          onDoubleClick={(e) => {
                             e.currentTarget.select();
                           }}
                           onChange={(e) => {
                             if (/^\d*[.,]?\d{0,3}$/.test(e.target.value)) {
                               setEditingQtyValue(e.target.value);
+                              applyLiveCartProductQuantity(
+                                line.product.id,
+                                line.availableStock,
+                                e.target.value
+                              );
                             }
                           }}
                           onBlur={(e) =>
@@ -4821,15 +4908,15 @@ export function PosTerminalView({
                           }
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
+                              e.preventDefault();
                               e.currentTarget.blur();
+                              focusProductSearchInput();
                             } else if (e.key === 'Escape') {
                               qtyCancelRef.current = true;
-                              setEditingQtyKey(null);
-                              setEditingQtyValue('');
                               e.currentTarget.blur();
                             }
                           }}
-                          title="Haz clic para escribir la cantidad manualmente"
+                          title="Haz clic o doble clic para escribir la cantidad; Enter vuelve al buscador"
                           className="w-14 h-9 px-1 text-center font-mono text-xs font-semibold text-slate-900 tabular-nums bg-transparent focus:bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
                         />
                         <button
@@ -4992,19 +5079,12 @@ export function PosTerminalView({
                   <span className="font-mono tabular-nums">-{formatPEN(advanceDepositApplied)}</span>
                 </div>
               )}
-              <div className="mt-2 flex justify-between items-center rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5">
-                <span className="text-xs font-bold tracking-wide text-emerald-950 uppercase">
-                  {advanceDepositApplied > 0 ? 'Saldo a cobrar hoy' : 'Total a cobrar'}
-                </span>
-                <span
-                  key={`total_${totalPulseTick}`}
-                  className={`font-mono tabular-nums text-2xl font-bold tracking-tight text-emerald-700 origin-right ${
-                    totalPulseTick > 0 ? 'pos-total-bump' : ''
-                  }`}
-                >
-                  {formatPEN(advanceDepositApplied > 0 ? netPayableBase : cartTotals.total)}
-                </span>
-              </div>
+              <PosAnimatedTotal
+                amount={advanceDepositApplied > 0 ? netPayableBase : cartTotals.total}
+                label={advanceDepositApplied > 0 ? 'Saldo a cobrar hoy' : 'Total a cobrar'}
+                animation={normalizePosTotalAnimation(uiPreferences.posTotalAnimation)}
+                formatAmount={formatPEN}
+              />
             </div>
 
             <div className="space-y-2 pt-1">

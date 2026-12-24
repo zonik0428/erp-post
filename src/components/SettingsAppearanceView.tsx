@@ -57,6 +57,11 @@ import {
   sanitizeLoginSupportText,
 } from '../lib/loginAppearance.ts';
 import {
+  POS_TOTAL_ANIMATION_OPTIONS,
+  PosAnimatedTotal,
+  normalizePosTotalAnimation,
+} from './PosAnimatedTotal.tsx';
+import {
   fetchSunatServerStatus,
   saveBranchCardSurchargeRule,
   saveBranchCompanyAndTicket,
@@ -81,6 +86,7 @@ import {
   type UiLoginDesign,
   type UiLoginWelcomeAnimation,
   type UiPosCardSize,
+  type UiPosTotalAnimation,
   type UiPosGridColumns,
   type UiPreferences,
   type UiSidebarTheme,
@@ -296,6 +302,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     showClockLima: uiPreferences.showClockLima,
     posGridColumns: uiPreferences.posGridColumns || 'auto',
     posCardSize: uiPreferences.posCardSize || 'large',
+    posTotalAnimation: normalizePosTotalAnimation(uiPreferences.posTotalAnimation),
     loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
     loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
     loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -328,6 +335,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
   const [uploadingLoginDesign, setUploadingLoginDesign] = useState<UiLoginDesign | null>(null);
   const [loginImageError, setLoginImageError] = useState<string | null>(null);
   const [welcomePreviewReplayKey, setWelcomePreviewReplayKey] = useState(0);
+  const [totalAnimPreviewAmount, setTotalAnimPreviewAmount] = useState(45.5);
   const [uploadingTicketLogo, setUploadingTicketLogo] = useState(false);
   const [ticketLogoError, setTicketLogoError] = useState<string | null>(null);
   const [applyLogoAllBranches, setApplyLogoAllBranches] = useState(true);
@@ -410,6 +418,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       showClockLima: uiPreferences.showClockLima,
       posGridColumns: uiPreferences.posGridColumns || 'auto',
       posCardSize: uiPreferences.posCardSize || 'large',
+      posTotalAnimation: normalizePosTotalAnimation(uiPreferences.posTotalAnimation),
       loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
       loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
       loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -2284,6 +2293,91 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   </span>
                 </div>
               ))}
+            </div>
+          </div>
+
+          {/* Animación de "Total a cobrar" en Punto de Venta */}
+          <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Animación de "Total a cobrar"
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Elige cómo reacciona el monto total cuando se agrega un producto o cambia una
+                cantidad en el carrito.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              {POS_TOTAL_ANIMATION_OPTIONS.map((opt) => {
+                const active =
+                  normalizePosTotalAnimation(uiForm.posTotalAnimation) === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() =>
+                      setUiForm((p) => ({
+                        ...p,
+                        posTotalAnimation: opt.id as UiPosTotalAnimation,
+                      }))
+                    }
+                    className={`p-3 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <p className="font-semibold">{opt.label}</p>
+                    <p
+                      className={`text-[11px] mt-0.5 leading-snug ${
+                        active ? 'text-slate-300' : 'text-slate-500'
+                      }`}
+                    >
+                      {opt.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  Vista previa en vivo
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTotalAnimPreviewAmount((prev) =>
+                        Math.max(0, Math.round((prev - 5) * 100) / 100)
+                      )
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-md border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 cursor-pointer"
+                  >
+                    − S/ 5.00
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTotalAnimPreviewAmount((prev) =>
+                        Math.round((prev + 15) * 100) / 100
+                      )
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    + S/ 15.00
+                  </button>
+                </div>
+              </div>
+              <PosAnimatedTotal
+                amount={totalAnimPreviewAmount}
+                label="Total a cobrar"
+                animation={normalizePosTotalAnimation(uiForm.posTotalAnimation)}
+                formatAmount={(v) => `S/ ${v.toFixed(2)}`}
+              />
             </div>
           </div>
 

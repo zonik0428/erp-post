@@ -281,6 +281,8 @@ export const UiSettingsProvider: React.FC<{
       interactiveHoverEffects,
       posGridColumns: uiPreferences.posGridColumns || DEFAULT_UI_PREFERENCES.posGridColumns,
       posCardSize: uiPreferences.posCardSize || DEFAULT_UI_PREFERENCES.posCardSize,
+      posTotalAnimation:
+        uiPreferences.posTotalAnimation || DEFAULT_UI_PREFERENCES.posTotalAnimation || 'combo',
       sleepPosEnabled: uiPreferences.sleepPosEnabled !== false,
       sleepPosMinutes:
         typeof uiPreferences.sleepPosMinutes === 'number' && Number.isFinite(uiPreferences.sleepPosMinutes)
