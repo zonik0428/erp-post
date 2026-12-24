@@ -781,6 +781,7 @@
         "posGridColumns": { "type": "string", "enum": ["auto", "3", "4", "5", "6"] },
         "posCardSize": { "type": "string", "enum": ["compact", "standard", "large"] },
         "posTotalAnimation": { "type": "string", "enum": ["combo", "counter", "floating_delta", "pulse_box"] },
+        "posTotalAnimationTarget": { "type": "string", "enum": ["total", "cobrar_button", "both"] },
         "loginDesign": { "type": "string", "enum": ["glass_blur", "split_photo", "dark_aurora"] },
         "loginImageGlassUrl": { "type": "string", "maxLength": 90000 },
         "loginImageSplitUrl": { "type": "string", "maxLength": 90000 },

@@ -4154,6 +4154,12 @@ export async function saveUiPreferences(params: {
     params.prefs.posTotalAnimation === 'combo'
       ? params.prefs.posTotalAnimation
       : 'combo';
+  const posTotalAnimationTarget =
+    params.prefs.posTotalAnimationTarget === 'total' ||
+    params.prefs.posTotalAnimationTarget === 'cobrar_button' ||
+    params.prefs.posTotalAnimationTarget === 'both'
+      ? params.prefs.posTotalAnimationTarget
+      : 'total';
   const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
   const cleanLoginUrl = (val: unknown): string => {
     const sanitized = sanitizeLoginImageUrl(val);
@@ -4232,6 +4238,7 @@ export async function saveUiPreferences(params: {
     posGridColumns,
     posCardSize,
     posTotalAnimation,
+    posTotalAnimationTarget,
     loginDesign,
     loginImageGlassUrl,
     loginImageSplitUrl,
@@ -4305,6 +4312,7 @@ export async function saveUiPreferences(params: {
           sidebarBlurPx,
           sidebarTransparency,
           posTotalAnimation,
+          posTotalAnimationTarget,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,
@@ -4337,6 +4345,7 @@ export async function saveUiPreferences(params: {
           posGridColumns,
           posCardSize,
           posTotalAnimation,
+          posTotalAnimationTarget,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,

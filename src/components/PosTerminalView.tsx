@@ -70,7 +70,12 @@ import {
   savePosScreenLocked,
   type PosLocalPrefs,
 } from '../lib/posLocalPrefs.ts';
-import { PosAnimatedTotal, normalizePosTotalAnimation } from './PosAnimatedTotal.tsx';
+import {
+  PosAnimatedCobrarButton,
+  PosAnimatedTotal,
+  normalizePosTotalAnimation,
+  normalizePosTotalAnimationTarget,
+} from './PosAnimatedTotal.tsx';
 import { PosCuadreModal } from './PosCuadreModal.tsx';
 import { PosLocalPrefsModal, type PrefsTab } from './PosLocalPrefsModal.tsx';
 import {
@@ -5083,6 +5088,10 @@ export function PosTerminalView({
                 amount={advanceDepositApplied > 0 ? netPayableBase : cartTotals.total}
                 label={advanceDepositApplied > 0 ? 'Saldo a cobrar hoy' : 'Total a cobrar'}
                 animation={normalizePosTotalAnimation(uiPreferences.posTotalAnimation)}
+                enabled={
+                  normalizePosTotalAnimationTarget(uiPreferences.posTotalAnimationTarget) !==
+                  'cobrar_button'
+                }
                 formatAmount={formatPEN}
               />
             </div>
@@ -5120,19 +5129,26 @@ export function PosTerminalView({
                   Adelanto
                 </button>
               </div>
-              <button
-                type="button"
+              <PosAnimatedCobrarButton
+                amount={advanceDepositApplied > 0 ? netPayableBase : cartTotals.total}
+                animation={normalizePosTotalAnimation(uiPreferences.posTotalAnimation)}
+                enabled={
+                  Boolean(activeSession) &&
+                  normalizePosTotalAnimationTarget(uiPreferences.posTotalAnimationTarget) !== 'total'
+                }
                 disabled={(cart.length === 0 && cartPacks.length === 0) || !activeSession || !isOnline || processing || !canCreateSale}
                 onClick={openCheckoutModal}
+                formatAmount={formatPEN}
+                icon={<CreditCard className="w-4 h-4 shrink-0" />}
                 className="w-full py-3.5 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl shadow-sm shadow-emerald-900/15 hover:bg-emerald-700 active:scale-[0.995] disabled:opacity-40 disabled:shadow-none cursor-pointer inline-flex items-center justify-center gap-2 transition-all"
-              >
-                <CreditCard className="w-4 h-4 shrink-0" />
-                {!activeSession
-                  ? 'Abre caja para cobrar'
-                  : advanceDepositApplied > 0
-                    ? `Cobrar saldo ${formatPEN(netPayableBase)} (Facturar ${formatPEN(cartTotals.total)})`
-                    : `Cobrar ${formatPEN(cartTotals.total)}`}
-              </button>
+                renderLabel={(formattedAmount) =>
+                  !activeSession
+                    ? 'Abre caja para cobrar'
+                    : advanceDepositApplied > 0
+                      ? `Cobrar saldo ${formattedAmount} (Facturar ${formatPEN(cartTotals.total)})`
+                      : `Cobrar ${formattedAmount}`
+                }
+              />
             </div>
           </div>
         </div>

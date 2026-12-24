@@ -58,8 +58,11 @@ import {
 } from '../lib/loginAppearance.ts';
 import {
   POS_TOTAL_ANIMATION_OPTIONS,
+  POS_TOTAL_ANIMATION_TARGET_OPTIONS,
+  PosAnimatedCobrarButton,
   PosAnimatedTotal,
   normalizePosTotalAnimation,
+  normalizePosTotalAnimationTarget,
 } from './PosAnimatedTotal.tsx';
 import {
   fetchSunatServerStatus,
@@ -87,6 +90,7 @@ import {
   type UiLoginWelcomeAnimation,
   type UiPosCardSize,
   type UiPosTotalAnimation,
+  type UiPosTotalAnimationTarget,
   type UiPosGridColumns,
   type UiPreferences,
   type UiSidebarTheme,
@@ -303,6 +307,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     posGridColumns: uiPreferences.posGridColumns || 'auto',
     posCardSize: uiPreferences.posCardSize || 'large',
     posTotalAnimation: normalizePosTotalAnimation(uiPreferences.posTotalAnimation),
+    posTotalAnimationTarget: normalizePosTotalAnimationTarget(
+      uiPreferences.posTotalAnimationTarget
+    ),
     loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
     loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
     loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -419,6 +426,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       posGridColumns: uiPreferences.posGridColumns || 'auto',
       posCardSize: uiPreferences.posCardSize || 'large',
       posTotalAnimation: normalizePosTotalAnimation(uiPreferences.posTotalAnimation),
+      posTotalAnimationTarget: normalizePosTotalAnimationTarget(
+        uiPreferences.posTotalAnimationTarget
+      ),
       loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
       loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
       loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -2342,6 +2352,43 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               })}
             </div>
 
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-800">Dónde mostrar la animación</p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                {POS_TOTAL_ANIMATION_TARGET_OPTIONS.map((opt) => {
+                  const active =
+                    normalizePosTotalAnimationTarget(uiForm.posTotalAnimationTarget) === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        setUiForm((p) => ({
+                          ...p,
+                          posTotalAnimationTarget: opt.id as UiPosTotalAnimationTarget,
+                        }))
+                      }
+                      className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <p className="font-semibold">{opt.label}</p>
+                      <p
+                        className={`text-[10.5px] mt-0.5 leading-snug ${
+                          active ? 'text-emerald-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
@@ -2372,12 +2419,32 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
                   </button>
                 </div>
               </div>
-              <PosAnimatedTotal
-                amount={totalAnimPreviewAmount}
-                label="Total a cobrar"
-                animation={normalizePosTotalAnimation(uiForm.posTotalAnimation)}
-                formatAmount={(v) => `S/ ${v.toFixed(2)}`}
-              />
+              {(() => {
+                const previewAnim = normalizePosTotalAnimation(uiForm.posTotalAnimation);
+                const previewTarget = normalizePosTotalAnimationTarget(
+                  uiForm.posTotalAnimationTarget
+                );
+                return (
+                  <div className="space-y-2.5">
+                    <PosAnimatedTotal
+                      amount={totalAnimPreviewAmount}
+                      label="Total a cobrar"
+                      animation={previewAnim}
+                      enabled={previewTarget === 'total' || previewTarget === 'both'}
+                      formatAmount={(v) => `S/ ${v.toFixed(2)}`}
+                    />
+                    <PosAnimatedCobrarButton
+                      amount={totalAnimPreviewAmount}
+                      animation={previewAnim}
+                      enabled={previewTarget === 'cobrar_button' || previewTarget === 'both'}
+                      formatAmount={(v) => `S/ ${v.toFixed(2)}`}
+                      renderLabel={(formatted) => `Cobrar ${formatted}`}
+                      icon={<CreditCard className="w-4 h-4 shrink-0" />}
+                      className="w-full py-3 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl shadow-sm shadow-emerald-900/15 inline-flex items-center justify-center gap-2 transition-all"
+                    />
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
