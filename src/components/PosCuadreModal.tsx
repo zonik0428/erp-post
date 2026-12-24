@@ -38,6 +38,7 @@ interface PosCuadreModalProps {
   branch: Branch | null;
   register: CashRegister | null;
   session: CashSession | null;
+  recentClosedSessions?: CashSession[];
   company: Omit<CompanySettings, 'updatedByUid' | 'updatedAt'>;
   onClose: () => void;
   onProceedToCloseShift?: (declaredCash: number, notes: string) => void;
@@ -58,6 +59,7 @@ export function PosCuadreModal({
   branch,
   register,
   session,
+  recentClosedSessions = [],
   company,
   onClose,
   onProceedToCloseShift,
@@ -95,6 +97,33 @@ export function PosCuadreModal({
   // Historial local (localStorage)
   const [history, setHistory] = useState<PosLocalCuadreRecord[]>([]);
   const [activeRecord, setActiveRecord] = useState<PosLocalCuadreRecord | null>(null);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+
+  const selectableSessions = useMemo(() => {
+    const list: CashSession[] = [];
+    const seen = new Set<string>();
+    if (session) {
+      list.push(session);
+      seen.add(session.id);
+    }
+    for (const s of recentClosedSessions) {
+      if (!seen.has(s.id)) {
+        list.push(s);
+        seen.add(s.id);
+      }
+    }
+    return list;
+  }, [session, recentClosedSessions]);
+
+  const effectiveSession = useMemo(() => {
+    if (selectedSessionId) {
+      const found = selectableSessions.find((s) => s.id === selectedSessionId);
+      if (found) return found;
+    }
+    return session ?? selectableSessions[0] ?? null;
+  }, [selectedSessionId, selectableSessions, session]);
+
+  const isClosedSession = effectiveSession?.status === 'closed';
 
   const loadSnapshotFromSystem = async (targetSession: CashSession) => {
     setLoadingSystem(true);
@@ -201,24 +230,37 @@ export function PosCuadreModal({
     }
   };
 
+  const resetFormForSession = (targetSession: CashSession) => {
+    setFeedback('');
+    setLoadError('');
+    setEfectivoRealInput(
+      targetSession.status === 'closed' && targetSession.declaredCash > 0
+        ? String(round2(targetSession.declaredCash))
+        : ''
+    );
+    setYapeRealInput('');
+    setTarjetaRealInput('');
+    setPosBatchNumber('');
+    setNotes(targetSession.status === 'closed' ? targetSession.closingNotes || '' : '');
+    setBillCounts({});
+    setShowBillCounter(false);
+    setShowMovDetails(false);
+    void loadSnapshotFromSystem(targetSession);
+  };
+
   useEffect(() => {
     if (!open) return;
     setFeedback('');
     setLoadError('');
     const saved = loadPosLocalCuadres(uid);
     setHistory(saved);
-    if (session) {
+    const defaultSession = session ?? recentClosedSessions[0] ?? null;
+    if (defaultSession) {
+      setSelectedSessionId(defaultSession.id);
       setTab('form');
-      setEfectivoRealInput('');
-      setYapeRealInput('');
-      setTarjetaRealInput('');
-      setPosBatchNumber('');
-      setNotes('');
-      setBillCounts({});
-      setShowBillCounter(false);
-      setShowMovDetails(false);
-      void loadSnapshotFromSystem(session);
+      resetFormForSession(defaultSession);
     } else {
+      setSelectedSessionId('');
       setTab('history');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -293,7 +335,7 @@ export function PosCuadreModal({
   if (!open) return null;
 
   const buildCurrentRecord = (): PosLocalCuadreRecord | null => {
-    if (!session) return null;
+    if (!effectiveSession) return null;
     const now = new Date();
     const savedAtLabel = now.toLocaleString('es-PE', {
       timeZone: 'America/Lima',
@@ -304,21 +346,27 @@ export function PosCuadreModal({
       id: `cuadre_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       savedAtIso: now.toISOString(),
       savedAtLabel,
-      sessionId: session.id,
-      branchCode: session.branchCode,
-      branchName: branch?.name || session.branchCode,
-      registerCode: session.registerCode,
-      registerName: register?.name || session.registerName,
-      cashierUid: uid || session.openedByUid,
-      cashierName: cashierName || session.openedByName,
+      sessionId: effectiveSession.id,
+      branchCode: effectiveSession.branchCode,
+      branchName:
+        effectiveSession.branchId === branch?.id
+          ? branch?.name || effectiveSession.branchCode
+          : effectiveSession.branchCode,
+      registerCode: effectiveSession.registerCode,
+      registerName:
+        effectiveSession.registerId === register?.id
+          ? register?.name || effectiveSession.registerName
+          : effectiveSession.registerName,
+      cashierUid: effectiveSession.openedByUid || uid || '',
+      cashierName: effectiveSession.openedByName || cashierName,
       companyBusinessName: company.businessName,
       companyTradeName: company.tradeName || company.businessName,
       companyRuc: company.ruc,
       companyAddress: branch?.address || company.fiscalAddress || '',
       companyPhone: company.phone || '',
-      openedAtLabel: formatLimaDateTime(session.openedAt),
+      openedAtLabel: formatLimaDateTime(effectiveSession.openedAt),
       salesCount,
-      openingAmount: round2(session.openingAmount),
+      openingAmount: round2(effectiveSession.openingAmount),
       cashSalesSystem,
       cashInSystem,
       cashOutSystem,
@@ -421,7 +469,7 @@ export function PosCuadreModal({
         <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
-              Cuadre de Caja {session ? `· ${session.registerCode}` : ''}
+              Cuadre de Caja {effectiveSession ? `· ${effectiveSession.registerCode}` : ''}
             </h2>
             <p className="text-[11px] text-slate-500">
               Guardado local en este navegador · No consume datos de Firebase
@@ -429,7 +477,7 @@ export function PosCuadreModal({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {session && (
+            {effectiveSession && (
               <button
                 type="button"
                 onClick={() => {
@@ -442,7 +490,7 @@ export function PosCuadreModal({
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                Cuadre actual
+                {isClosedSession ? 'Cuadrar turno' : 'Cuadre actual'}
               </button>
             )}
             {activeRecord && (
@@ -498,9 +546,60 @@ export function PosCuadreModal({
             </div>
           )}
 
-          {/* TAB 1: CUADRE ACTUAL */}
-          {tab === 'form' && session && (
+          {/* TAB 1: CUADRE ACTUAL O TURNO CERRADO */}
+          {tab === 'form' && effectiveSession && (
             <div className="space-y-4">
+              {(selectableSessions.length > 1 || isClosedSession) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold shrink-0 ${
+                        isClosedSession
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                          : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      }`}
+                    >
+                      {isClosedSession ? (
+                        <>
+                          <Lock className="w-3 h-3" />
+                          Turno cerrado
+                        </>
+                      ) : (
+                        'Turno abierto'
+                      )}
+                    </span>
+                    <span className="text-[11px] text-amber-950 truncate">
+                      {isClosedSession
+                        ? 'Puedes generar y guardar el cuadre/comprobante aunque la caja ya esté cerrada.'
+                        : 'También puedes seleccionar un turno cerrado anterior para cuadrar.'}
+                    </span>
+                  </div>
+                  {selectableSessions.length > 1 && (
+                    <select
+                      aria-label="Seleccionar turno para cuadrar"
+                      value={effectiveSession.id}
+                      onChange={(e) => {
+                        const chosen = selectableSessions.find((s) => s.id === e.target.value);
+                        if (!chosen) return;
+                        setSelectedSessionId(chosen.id);
+                        resetFormForSession(chosen);
+                      }}
+                      className="text-[11px] font-medium bg-white text-slate-800 border border-amber-300 rounded-lg px-2.5 py-1.5 max-w-full sm:max-w-xs cursor-pointer"
+                    >
+                      {selectableSessions.map((s) => {
+                        const statusLbl = s.status === 'open' ? 'Abierto' : 'Cerrado';
+                        const dateLbl = formatLimaDateTime(s.closedAt ?? s.openedAt);
+                        return (
+                          <option key={s.id} value={s.id}>
+                            {s.registerCode} · {statusLbl} · {dateLbl} · {formatPEN(s.salesTotal)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+                </div>
+              )}
+
               {/* BLOQUE 1: DATOS DEL SISTEMA (AUTORRELLENADO) */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
@@ -509,12 +608,14 @@ export function PosCuadreModal({
                       1. Montos del Sistema (automático)
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      Turno abierto desde {formatLimaDateTime(session.openedAt)} · {salesCount} venta(s)
+                      {isClosedSession
+                        ? `Turno cerrado · Apertura ${formatLimaDateTime(effectiveSession.openedAt)} · Cierre ${formatLimaDateTime(effectiveSession.closedAt)} · ${salesCount} venta(s)`
+                        : `Turno abierto desde ${formatLimaDateTime(effectiveSession.openedAt)} · ${salesCount} venta(s)`}
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => void loadSnapshotFromSystem(session)}
+                    onClick={() => void loadSnapshotFromSystem(effectiveSession)}
                     disabled={loadingSystem}
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                   >
@@ -530,7 +631,7 @@ export function PosCuadreModal({
                       {formatPEN(efectivoSystem)}
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5 tabular-nums leading-tight">
-                      Fondo {formatPEN(session.openingAmount)} + Vta {formatPEN(cashSalesSystem)}
+                      Fondo {formatPEN(effectiveSession.openingAmount)} + Vta {formatPEN(cashSalesSystem)}
                       {cashInSystem > 0 ? ` + Ing ${formatPEN(cashInSystem)}` : ''}
                       {cashOutSystem > 0 ? ` - Ret ${formatPEN(cashOutSystem)}` : ''}
                     </p>
@@ -578,7 +679,7 @@ export function PosCuadreModal({
                     </p>
                     <p className="text-[10.5px] text-slate-500 tabular-nums">
                       Total cobrado en ventas: <strong>{formatPEN(totalSalesGrossSystem)}</strong>
-                      {session.openingAmount > 0 ? ` + Fondo ${formatPEN(session.openingAmount)}` : ''}
+                      {effectiveSession.openingAmount > 0 ? ` + Fondo ${formatPEN(effectiveSession.openingAmount)}` : ''}
                       {cashInSystem > 0 ? ` + Ing ${formatPEN(cashInSystem)}` : ''}
                       {cashOutSystem > 0 ? ` − Ret ${formatPEN(cashOutSystem)}` : ''}
                     </p>
@@ -897,7 +998,7 @@ export function PosCuadreModal({
               {/* Acciones */}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
                 <div className="flex flex-wrap gap-2">
-                  {onProceedToCloseShift && (
+                  {onProceedToCloseShift && !isClosedSession && (
                     <button
                       type="button"
                       onClick={() => {

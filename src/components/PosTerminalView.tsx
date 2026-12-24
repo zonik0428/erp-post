@@ -482,6 +482,20 @@ export function PosTerminalView({
     );
   }, [cashSessions, activeRegister, profile?.uid]);
 
+  const recentClosedSessions = useMemo(() => {
+    if (!profile?.uid) return [];
+    const toMs = (t?: { toMillis?: () => number } | null) =>
+      t && typeof t.toMillis === 'function' ? t.toMillis() : 0;
+    return cashSessions
+      .filter((s) => {
+        if (s.status !== 'closed') return false;
+        if (isAdmin) return true;
+        return s.openedByUid === profile.uid || s.closedByUid === profile.uid;
+      })
+      .sort((a, b) => toMs(b.closedAt ?? b.openedAt) - toMs(a.closedAt ?? a.openedAt))
+      .slice(0, 20);
+  }, [cashSessions, profile?.uid, isAdmin]);
+
   // Latido de caja cada 20 min (ahorro 4x en escrituras) y recuperación automática si quedó desconectada tras microcorte
   useEffect(() => {
     if (!activeSession || !activeRegister || !isOnline || isSleeping) return;
@@ -3676,11 +3690,11 @@ export function PosTerminalView({
                 <button
                   type="button"
                   onClick={() => setCuadreModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-                  title="Ver historial local de cuadres de caja"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                  title="Hacer cuadre de un turno cerrado o ver historial local"
                 >
                   <ClipboardCheck className="w-3.5 h-3.5" />
-                  Cuadres
+                  {recentClosedSessions.length > 0 ? 'Cuadre' : 'Cuadres'}
                 </button>
                 <button
                   type="button"
@@ -7135,6 +7149,7 @@ export function PosTerminalView({
         branch={activeBranch}
         register={activeRegister}
         session={activeSession}
+        recentClosedSessions={recentClosedSessions}
         company={activeFiscalCompany}
         onClose={() => setCuadreModalOpen(false)}
         onProceedToCloseShift={(declaredCash, closingNote) => {
