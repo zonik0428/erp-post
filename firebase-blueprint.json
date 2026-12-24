@@ -61,6 +61,19 @@
       },
       "required": ["email", "dni", "phone", "notes", "updatedAt"]
     },
+    "UserPosFavorites": {
+      "title": "UserPosFavorites",
+      "description": "Lista independiente de productos favoritos en POS por usuario.",
+      "type": "object",
+      "properties": {
+        "productIds": {
+          "type": "array",
+          "description": "IDs de productos marcados como favoritos por el usuario (máx. 500)."
+        },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productIds", "updatedAt"]
+    },
     "SystemBootstrap": {
       "title": "SystemBootstrap",
       "description": "Marcador único de inicialización del Administrador General (system/bootstrap).",
@@ -828,6 +841,10 @@
     "/users/{userId}/private/pii": {
       "schema": { "$ref": "#/entities/UserPrivatePII" },
       "description": "Información personal aislada del trabajador."
+    },
+    "/users/{userId}/private/pos_favorites": {
+      "schema": { "$ref": "#/entities/UserPosFavorites" },
+      "description": "Favoritos independientes del Punto de Venta para cada usuario."
     },
     "/system/{docId}": {
       "schema": { "$ref": "#/entities/SystemBootstrap" },

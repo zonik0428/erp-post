@@ -139,6 +139,19 @@ service cloud.firestore {
           request.resource.data.updatedAt == request.time;
         allow delete: if false;
       }
+
+      match /private/pos_favorites {
+        allow get: if userId.matches('^[a-zA-Z0-9_-]{1,128}$') && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+        allow list: if false;
+        allow create, update: if userId.matches('^[a-zA-Z0-9_-]{1,128}$') && request.auth != null &&
+          request.auth.uid == userId &&
+          request.resource.data.keys().hasAll(['productIds', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['productIds', 'updatedAt']) &&
+          request.resource.data.productIds is list &&
+          request.resource.data.productIds.size() <= 500 &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
     }
 
     match /staff_invites/{inviteId} {

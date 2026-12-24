@@ -1667,6 +1667,40 @@ export async function toggleProductPosFavorite(params: {
   }
 }
 
+const USER_POS_FAVORITES_MAX = 500;
+
+export async function fetchUserPosFavorites(uid: string): Promise<string[] | null> {
+  if (!uid) return null;
+  const ref = doc(db, 'users', uid, 'private', 'pos_favorites');
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return [];
+    const raw = (snap.data() as { productIds?: unknown }).productIds;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      .slice(0, USER_POS_FAVORITES_MAX);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveUserPosFavorites(uid: string, productIds: string[]): Promise<void> {
+  if (!uid) return;
+  const uniqueIds = Array.from(
+    new Set(productIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+  ).slice(0, USER_POS_FAVORITES_MAX);
+  const path = `users/${uid}/private/pos_favorites`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'private', 'pos_favorites'), {
+      productIds: uniqueIds,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function createHeldOrder(params: {
   actorUid: string;
   actorName: string;

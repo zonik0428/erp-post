@@ -87,14 +87,15 @@ import {
   fetchCashMovementsBySessionId,
   fetchCustomerById,
   fetchProductById,
+  fetchUserPosFavorites,
   openCashSession,
   reconnectCashRegister,
   recordCashDrawerMovement,
   saveCustomer,
+  saveUserPosFavorites,
   searchCustomersServer,
   searchPosProductsServer,
   syncPosCatalogSnapshot,
-  toggleProductPosFavorite,
   updateRegisterHeartbeat,
   type CartPackSaleLineInput,
   type CartSaleLineInput,
@@ -514,15 +515,65 @@ export function PosTerminalView({
   const [selectedCustomerId, setSelectedCustomerId] = useState('varios');
   const [saleNotes, setSaleNotes] = useState('');
 
-  // Favoritos fijados en pestaña Favoritos del POS (sincronizados + caché local inmediata)
-  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>(() => {
+  // Favoritos independientes por usuario (1 lectura al abrir POS + 1 escritura debounced en la nube, con caché local por UID)
+  const favStorageKey = profile?.uid ? `erp_pos_fav_ids_v2_${profile.uid}` : '';
+  const [favoriteIdSet, setFavoriteIdSet] = useState<Set<string>>(() => {
+    if (!profile?.uid) return new Set();
     try {
-      const raw = window.localStorage.getItem('erp_pos_fav_overrides_v1');
-      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      const raw = window.localStorage.getItem(`erp_pos_fav_ids_v2_${profile.uid}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
     } catch {
-      return {};
+      return new Set();
     }
   });
+  const favSaveTimerRef = useRef<number | null>(null);
+  const pendingFavSaveRef = useRef<{ uid: string; ids: string[] } | null>(null);
+
+  useEffect(() => {
+    const uid = profile?.uid || '';
+    if (!uid) {
+      setFavoriteIdSet(new Set());
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(`erp_pos_fav_ids_v2_${uid}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      setFavoriteIdSet(
+        new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [])
+      );
+    } catch {
+      setFavoriteIdSet(new Set());
+    }
+    if (!isOnline) return;
+    let cancelled = false;
+    void fetchUserPosFavorites(uid).then((cloudIds) => {
+      if (cancelled || cloudIds === null) return;
+      setFavoriteIdSet(new Set(cloudIds));
+      try {
+        window.localStorage.setItem(`erp_pos_fav_ids_v2_${uid}`, JSON.stringify(cloudIds));
+      } catch {
+        // Ignorar errores de almacenamiento local
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profile?.uid, isOnline]);
+
+  useEffect(() => {
+    return () => {
+      if (favSaveTimerRef.current !== null) {
+        window.clearTimeout(favSaveTimerRef.current);
+        favSaveTimerRef.current = null;
+      }
+      const pending = pendingFavSaveRef.current;
+      pendingFavSaveRef.current = null;
+      if (pending) {
+        void saveUserPosFavorites(pending.uid, pending.ids).catch(() => undefined);
+      }
+    };
+  }, []);
 
   // Estados de micro-animaciones ligeras (solo transform/opacity, 0 consumo de datos)
   const [lastAddedCard, setLastAddedCard] = useState<{ key: string; tick: number } | null>(null);
@@ -1390,10 +1441,7 @@ export function PosTerminalView({
     selectedCustomer.customerType === 'mayorista' || selectedCustomer.customerType === 'corporativo';
 
   const isProductFavorite = (product: Product): boolean => {
-    if (Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)) {
-      return Boolean(favoriteOverrides[product.id]);
-    }
-    return Boolean(product.isPosFavorite);
+    return favoriteIdSet.has(product.id);
   };
 
   const triggerFavTabBounce = () => {
@@ -1437,24 +1485,47 @@ export function PosTerminalView({
   const handleToggleFavorite = async (e: React.MouseEvent<HTMLButtonElement>, product: Product) => {
     e.stopPropagation();
     const originEl = e.currentTarget;
+    const uid = profile?.uid || '';
     const nextVal = !isProductFavorite(product);
-    setFavoriteOverrides((prev) => {
-      const updated = { ...prev, [product.id]: nextVal };
+    if (nextVal && favoriteIdSet.size >= 500) {
+      setFeedback({
+        type: 'error',
+        text: 'Alcanzaste el límite de 500 favoritos personales.',
+      });
+      return;
+    }
+    const nextSet = new Set(favoriteIdSet);
+    if (nextVal) {
+      nextSet.add(product.id);
+    } else {
+      nextSet.delete(product.id);
+    }
+    const nextIds = Array.from(nextSet);
+    setFavoriteIdSet(nextSet);
+    if (favStorageKey) {
       try {
-        window.localStorage.setItem('erp_pos_fav_overrides_v1', JSON.stringify(updated));
+        window.localStorage.setItem(favStorageKey, JSON.stringify(nextIds));
       } catch {
         // Ignorar errores de almacenamiento local
       }
-      return updated;
-    });
+    }
     if (nextVal) {
       spawnFlyingStarToFavorites(originEl);
     }
-    try {
-      await toggleProductPosFavorite({ productId: product.id, isFavorite: nextVal });
-    } catch {
-      // Mantiene favorito local si aún no se despliegan reglas o sin permiso de catálogo
+    if (!uid) return;
+    pendingFavSaveRef.current = { uid, ids: nextIds };
+    if (favSaveTimerRef.current !== null) {
+      window.clearTimeout(favSaveTimerRef.current);
     }
+    favSaveTimerRef.current = window.setTimeout(() => {
+      favSaveTimerRef.current = null;
+      const pending = pendingFavSaveRef.current;
+      pendingFavSaveRef.current = null;
+      if (!pending) return;
+      void saveUserPosFavorites(pending.uid, pending.ids).catch(() => {
+        // Mantiene favorito local por usuario si aún no se despliegan las nuevas reglas o sin conexión
+      });
+    }, 400);
   };
 
   const activeCategoryIdSet = useMemo(() => {
@@ -1482,12 +1553,8 @@ export function PosTerminalView({
   }, [mergedProducts, activeBranch, branchConfigByProdId, stockByProdId, reservedStockByProdId]);
 
   const branchFavoriteProducts = useMemo(() => {
-    return branchProducts.filter(({ product }) =>
-      Object.prototype.hasOwnProperty.call(favoriteOverrides, product.id)
-        ? Boolean(favoriteOverrides[product.id])
-        : Boolean(product.isPosFavorite)
-    );
-  }, [branchProducts, favoriteOverrides]);
+    return branchProducts.filter(({ product }) => favoriteIdSet.has(product.id));
+  }, [branchProducts, favoriteIdSet]);
 
   const branchOfferProducts = useMemo(() => {
     return branchProducts.filter(({ product, effSalePrice }) => {
@@ -1605,7 +1672,7 @@ export function PosTerminalView({
     selectedCategoryId,
     localPrefs.defaultSort,
     isWholesaleCustomer,
-    favoriteOverrides,
+    favoriteIdSet,
   ]);
 
   const recentCatalogItems = useMemo(() => {
@@ -1732,10 +1799,7 @@ export function PosTerminalView({
       if (!hit.product.isActive) continue;
       if (seen.has(hit.product.id)) continue;
       if (selectedCategoryId === '__favorites__') {
-        const isFav = Object.prototype.hasOwnProperty.call(favoriteOverrides, hit.product.id)
-          ? Boolean(favoriteOverrides[hit.product.id])
-          : Boolean(hit.product.isPosFavorite);
-        if (!isFav) continue;
+        if (!favoriteIdSet.has(hit.product.id)) continue;
       } else if (selectedCategoryId === '__offers__') {
         const rawOffer = hit.product.extraPrices ? Number(hit.product.extraPrices.oferta) : 0;
         const hasOffer = Number.isFinite(rawOffer) && rawOffer > 0 && rawOffer !== hit.effSalePrice;
@@ -1794,7 +1858,7 @@ export function PosTerminalView({
     effectiveSearchQuery,
     selectedCategoryId,
     localPrefs.defaultSort,
-    favoriteOverrides,
+    favoriteIdSet,
     activeCategoryIdSet,
     stockByProdId,
     reservedStockByProdId,
