@@ -423,13 +423,13 @@ export function RolesMatrixView({ roles }: RolesMatrixViewProps) {
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Columna izquierda: Lista de roles + Vista previa del menú */}
-        <div className="xl:col-span-4 space-y-4">
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200">
+        {/* Columna izquierda: Lista de roles + Vista previa del menú (fija al hacer scroll) */}
+        <div className="xl:col-span-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] flex flex-col gap-4">
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden flex flex-col min-h-0">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 shrink-0">
               <p className="text-xs font-medium text-slate-600">Roles del sistema ({roles.length})</p>
             </div>
-            <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto">
+            <div className="divide-y divide-slate-100 max-h-[340px] xl:max-h-[38vh] overflow-y-auto">
               {roles.map((r) => {
                 const selected = !creatingNew && activeRole?.id === r.id;
                 const totalPerms = Object.values(r.permissions ?? {}).reduce(
@@ -477,8 +477,8 @@ export function RolesMatrixView({ roles }: RolesMatrixViewProps) {
           </div>
 
           {/* Vista previa en vivo del menú lateral */}
-          <div className="bg-slate-900 text-slate-100 border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2">
+          <div className="bg-slate-900 text-slate-100 border border-slate-800 rounded-lg overflow-hidden flex flex-col min-h-0">
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2 shrink-0">
               <Eye className="w-4 h-4 text-emerald-400 shrink-0" />
               <div>
                 <p className="text-xs font-semibold text-white">Vista previa del menú</p>
@@ -487,7 +487,7 @@ export function RolesMatrixView({ roles }: RolesMatrixViewProps) {
                 </p>
               </div>
             </div>
-            <div className="p-3 space-y-1.5 max-h-[380px] overflow-y-auto">
+            <div className="p-3 space-y-1.5 max-h-[380px] xl:max-h-[42vh] overflow-y-auto">
               {sidebarPreview.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 px-2 text-center">
                   Este rol no tiene ningún módulo visible todavía.
