@@ -86,17 +86,19 @@ service cloud.firestore {
       allow list: if isAdmin() || (request.auth != null && resource.data.isActive == true);
       allow create: if roleId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.keys().hasAll(['name', 'description', 'permissions', 'isSystem', 'isActive', 'createdAt', 'updatedAt']) &&
-        request.resource.data.keys().hasOnly(['name', 'description', 'permissions', 'isSystem', 'isActive', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['name', 'description', 'permissions', 'visibleSections', 'isSystem', 'isActive', 'createdAt', 'updatedAt']) &&
         request.resource.data.name is string && request.resource.data.name.size() <= 80 &&
         request.resource.data.permissions is map && request.resource.data.permissions.size() <= 20 &&
+        (!('visibleSections' in request.resource.data) || (request.resource.data.visibleSections is map && request.resource.data.visibleSections.size() <= 12)) &&
         request.resource.data.isSystem is bool && request.resource.data.isActive is bool &&
         request.resource.data.createdAt == request.time && request.resource.data.updatedAt == request.time;
       allow update: if roleId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() &&
         request.resource.data.name is string && request.resource.data.name.size() <= 80 &&
         request.resource.data.permissions is map && request.resource.data.permissions.size() <= 20 &&
+        (!('visibleSections' in request.resource.data) || (request.resource.data.visibleSections is map && request.resource.data.visibleSections.size() <= 12)) &&
         request.resource.data.isActive is bool &&
         request.resource.data.updatedAt == request.time &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'permissions', 'isActive', 'updatedAt']);
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'description', 'permissions', 'visibleSections', 'isActive', 'updatedAt']);
       allow delete: if roleId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin() && resource.data.isSystem == false;
     }
 

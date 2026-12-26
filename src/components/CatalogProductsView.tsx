@@ -253,7 +253,7 @@ export function CatalogProductsView({
   priceHistory,
   productPacks = [],
 }: CatalogProductsViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, canViewSection } = useAuth();
   const { companySettings } = useUiSettings();
   const canCreate = Boolean(profile?.isSuperAdmin) || can('productos', 'crear');
   const canEdit = Boolean(profile?.isSuperAdmin) || can('productos', 'editar');
@@ -279,7 +279,18 @@ export function CatalogProductsView({
     can('compras', 'crear') ||
     can('productos', 'crear');
 
-  const [subTab, setSubTab] = useState<CatalogSubTab>('catalog');
+  const visibleCatalogSubTabs = useMemo<CatalogSubTab[]>(() => {
+    const all: CatalogSubTab[] = ['catalog', 'packs', 'branch_prices', 'taxonomy', 'history'];
+    return all.filter((id) => canViewSection('catalog', id));
+  }, [canViewSection]);
+
+  const [subTab, setSubTab] = useState<CatalogSubTab>(() => visibleCatalogSubTabs[0] ?? 'catalog');
+
+  useEffect(() => {
+    if (visibleCatalogSubTabs.length > 0 && !visibleCatalogSubTabs.includes(subTab)) {
+      setSubTab(visibleCatalogSubTabs[0]);
+    }
+  }, [visibleCatalogSubTabs, subTab]);
 
   // Estado de Packs / Promociones
   const [editingPack, setEditingPack] = useState<ProductPack | null>(null);
@@ -1621,7 +1632,9 @@ export function CatalogProductsView({
           { id: 'branch_prices' as const, label: 'Precios por Sede', icon: <Tag className="w-4 h-4" />, count: branchConfigs.length },
           { id: 'taxonomy' as const, label: 'Categorías y Marcas', icon: <Layers className="w-4 h-4" />, count: categories.length + brands.length },
           { id: 'history' as const, label: 'Historial de Precios', icon: <History className="w-4 h-4" />, count: priceHistory.length },
-        ].map((tab) => {
+        ]
+          .filter((tab) => canViewSection('catalog', tab.id))
+          .map((tab) => {
           const active = subTab === tab.id;
           return (
             <button

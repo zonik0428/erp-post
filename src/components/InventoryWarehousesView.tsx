@@ -102,13 +102,24 @@ export function InventoryWarehousesView({
   movements,
   transfers,
 }: InventoryWarehousesViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, canViewSection } = useAuth();
   const isAdminUser = Boolean(profile?.isSuperAdmin) || Boolean(profile?.branchScope.includes('ALL'));
   const canCreateMov = Boolean(profile?.isSuperAdmin) || can('inventario', 'crear');
   const canAuthorize = Boolean(profile?.isSuperAdmin) || can('inventario', 'autorizar');
   const canExport = Boolean(profile?.isSuperAdmin) || can('inventario', 'exportar');
 
-  const [subTab, setSubTab] = useState<InventorySubTab>('stock');
+  const visibleInventorySubTabs = useMemo<InventorySubTab[]>(() => {
+    const all: InventorySubTab[] = ['stock', 'kardex', 'physical_count', 'transfers'];
+    return all.filter((id) => canViewSection('inventory', id));
+  }, [canViewSection]);
+
+  const [subTab, setSubTab] = useState<InventorySubTab>(() => visibleInventorySubTabs[0] ?? 'stock');
+
+  useEffect(() => {
+    if (visibleInventorySubTabs.length > 0 && !visibleInventorySubTabs.includes(subTab)) {
+      setSubTab(visibleInventorySubTabs[0]);
+    }
+  }, [visibleInventorySubTabs, subTab]);
   const [searchTerm, setSearchTerm] = useState('');
   const [branchFilter, setBranchFilter] = useState('all');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
@@ -1317,7 +1328,9 @@ export function InventoryWarehousesView({
           { id: 'kardex' as const, label: 'Movimientos (Kardex)', icon: <History className="w-4 h-4" />, count: serverMovementsCount ?? allMovements.length },
           { id: 'physical_count' as const, label: 'Conteo Físico', icon: <ClipboardCheck className="w-4 h-4" />, count: accessibleWarehouses.length },
           { id: 'transfers' as const, label: 'Transferencias entre Sedes', icon: <ArrowLeftRight className="w-4 h-4" />, count: transfers.length },
-        ].map((tab) => {
+        ]
+          .filter((tab) => canViewSection('inventory', tab.id))
+          .map((tab) => {
           const active = subTab === tab.id;
           return (
             <button

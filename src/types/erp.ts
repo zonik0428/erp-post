@@ -26,11 +26,22 @@ export type RolePermissionsMap = Partial<Record<ErpModuleId, ErpActionId[]>>;
 
 export type UserStatus = 'active' | 'blocked' | 'inactive';
 
+export type ErpSectionGroupId =
+  | 'sales_cash'
+  | 'catalog'
+  | 'inventory'
+  | 'compras'
+  | 'reports'
+  | 'admin_hub';
+
+export type RoleVisibleSectionsMap = Partial<Record<ErpSectionGroupId, string[]>>;
+
 export interface ErpRole {
   id: string;
   name: string;
   description: string;
   permissions: RolePermissionsMap;
+  visibleSections?: RoleVisibleSectionsMap;
   isSystem: boolean;
   isActive: boolean;
   createdAt?: Timestamp | null;

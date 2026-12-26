@@ -38,6 +38,7 @@ import { useIdleSleep } from './hooks/useIdleSleep.ts';
 import { subscribeErpRefresh } from './lib/erpRefreshBus.ts';
 import { extractReadableError } from './lib/firestoreErrors.ts';
 import { writeLoginTerminalMeta } from './lib/loginAppearance.ts';
+import { hasAnyVisibleSectionForRole } from './lib/roleMenuConfig.ts';
 import {
   buildCatalogScopeKey,
   getPosCatalogStaleAtMs,
@@ -406,11 +407,7 @@ function ErpWorkspaceShell({
       label: 'Resumen Ejecutivo',
       subtitle: 'KPIs y estado general',
       icon: <LayoutDashboard className="w-4 h-4 shrink-0" />,
-      visible:
-        isAdmin ||
-        can('panel_admin', 'ver') ||
-        can('panel_admin', 'reportes') ||
-        can('reportes', 'ver'),
+      visible: isAdmin || can('panel_admin', 'ver') || can('panel_admin', 'reportes'),
     },
     {
       id: 'pos',
@@ -426,40 +423,53 @@ function ErpWorkspaceShell({
       icon: <ReceiptText className="w-4 h-4 shrink-0" />,
       visible:
         isAdmin ||
-        can('pos_ventas', 'ver') ||
-        can('pos_ventas', 'crear') ||
-        can('pos_ventas', 'anular') ||
-        can('pos_ventas', 'exportar') ||
-        can('pos_ventas', 'reportes') ||
-        canShowSunatModule,
+        ((can('pos_ventas', 'ver') ||
+          can('pos_ventas', 'crear') ||
+          can('pos_ventas', 'anular') ||
+          can('pos_ventas', 'exportar') ||
+          can('pos_ventas', 'reportes') ||
+          canShowSunatModule) &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'sales_cash' })),
     },
     {
       id: 'catalog',
       label: 'Productos, Precios y Packs',
       subtitle: 'Catálogo y promociones',
       icon: <Package className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('productos', 'ver'),
+      visible:
+        isAdmin ||
+        (can('productos', 'ver') &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'catalog' })),
     },
     {
       id: 'inventory',
       label: 'Inventario y Kárdex',
       subtitle: 'Stock y movimientos',
       icon: <Boxes className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('inventario', 'ver'),
+      visible:
+        isAdmin ||
+        (can('inventario', 'ver') &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'inventory' })),
     },
     {
       id: 'compras',
       label: 'Compras',
       subtitle: 'Órdenes e ingresos',
       icon: <ShoppingBag className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('compras', 'ver'),
+      visible:
+        isAdmin ||
+        (can('compras', 'ver') &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'compras' })),
     },
     {
       id: 'reports',
       label: 'Reportes Gerenciales',
       subtitle: 'Utilidad y ranking',
       icon: <BarChart3 className="w-4 h-4 shrink-0" />,
-      visible: isAdmin || can('reportes', 'ver'),
+      visible:
+        isAdmin ||
+        (can('reportes', 'ver') &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'reports' })),
     },
     {
       id: 'admin_hub',
@@ -468,9 +478,10 @@ function ErpWorkspaceShell({
       icon: <Building2 className="w-4 h-4 shrink-0" />,
       visible:
         isAdmin ||
-        can('sedes_cajas', 'ver') ||
-        can('usuarios_roles', 'ver') ||
-        can('auditoria', 'ver'),
+        ((can('sedes_cajas', 'ver') ||
+          can('usuarios_roles', 'ver') ||
+          can('auditoria', 'ver')) &&
+          hasAnyVisibleSectionForRole({ user: profile, role, group: 'admin_hub' })),
     },
     {
       id: 'settings',

@@ -1519,16 +1519,26 @@ export async function saveRoleDefinition(params: {
   name: string;
   description: string;
   permissions: RolePermissionsMap;
+  visibleSections?: Record<string, string[]>;
   isActive: boolean;
 }): Promise<void> {
   const id = params.existingRole ? params.existingRole.id : sanitizeId(params.roleId || params.name.toLowerCase());
   const path = `roles/${id}`;
+  const cleanSections: Record<string, string[]> = {};
+  if (params.visibleSections) {
+    for (const [group, list] of Object.entries(params.visibleSections)) {
+      if (Array.isArray(list)) {
+        cleanSections[group] = Array.from(new Set(list.filter((s) => typeof s === 'string' && s.trim())));
+      }
+    }
+  }
   try {
     if (params.existingRole) {
       await updateDoc(doc(db, 'roles', id), {
         name: truncate(params.name, 80),
         description: truncate(params.description, 300),
         permissions: params.permissions,
+        visibleSections: cleanSections,
         isActive: params.isActive,
         updatedAt: serverTimestamp(),
       });
@@ -1550,6 +1560,7 @@ export async function saveRoleDefinition(params: {
         name: truncate(params.name, 80),
         description: truncate(params.description, 300),
         permissions: params.permissions,
+        visibleSections: cleanSections,
         isSystem: false,
         isActive: params.isActive,
         createdAt: serverTimestamp(),

@@ -29,7 +29,15 @@ import {
   setCachedUserProfile,
   setCachedUserRole,
 } from '../services/erpStage1Service.ts';
-import type { ErpActionId, ErpModuleId, ErpRole, UserProfile, UserSession } from '../types/erp.ts';
+import { isSectionVisibleForRole } from '../lib/roleMenuConfig.ts';
+import type {
+  ErpActionId,
+  ErpModuleId,
+  ErpRole,
+  ErpSectionGroupId,
+  UserProfile,
+  UserSession,
+} from '../types/erp.ts';
 
 export type AuthScreenState =
   | 'loading'
@@ -66,6 +74,7 @@ interface AuthContextValue {
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   can: (module: ErpModuleId, action: ErpActionId, branchCode?: string, registerCode?: string) => boolean;
+  canViewSection: (group: ErpSectionGroupId, sectionId: string) => boolean;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -447,6 +456,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [profile, role]
   );
 
+  const canViewSection = useCallback(
+    (group: ErpSectionGroupId, sectionId: string) => {
+      return isSectionVisibleForRole({
+        user: profile,
+        role,
+        group,
+        sectionId,
+      });
+    },
+    [profile, role]
+  );
+
   const hasPasswordAuth = Boolean(
     firebaseUser?.providerData.some((p) => p.providerId === 'password')
   );
@@ -473,6 +494,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         changeOwnPassword,
         logout,
         can,
+        canViewSection,
       }}
     >
       {children}

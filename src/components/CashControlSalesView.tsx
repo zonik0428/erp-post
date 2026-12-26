@@ -189,7 +189,7 @@ export function CashControlSalesView({
   customers,
   onOpenPos,
 }: CashControlSalesViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, canViewSection } = useAuth();
   const { companySettings } = useUiSettings();
   const isAdmin = Boolean(profile?.isSuperAdmin);
   const canCreatePos = isAdmin || can('pos_ventas', 'crear');
@@ -213,39 +213,44 @@ export function CashControlSalesView({
     can('reportes', 'exportar');
 
   const canViewShiftsTab =
-    isAdmin ||
-    can('pos_ventas', 'ver') ||
-    can('pos_ventas', 'crear') ||
-    can('pos_ventas', 'autorizar') ||
-    can('pos_ventas', 'reportes');
+    (isAdmin ||
+      can('pos_ventas', 'ver') ||
+      can('pos_ventas', 'crear') ||
+      can('pos_ventas', 'autorizar') ||
+      can('pos_ventas', 'reportes')) &&
+    canViewSection('sales_cash', 'turnos');
   const canViewSalesTab =
-    isAdmin ||
-    can('pos_ventas', 'ver') ||
-    can('pos_ventas', 'crear') ||
-    can('pos_ventas', 'anular') ||
-    can('pos_ventas', 'exportar') ||
-    can('pos_ventas', 'reportes') ||
-    can('reportes', 'ver');
+    (isAdmin ||
+      can('pos_ventas', 'ver') ||
+      can('pos_ventas', 'crear') ||
+      can('pos_ventas', 'anular') ||
+      can('pos_ventas', 'exportar') ||
+      can('pos_ventas', 'reportes') ||
+      can('reportes', 'ver')) &&
+    canViewSection('sales_cash', 'ventas');
   const canViewSunatTab =
-    isAdmin ||
-    can('facturacion_sunat', 'anular') ||
-    can('facturacion_sunat', 'exportar') ||
-    can('facturacion_sunat', 'reportes') ||
-    can('facturacion_sunat', 'autorizar') ||
-    can('facturacion_sunat', 'editar') ||
-    (!canCreatePos && (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear')));
+    (isAdmin ||
+      can('facturacion_sunat', 'anular') ||
+      can('facturacion_sunat', 'exportar') ||
+      can('facturacion_sunat', 'reportes') ||
+      can('facturacion_sunat', 'autorizar') ||
+      can('facturacion_sunat', 'editar') ||
+      (!canCreatePos && (can('facturacion_sunat', 'ver') || can('facturacion_sunat', 'crear')))) &&
+    canViewSection('sales_cash', 'sunat');
   const canViewMovementsTab =
-    isAdmin ||
-    canCreatePos ||
-    can('pos_ventas', 'autorizar') ||
-    can('pos_ventas', 'reportes') ||
-    can('reportes', 'ver');
+    (isAdmin ||
+      canCreatePos ||
+      can('pos_ventas', 'autorizar') ||
+      can('pos_ventas', 'reportes') ||
+      can('reportes', 'ver')) &&
+    canViewSection('sales_cash', 'movimientos');
   const canViewCustomersTab =
-    isAdmin ||
-    can('pos_ventas', 'editar') ||
-    can('pos_ventas', 'autorizar') ||
-    can('pos_ventas', 'reportes') ||
-    can('reportes', 'ver');
+    (isAdmin ||
+      can('pos_ventas', 'editar') ||
+      can('pos_ventas', 'autorizar') ||
+      can('pos_ventas', 'reportes') ||
+      can('reportes', 'ver')) &&
+    canViewSection('sales_cash', 'clientes');
 
   const [subTab, setSubTab] = useState<SubTab>(() => {
     if (canViewShiftsTab) return 'turnos';

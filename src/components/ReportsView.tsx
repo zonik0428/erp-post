@@ -157,12 +157,32 @@ export function ReportsView({
   sunatDocuments,
   seriesList,
 }: ReportsViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, canViewSection } = useAuth();
   const { companySettings, accent, radiusClass } = useUiSettings();
   const isAdmin = Boolean(profile?.isSuperAdmin);
   const canExport = isAdmin || can('reportes', 'exportar');
 
-  const [tab, setTab] = useState<ReportTab>('profit');
+  const visibleReportTabIds = useMemo<ReportTab[]>(() => {
+    const all: ReportTab[] = [
+      'profit',
+      'items',
+      'investment',
+      'purchases_cash',
+      'stock_alerts',
+      'kardex',
+      'accounting',
+      'sunat_audit',
+    ];
+    return all.filter((id) => canViewSection('reports', id));
+  }, [canViewSection]);
+
+  const [tab, setTab] = useState<ReportTab>(() => visibleReportTabIds[0] ?? 'profit');
+
+  useEffect(() => {
+    if (visibleReportTabIds.length > 0 && !visibleReportTabIds.includes(tab)) {
+      setTab(visibleReportTabIds[0]);
+    }
+  }, [visibleReportTabIds, tab]);
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [warehouseFilter, setWarehouseFilter] = useState<string>('ALL');
   const [docTypeFilter, setDocTypeFilter] = useState<'ALL' | 'factura' | 'boleta' | 'ticket'>('ALL');
@@ -2700,7 +2720,9 @@ export function ReportsView({
               label: `Validador SUNAT (${sunatValidation.totalAlerts})`,
               icon: <FileCheck2 className="w-3.5 h-3.5" />,
             },
-          ].map((item) => {
+          ]
+            .filter((item) => canViewSection('reports', item.id))
+            .map((item) => {
             const active = tab === item.id;
             return (
               <button

@@ -109,7 +109,7 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
   purchases,
   supplierReturns,
 }) => {
-  const { firebaseUser: user, profile, can } = useAuth();
+  const { firebaseUser: user, profile, can, canViewSection } = useAuth();
   const { accent, radiusClass, companySettings } = useUiSettings();
 
   const canCreate = Boolean(profile?.isSuperAdmin) || can('compras', 'crear');
@@ -143,7 +143,18 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
     [purchases]
   );
 
-  const [tab, setTab] = useState<ComprasTab>('purchases');
+  const visibleComprasTabs = useMemo<ComprasTab[]>(() => {
+    const all: ComprasTab[] = ['purchases', 'orders', 'suppliers', 'returns'];
+    return all.filter((id) => canViewSection('compras', id));
+  }, [canViewSection]);
+
+  const [tab, setTab] = useState<ComprasTab>(() => visibleComprasTabs[0] ?? 'purchases');
+
+  useEffect(() => {
+    if (visibleComprasTabs.length > 0 && !visibleComprasTabs.includes(tab)) {
+      setTab(visibleComprasTabs[0]);
+    }
+  }, [visibleComprasTabs, tab]);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1066,7 +1077,9 @@ export const ComprasView: React.FC<ComprasViewProps> = ({
             { id: 'orders' as const, label: `Órdenes (${purchaseOrders.length})`, icon: ClipboardList },
             { id: 'suppliers' as const, label: `Proveedores (${suppliers.length})`, icon: Building2 },
             { id: 'returns' as const, label: `Devoluciones (${supplierReturns.length})`, icon: RotateCcw },
-          ].map((t) => {
+          ]
+            .filter((t) => canViewSection('compras', t.id))
+            .map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
             return (

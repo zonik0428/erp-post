@@ -49,7 +49,7 @@ export function AdminHubView({
   sessions,
   preferredSubTab,
 }: AdminHubViewProps) {
-  const { profile, can } = useAuth();
+  const { profile, can, canViewSection } = useAuth();
   const { accent } = useUiSettings();
   const isAdmin = Boolean(profile?.isSuperAdmin);
 
@@ -60,34 +60,36 @@ export function AdminHubView({
           id: 'branches' as AdminHubSubTab,
           label: 'Sedes, Almacenes y Cajas',
           icon: <Building2 className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('sedes_cajas', 'ver'),
+          visible: (isAdmin || can('sedes_cajas', 'ver')) && canViewSection('admin_hub', 'branches'),
         },
         {
           id: 'users' as AdminHubSubTab,
           label: 'Usuarios y PIN',
           icon: <Users className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('usuarios_roles', 'ver'),
+          visible: (isAdmin || can('usuarios_roles', 'ver')) && canViewSection('admin_hub', 'users'),
         },
         {
           id: 'roles' as AdminHubSubTab,
           label: 'Roles y Permisos',
           icon: <Shield className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('usuarios_roles', 'ver'),
+          visible: (isAdmin || can('usuarios_roles', 'ver')) && canViewSection('admin_hub', 'roles'),
         },
         {
           id: 'sessions' as AdminHubSubTab,
           label: 'Sesiones Activas',
           icon: <Activity className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('usuarios_roles', 'ver') || can('auditoria', 'ver'),
+          visible:
+            (isAdmin || can('usuarios_roles', 'ver') || can('auditoria', 'ver')) &&
+            canViewSection('admin_hub', 'sessions'),
         },
         {
           id: 'audit' as AdminHubSubTab,
           label: 'Auditoría',
           icon: <FileSearch className="w-3.5 h-3.5" />,
-          visible: isAdmin || can('auditoria', 'ver'),
+          visible: (isAdmin || can('auditoria', 'ver')) && canViewSection('admin_hub', 'audit'),
         },
       ].filter((t) => t.visible),
-    [isAdmin, can]
+    [isAdmin, can, canViewSection]
   );
 
   const [subTab, setSubTab] = useState<AdminHubSubTab>(
