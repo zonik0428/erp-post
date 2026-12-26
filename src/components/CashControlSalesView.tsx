@@ -54,6 +54,7 @@ import {
   fetchAllCustomersForExport,
   fetchCashMovementsBySessionId,
   fetchCashMovementsPage,
+  fetchCashSessionsByDateRange,
   fetchCustomersPage,
   fetchSaleById,
   fetchSalesBySessionId,
@@ -347,15 +348,16 @@ export function CashControlSalesView({
     };
   }, [previewSunatDoc]);
 
-  // Filtros de turnos
+  // Filtros de turnos (Hoy por defecto para ahorrar lecturas y enfocar el día)
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionBranchFilter, setSessionBranchFilter] = useState<string>('ALL');
   const [sessionCashierFilter, setSessionCashierFilter] = useState<string>('ALL');
   const [sessionStatusFilter, setSessionStatusFilter] = useState<'all' | 'open' | 'closed'>('all');
-  const [sessionFromDate, setSessionFromDate] = useState('');
-  const [sessionToDate, setSessionToDate] = useState('');
-  const [sessionDocTypeFilter, setSessionDocTypeFilter] = useState<'all' | 'factura' | 'boleta' | 'ticket'>('all');
-  const [sessionCorrelativeSearch, setSessionCorrelativeSearch] = useState('');
+  const [sessionFromDate, setSessionFromDate] = useState(() => getLimaTodayDateKey());
+  const [sessionToDate, setSessionToDate] = useState(() => getLimaTodayDateKey());
+  const [extraSessions, setExtraSessions] = useState<CashSession[]>([]);
+  const [sessionsQueryLoading, setSessionsQueryLoading] = useState(false);
+  const [sessionsQueryActive, setSessionsQueryActive] = useState(false);
 
   // Reportes por turno (Ticket 80mm / 58mm, A4, Efectivo, Productos, Excel)
   const [reportMenuAnchor, setReportMenuAnchor] = useState<{
@@ -573,7 +575,7 @@ export function CashControlSalesView({
         onlyActorUid: canViewAllCash ? undefined : profile.uid,
         fromDate: from || undefined,
         toDate: to || undefined,
-        pageSize: 80,
+        pageSize: 20,
       });
       setLoadedMovements(list);
       setMovQueryActive(true);
@@ -627,7 +629,7 @@ export function CashControlSalesView({
     setSalesQueryLoading(true);
     setSearchingServerSales(directTerms.length > 0 && !isLoadMore);
     try {
-      const pageSize = overrides?.pageSize ?? 50;
+      const pageSize = overrides?.pageSize ?? 20;
       const shouldFetchPage = isLoadMore || directTerms.length === 0 || Boolean(from || to);
       const page = shouldFetchPage
         ? await fetchSalesPage({
@@ -695,7 +697,7 @@ export function CashControlSalesView({
     if (range === 'recent50') {
       setSaleFromDate('');
       setSaleToDate('');
-      void runSalesServerSearch({ from: '', to: '', pageSize: 50 });
+      void runSalesServerSearch({ from: '', to: '', pageSize: 20 });
       return;
     }
     const today = getLimaTodayDateKey();
@@ -704,7 +706,7 @@ export function CashControlSalesView({
     const to = range === 'yesterday' ? from : today;
     setSaleFromDate(from);
     setSaleToDate(to);
-    void runSalesServerSearch({ from, to, pageSize: 100 });
+    void runSalesServerSearch({ from, to, pageSize: 20 });
   };
 
   const runPendingSunatSearch = async () => {
@@ -754,7 +756,7 @@ export function CashControlSalesView({
     setSunatQueryLoading(true);
     setSearchingServerSunat(directTerms.length > 0 && !isLoadMore);
     try {
-      const pageSize = overrides?.pageSize ?? 50;
+      const pageSize = overrides?.pageSize ?? 20;
       const shouldFetchPage = isLoadMore || directTerms.length === 0 || Boolean(from || to);
       const page = shouldFetchPage
         ? await fetchSunatDocumentsPage({
@@ -828,7 +830,7 @@ export function CashControlSalesView({
     if (range === 'recent50') {
       setSunatFromDate('');
       setSunatToDate('');
-      void runSunatServerSearch({ from: '', to: '', pageSize: 50 });
+      void runSunatServerSearch({ from: '', to: '', pageSize: 20 });
       return;
     }
     const today = getLimaTodayDateKey();
@@ -837,7 +839,7 @@ export function CashControlSalesView({
     const to = range === 'yesterday' ? from : today;
     setSunatFromDate(from);
     setSunatToDate(to);
-    void runSunatServerSearch({ from, to, pageSize: 100 });
+    void runSunatServerSearch({ from, to, pageSize: 20 });
   };
 
   const handleLoadMoreSales = async () => {
@@ -851,7 +853,7 @@ export function CashControlSalesView({
       const page = await fetchSalesPage({
         isAdminUser: isAdmin,
         branchScope: profile.branchScope,
-        pageSize: 50,
+        pageSize: 20,
         cursor: salesCursor,
       });
       setExtraSales((prev) => {
@@ -879,7 +881,7 @@ export function CashControlSalesView({
       const page = await fetchSunatDocumentsPage({
         isAdminUser: isAdmin,
         branchScope: profile.branchScope,
-        pageSize: 50,
+        pageSize: 20,
         cursor: sunatCursor,
       });
       setExtraSunatDocs((prev) => {
@@ -902,7 +904,7 @@ export function CashControlSalesView({
     try {
       const page = await fetchCustomersPage({
         isAdminUser: isAdmin,
-        pageSize: 100,
+        pageSize: 20,
         cursor: custCursor,
       });
       setExtraCustomers((prev) => {
@@ -1054,15 +1056,54 @@ export function CashControlSalesView({
 
   const primaryMyOpenSession = myOpenSessions[0] ?? null;
 
+  const runSessionsServerSearch = async (overrides?: {
+    from?: string;
+    to?: string;
+    branch?: string;
+  }) => {
+    if (!profile || sessionsQueryLoading) return;
+    const from = overrides?.from ?? sessionFromDate;
+    const to = overrides?.to ?? sessionToDate;
+    const branch = overrides?.branch ?? sessionBranchFilter;
+    setSessionsQueryLoading(true);
+    try {
+      const fetched = await fetchCashSessionsByDateRange({
+        isAdminUser: isAdmin,
+        branchScope: profile.branchScope,
+        branchFilter: branch,
+        fromDate: from || undefined,
+        toDate: to || undefined,
+        pageSize: 40,
+      });
+      setExtraSessions(fetched);
+      setSessionsQueryActive(true);
+    } catch (error) {
+      setFeedback({ type: 'err', text: extractReadableError(error) });
+    } finally {
+      setSessionsQueryLoading(false);
+    }
+  };
+
+  const mergedCashSessions = useMemo(() => {
+    const toMs = (t?: { toMillis?: () => number } | null) =>
+      t && typeof t.toMillis === 'function' ? t.toMillis() : 0;
+    const map = new Map<string, CashSession>();
+    cashSessions.forEach((s) => map.set(s.id, s));
+    extraSessions.forEach((s) => map.set(s.id, s));
+    return Array.from(map.values()).sort(
+      (a, b) => toMs(b.openedAt) - toMs(a.openedAt)
+    );
+  }, [cashSessions, extraSessions]);
+
   // Visibilidad por rol: Admin/Supervisor ve todas las cajas; Cajero solo ve las abiertas por él en sus cajas asignadas
   const scopedCashSessions = useMemo(() => {
-    if (canViewAllCash) return cashSessions;
+    if (canViewAllCash) return mergedCashSessions;
     const uid = profile?.uid;
     if (!uid) return [];
-    return cashSessions.filter(
+    return mergedCashSessions.filter(
       (s) => s.openedByUid === uid && authorizedRegisterCodeSet.has(s.registerCode)
     );
-  }, [cashSessions, canViewAllCash, profile?.uid, authorizedRegisterCodeSet]);
+  }, [mergedCashSessions, canViewAllCash, profile?.uid, authorizedRegisterCodeSet]);
 
   const mySessionIds = useMemo(
     () => new Set(scopedCashSessions.map((s) => s.id)),
@@ -1079,44 +1120,37 @@ export function CashControlSalesView({
   }, [allSales, canViewAllCash, profile?.uid, authorizedRegisterCodeSet]);
 
   const distinctSessionCashiers = useMemo(() => {
-    const map = new Map<string, string>();
+    const map = new Map<string, { key: string; label: string }>();
     scopedCashSessions.forEach((s) => {
-      if (s.openedByUid && !map.has(s.openedByUid)) {
-        map.set(s.openedByUid, s.openedByName);
+      if (!s.openedByUid && !s.registerCode) return;
+      const key = `${s.registerCode}::${s.openedByUid}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          label: `${s.registerCode} — ${s.openedByName}`,
+        });
       }
     });
-    return Array.from(map.entries())
-      .map(([uid, name]) => ({ uid, name }))
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label, 'es'));
   }, [scopedCashSessions]);
 
   // Turnos filtrados
   const filteredSessions = useMemo(() => {
     const q = sessionSearch.trim().toLowerCase();
-    const needsSaleMatch = sessionDocTypeFilter !== 'all' || Boolean(sessionCorrelativeSearch.trim());
-    let matchingSessionIds: Set<string> | null = null;
-    if (needsSaleMatch) {
-      matchingSessionIds = new Set<string>();
-      for (const sale of scopedSales) {
-        if (sessionDocTypeFilter !== 'all' && sale.documentType !== sessionDocTypeFilter) continue;
-        if (
-          sessionCorrelativeSearch.trim() &&
-          !matchesCorrelativeFilter(sale.fullNumber, sale.series, sale.correlative, sessionCorrelativeSearch)
-        ) {
-          continue;
-        }
-        matchingSessionIds.add(sale.sessionId);
-      }
-    }
+    const today = getLimaTodayDateKey();
+    const isDefaultToday = sessionFromDate === today && sessionToDate === today;
 
     return scopedCashSessions.filter((s) => {
       if (sessionBranchFilter !== 'ALL' && s.branchCode !== sessionBranchFilter) return false;
-      if (canViewAllCash && sessionCashierFilter !== 'ALL' && s.openedByUid !== sessionCashierFilter) {
-        return false;
+      if (canViewAllCash && sessionCashierFilter !== 'ALL') {
+        const key = `${s.registerCode}::${s.openedByUid}`;
+        if (key !== sessionCashierFilter) return false;
       }
       if (sessionStatusFilter !== 'all' && s.status !== sessionStatusFilter) return false;
-      if (!isWithinLimaDateRange(s.openedAt, sessionFromDate, sessionToDate)) return false;
-      if (matchingSessionIds && !matchingSessionIds.has(s.id)) return false;
+      const inRange = isWithinLimaDateRange(s.openedAt, sessionFromDate, sessionToDate);
+      const keepOpenShiftVisible =
+        isDefaultToday && !sessionsQueryActive && sessionStatusFilter !== 'closed' && s.status === 'open';
+      if (!inRange && !keepOpenShiftVisible) return false;
       if (!q) return true;
       return (
         s.openedByName.toLowerCase().includes(q) ||
@@ -1127,15 +1161,13 @@ export function CashControlSalesView({
     });
   }, [
     scopedCashSessions,
-    scopedSales,
     sessionBranchFilter,
     canViewAllCash,
     sessionCashierFilter,
     sessionStatusFilter,
     sessionFromDate,
     sessionToDate,
-    sessionDocTypeFilter,
-    sessionCorrelativeSearch,
+    sessionsQueryActive,
     sessionSearch,
   ]);
 
@@ -2125,7 +2157,7 @@ export function CashControlSalesView({
                   onChange={(e) => setSessionSearch(e.target.value)}
                   placeholder={
                     canViewAllCash
-                      ? 'Buscar cajero, caja o sede...'
+                      ? 'Buscar por nombre de cajero, caja o sede...'
                       : 'Buscar por caja o sede...'
                   }
                   className="w-full pl-9 pr-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
@@ -2151,10 +2183,10 @@ export function CashControlSalesView({
                   onChange={(e) => setSessionCashierFilter(e.target.value)}
                   className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-800"
                 >
-                  <option value="ALL">Todos los cajeros</option>
+                  <option value="ALL">Todas las cajas / usuarios</option>
                   {distinctSessionCashiers.map((c) => (
-                    <option key={c.uid} value={c.uid}>
-                      {c.name}
+                    <option key={c.key} value={c.key}>
+                      {c.label}
                     </option>
                   ))}
                 </select>
@@ -2190,42 +2222,59 @@ export function CashControlSalesView({
                   className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono text-slate-800"
                 />
               </div>
-              <select
-                value={sessionDocTypeFilter}
-                onChange={(e) => setSessionDocTypeFilter(e.target.value as 'all' | 'factura' | 'boleta' | 'ticket')}
-                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-800"
+              <button
+                type="button"
+                disabled={sessionsQueryLoading}
+                onClick={() => void runSessionsServerSearch()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
               >
-                <option value="all">Tipo comprobante: Todos</option>
-                <option value="factura">Con Factura</option>
-                <option value="boleta">Con Boleta</option>
-                <option value="ticket">Con Ticket de venta</option>
-              </select>
-              <input
-                type="text"
-                value={sessionCorrelativeSearch}
-                onChange={(e) => setSessionCorrelativeSearch(e.target.value)}
-                placeholder="Correlativo / código (ej. B001-12 o 12)"
-                className="px-3 py-1.5 min-w-[220px] font-mono bg-white border border-slate-300 rounded-lg text-slate-800"
-              />
+                <Search className="w-3.5 h-3.5" />
+                {sessionsQueryLoading ? 'Buscando...' : 'Buscar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const today = getLimaTodayDateKey();
+                  setSessionFromDate(today);
+                  setSessionToDate(today);
+                  setExtraSessions([]);
+                  setSessionsQueryActive(false);
+                }}
+                className="px-2.5 py-1.5 font-medium text-slate-700 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                Hoy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSessionFromDate('');
+                  setSessionToDate('');
+                  setExtraSessions([]);
+                  setSessionsQueryActive(false);
+                }}
+                className="px-2.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                Ver recientes ({cashSessions.length})
+              </button>
               {(sessionSearch ||
                 sessionBranchFilter !== 'ALL' ||
                 sessionCashierFilter !== 'ALL' ||
                 sessionStatusFilter !== 'all' ||
-                sessionFromDate ||
-                sessionToDate ||
-                sessionDocTypeFilter !== 'all' ||
-                sessionCorrelativeSearch) && (
+                sessionsQueryActive ||
+                sessionFromDate !== getLimaTodayDateKey() ||
+                sessionToDate !== getLimaTodayDateKey()) && (
                 <button
                   type="button"
                   onClick={() => {
+                    const today = getLimaTodayDateKey();
                     setSessionSearch('');
                     setSessionBranchFilter('ALL');
                     setSessionCashierFilter('ALL');
                     setSessionStatusFilter('all');
-                    setSessionFromDate('');
-                    setSessionToDate('');
-                    setSessionDocTypeFilter('all');
-                    setSessionCorrelativeSearch('');
+                    setSessionFromDate(today);
+                    setSessionToDate(today);
+                    setExtraSessions([]);
+                    setSessionsQueryActive(false);
                   }}
                   className="px-2.5 py-1.5 text-slate-600 bg-slate-50 border border-slate-300 rounded-lg hover:bg-slate-100 cursor-pointer"
                 >
@@ -2458,7 +2507,7 @@ export function CashControlSalesView({
                 <span className="text-[11px] font-medium text-slate-500 mr-1">Consultar:</span>
                 {(
                   [
-                    { id: 'recent50', label: 'Últimas 50' },
+                    { id: 'recent50', label: 'Últimas 20' },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -2679,7 +2728,7 @@ export function CashControlSalesView({
                     <tr>
                       <td colSpan={canViewMargins ? 9 : 8} className="px-4 py-10 text-center text-sm text-slate-500">
                         {!salesQueryActive && allSales.length === 0
-                          ? 'Selecciona "Últimas 50" o usa los filtros y presiona Buscar para consultar ventas (sin consumo automático).'
+                          ? 'Ingresa el correlativo del comprobante o usa los filtros y presiona Buscar. También puedes pulsar "Últimas 20".'
                           : 'No se encontraron ventas registradas para los filtros actuales.'}
                       </td>
                     </tr>
@@ -2824,8 +2873,8 @@ export function CashControlSalesView({
                   {loadingMoreSales || salesQueryLoading
                     ? 'Cargando...'
                     : salesQueryActive
-                      ? 'Cargar más del rango (+100)'
-                      : 'Cargar más ventas (+50)'}
+                      ? 'Cargar más del rango (+20)'
+                      : 'Cargar más ventas (+20)'}
                 </button>
               )}
             </div>
@@ -2842,7 +2891,7 @@ export function CashControlSalesView({
                 <span className="text-[11px] font-medium text-slate-500 mr-1">Consultar:</span>
                 {(
                   [
-                    { id: 'recent50', label: 'Últimos 50' },
+                    { id: 'recent50', label: 'Últimos 20' },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -2957,7 +3006,7 @@ export function CashControlSalesView({
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
                         {!movQueryActive && cashMovements.length === 0
-                          ? 'Selecciona "Últimos 50" o pulsa Buscar para consultar movimientos de caja.'
+                          ? 'Filtra por fecha, caja o motivo y presiona Buscar para consultar movimientos de caja. También puedes pulsar "Últimos 20".'
                           : canViewAllCash
                             ? 'No hay ingresos o retiros de efectivo para los filtros actuales.'
                             : 'Aún no has registrado ingresos o retiros de efectivo en este rango.'}
@@ -3423,7 +3472,7 @@ export function CashControlSalesView({
                 <span className="text-[11px] font-medium text-slate-500 mr-1">Consultar:</span>
                 {(
                   [
-                    { id: 'recent50', label: 'Últimos 50' },
+                    { id: 'recent50', label: 'Últimos 20' },
                   ] as const
                 ).map((chip) => (
                   <button
@@ -3617,7 +3666,7 @@ export function CashControlSalesView({
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                         {!sunatQueryActive && allSunatDocuments.length === 0
-                          ? 'Selecciona "Últimos 50" o usa los filtros y presiona Buscar (sin consumo automático).'
+                          ? 'Ingresa el correlativo o DNI/RUC del comprobante y presiona Buscar. También puedes pulsar "Últimos 20".'
                           : 'No se encontraron comprobantes SUNAT con los filtros seleccionados.'}
                       </td>
                     </tr>
@@ -3926,8 +3975,8 @@ export function CashControlSalesView({
                   {loadingMoreSunat || sunatQueryLoading
                     ? 'Cargando...'
                     : sunatQueryActive
-                      ? 'Cargar más del rango (+100)'
-                      : 'Cargar más comprobantes (+50)'}
+                      ? 'Cargar más del rango (+20)'
+                      : 'Cargar más comprobantes (+20)'}
                 </button>
               )}
             </div>
@@ -4079,7 +4128,7 @@ export function CashControlSalesView({
                   onClick={() => void handleLoadMoreCustomers()}
                   className="px-3.5 py-1.5 font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
                 >
-                  {loadingMoreCust ? 'Cargando...' : 'Cargar más clientes (+100)'}
+                  {loadingMoreCust ? 'Cargando...' : 'Cargar más clientes (+20)'}
                 </button>
               </div>
             )}

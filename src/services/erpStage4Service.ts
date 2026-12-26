@@ -158,7 +158,9 @@ export function subscribeCashSessions(
 
   const q = hasGlobal
     ? query(collection(db, path), orderBy('openedAt', 'desc'), limit(40))
-    : query(collection(db, path), where('branchCode', 'in', scopes), limit(40));
+    : scopes.length === 1
+      ? query(collection(db, path), where('branchCode', '==', scopes[0]), orderBy('openedAt', 'desc'), limit(40))
+      : query(collection(db, path), where('branchCode', 'in', scopes), limit(40));
 
   return onSnapshot(
     q,
@@ -194,6 +196,66 @@ export async function fetchCashSessionsOnce(
   const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CashSession, 'id'>) }));
   list.sort((a, b) => timestampToMs(b.openedAt) - timestampToMs(a.openedAt));
   return list;
+}
+
+export async function fetchCashSessionsByDateRange(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter?: string;
+  fromDate?: string;
+  toDate?: string;
+  pageSize?: number;
+}): Promise<CashSession[]> {
+  const path = 'cash_sessions';
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const selectedBranch =
+    params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
+  if (!hasGlobal && scopes.length === 0) return [];
+  if (selectedBranch && !hasGlobal && !scopes.includes(selectedBranch)) return [];
+
+  const safeLimit = Math.max(10, Math.min(120, Math.trunc(params.pageSize ?? 20)));
+  const startTs = params.fromDate ? limaDayStartTimestamp(params.fromDate) : null;
+  const endTs = params.toDate ? limaDayEndTimestamp(params.toDate) : null;
+
+  const constraints: QueryConstraint[] = [];
+  if (selectedBranch) {
+    constraints.push(where('branchCode', '==', selectedBranch));
+  } else if (!hasGlobal) {
+    constraints.push(scopes.length === 1 ? where('branchCode', '==', scopes[0]) : where('branchCode', 'in', scopes));
+  }
+  if (startTs) constraints.push(where('openedAt', '>=', startTs));
+  if (endTs) constraints.push(where('openedAt', '<=', endTs));
+  if (hasGlobal || selectedBranch || scopes.length === 1) {
+    constraints.push(orderBy('openedAt', 'desc'));
+  }
+  constraints.push(limit(safeLimit));
+
+  try {
+    const snap = await getDocs(query(collection(db, path), ...constraints));
+    const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CashSession, 'id'>) }));
+    list.sort((a, b) => timestampToMs(b.openedAt) - timestampToMs(a.openedAt));
+    return list;
+  } catch {
+    const fallbackConstraints: QueryConstraint[] = [];
+    if (selectedBranch) {
+      fallbackConstraints.push(where('branchCode', '==', selectedBranch));
+    } else if (!hasGlobal) {
+      fallbackConstraints.push(where('branchCode', 'in', scopes));
+    }
+    fallbackConstraints.push(limit(Math.max(safeLimit, 60)));
+    const snap = await getDocs(query(collection(db, path), ...fallbackConstraints));
+    const startMs = startTs ? startTs.toMillis() : 0;
+    const endMs = endTs ? endTs.toMillis() : Infinity;
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CashSession, 'id'>) }))
+      .filter((s) => {
+        const ms = timestampToMs(s.openedAt);
+        return (!startTs || ms >= startMs) && (!endTs || ms <= endMs);
+      })
+      .sort((a, b) => timestampToMs(b.openedAt) - timestampToMs(a.openedAt))
+      .slice(0, safeLimit);
+  }
 }
 
 export function subscribeCashMovements(
@@ -2378,7 +2440,7 @@ export async function fetchSalesPage(params: {
   pageSize?: number;
   cursor?: QueryDocumentSnapshot<DocumentData> | null;
 }): Promise<CursorPageResult<SaleRecord>> {
-  const pageSize = params.pageSize ?? 50;
+  const pageSize = params.pageSize ?? 20;
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
   const selectedBranch =
@@ -2613,7 +2675,7 @@ export async function fetchCashMovementsPage(params: {
   const selectedBranch =
     params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
   const cleanActorUid = (params.onlyActorUid || '').trim();
-  const pageSize = Math.max(20, Math.min(200, Math.trunc(params.pageSize ?? 80)));
+  const pageSize = Math.max(10, Math.min(200, Math.trunc(params.pageSize ?? 20)));
   const startTs = params.fromDate ? limaDayStartTimestamp(params.fromDate) : null;
   const endTs = params.toDate ? limaDayEndTimestamp(params.toDate) : null;
 
@@ -2706,7 +2768,7 @@ export async function fetchCustomersPage(params: {
   pageSize?: number;
   cursor?: QueryDocumentSnapshot<DocumentData> | null;
 }): Promise<CursorPageResult<Customer>> {
-  const pageSize = params.pageSize ?? 50;
+  const pageSize = params.pageSize ?? 20;
   const constraints: QueryConstraint[] = [];
   if (!params.isAdminUser) {
     constraints.push(where('isActive', '==', true));

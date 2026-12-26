@@ -364,7 +364,7 @@ export async function fetchSunatDocumentsPage(params: {
   nextCursor: QueryDocumentSnapshot<DocumentData> | null;
   hasMore: boolean;
 }> {
-  const pageSize = params.pageSize ?? 50;
+  const pageSize = params.pageSize ?? 20;
   const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
   const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
   const selectedBranch =
