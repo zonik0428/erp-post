@@ -431,6 +431,58 @@ export async function fetchPendingSunatDocuments(params: {
   return list;
 }
 
+export async function fetchSunatDocumentsByFilter(params: {
+  isAdminUser: boolean;
+  branchScope: string[];
+  branchFilter?: string;
+  statusFilter?: string;
+  docTypeFilter?: string;
+  fromDate?: string;
+  toDate?: string;
+  maxResults?: number;
+}): Promise<SunatDocumentRecord[]> {
+  const hasGlobal = params.isAdminUser || params.branchScope.includes('ALL');
+  const scopes = params.branchScope.filter((s) => s && s !== 'ALL').slice(0, 10);
+  const selectedBranch =
+    params.branchFilter && params.branchFilter !== 'ALL' ? params.branchFilter.trim() : '';
+
+  if (!hasGlobal && scopes.length === 0) return [];
+  if (selectedBranch && !hasGlobal && !scopes.includes(selectedBranch)) return [];
+
+  const maxResults = Math.max(20, Math.min(200, Math.trunc(params.maxResults ?? 120)));
+  const constraints: QueryConstraint[] = [];
+  if (selectedBranch) {
+    constraints.push(where('branchCode', '==', selectedBranch));
+  } else if (!hasGlobal) {
+    constraints.push(where('branchCode', 'in', scopes));
+  }
+
+  const statusVal = params.statusFilter && params.statusFilter !== 'all' ? params.statusFilter : '';
+  const docTypeVal = params.docTypeFilter && params.docTypeFilter !== 'all' ? params.docTypeFilter : '';
+
+  if (statusVal) {
+    constraints.push(where('pseStatus', '==', statusVal));
+  } else if (docTypeVal) {
+    constraints.push(where('documentType', '==', docTypeVal));
+  }
+  constraints.push(limit(maxResults));
+
+  const startMs = params.fromDate ? (sunatLimaDayStartTimestamp(params.fromDate)?.toMillis() ?? 0) : 0;
+  const endMs = params.toDate ? (sunatLimaDayEndTimestamp(params.toDate)?.toMillis() ?? Infinity) : Infinity;
+
+  const snap = await getDocs(query(collection(db, 'sunat_documents'), ...constraints));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<SunatDocumentRecord, 'id'>) }))
+    .filter((d) => {
+      if (statusVal && docTypeVal && d.documentType !== docTypeVal) return false;
+      const ms = timestampToMs(d.createdAt);
+      if (startMs && ms < startMs) return false;
+      if (endMs < Infinity && ms > endMs) return false;
+      return true;
+    })
+    .sort((a, b) => timestampToMs(b.createdAt) - timestampToMs(a.createdAt));
+}
+
 export async function fetchSunatSnapshotOnce(
   isAdminUser: boolean,
   branchScope: string[],

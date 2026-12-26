@@ -76,6 +76,7 @@ import {
   countSunatDocumentsScoped,
   emitSunatDocumentForSale,
   fetchPendingSunatDocuments,
+  fetchSunatDocumentsByFilter,
   fetchSunatDocumentsPage,
   issueSunatCreditNote,
   resendSunatDocument,
@@ -757,6 +758,59 @@ export function CashControlSalesView({
     setSearchingServerSunat(directTerms.length > 0 && !isLoadMore);
     try {
       const pageSize = overrides?.pageSize ?? 20;
+      const effectiveStatus =
+        sunatStatusFilter !== 'all'
+          ? sunatStatusFilter
+          : sunatCategoryView === 'anulados'
+            ? 'voided_communicated'
+            : 'all';
+      const effectiveDocType =
+        sunatDocTypeFilter !== 'all'
+          ? sunatDocTypeFilter
+          : sunatCategoryView === 'notas_credito'
+            ? 'nota_credito'
+            : 'all';
+      const isTargetedStatus =
+        effectiveStatus === 'voided_communicated' ||
+        effectiveStatus === 'pending_send' ||
+        effectiveStatus === 'observed' ||
+        effectiveStatus === 'rejected';
+      const isPendingCategory =
+        sunatCategoryView === 'pendientes' && effectiveStatus === 'all';
+      const isCreditNoteSearch =
+        effectiveDocType === 'nota_credito' && effectiveStatus === 'all';
+
+      const useDirectStatusOrTypeQuery =
+        !isLoadMore &&
+        directTerms.length === 0 &&
+        (isTargetedStatus || isPendingCategory || isCreditNoteSearch);
+
+      if (useDirectStatusOrTypeQuery) {
+        const directList = isPendingCategory
+          ? await fetchPendingSunatDocuments({
+              isAdminUser: isAdmin,
+              branchScope: profile.branchScope,
+              branchFilter: branch,
+              maxResults: 150,
+            })
+          : await fetchSunatDocumentsByFilter({
+              isAdminUser: isAdmin,
+              branchScope: profile.branchScope,
+              branchFilter: branch,
+              statusFilter: isTargetedStatus ? effectiveStatus : undefined,
+              docTypeFilter: effectiveDocType !== 'all' ? effectiveDocType : undefined,
+              fromDate: from || undefined,
+              toDate: to || undefined,
+              maxResults: 120,
+            });
+        setSunatQueryResults(directList);
+        setServerSunatHits([]);
+        setSunatQueryCursor(null);
+        setSunatQueryHasMore(false);
+        setSunatQueryActive(true);
+        return;
+      }
+
       const shouldFetchPage = isLoadMore || directTerms.length === 0 || Boolean(from || to);
       const page = shouldFetchPage
         ? await fetchSunatDocumentsPage({
