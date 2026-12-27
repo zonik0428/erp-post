@@ -9,6 +9,7 @@ import {
   type UiPreferences,
   type UiSidebarTheme,
 } from '../types/erp.ts';
+import { sanitizePosDeviceDesign } from '../lib/posLocalPrefs.ts';
 
 interface AccentThemeTokens {
   primaryBtn: string;
@@ -289,6 +290,9 @@ export const UiSettingsProvider: React.FC<{
         uiPreferences.posTotalAnimationTarget ||
         DEFAULT_UI_PREFERENCES.posTotalAnimationTarget ||
         'total',
+      posDesignConfig: uiPreferences.posDesignConfig
+        ? sanitizePosDeviceDesign(uiPreferences.posDesignConfig)
+        : undefined,
       sleepPosEnabled: uiPreferences.sleepPosEnabled !== false,
       sleepPosMinutes:
         typeof uiPreferences.sleepPosMinutes === 'number' && Number.isFinite(uiPreferences.sleepPosMinutes)

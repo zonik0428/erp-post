@@ -1,4 +1,8 @@
 import type { Timestamp } from 'firebase/firestore';
+import {
+  DEFAULT_POS_DEVICE_DESIGN,
+  type PosDeviceDesignConfig,
+} from '../lib/posLocalPrefs.ts';
 
 export type ErpModuleId =
   | 'panel_admin'
@@ -1058,6 +1062,7 @@ export interface UiPreferences {
   posCardSize: UiPosCardSize;
   posTotalAnimation?: UiPosTotalAnimation;
   posTotalAnimationTarget?: UiPosTotalAnimationTarget;
+  posDesignConfig?: PosDeviceDesignConfig;
   loginDesign?: UiLoginDesign;
   loginImageGlassUrl?: string;
   loginImageSplitUrl?: string;
@@ -1094,6 +1099,7 @@ export const DEFAULT_UI_PREFERENCES: Omit<UiPreferences, 'updatedByUid' | 'updat
   posCardSize: 'large',
   posTotalAnimation: 'combo',
   posTotalAnimationTarget: 'total',
+  posDesignConfig: { ...DEFAULT_POS_DEVICE_DESIGN },
   loginDesign: 'glass_blur',
   loginImageGlassUrl: '',
   loginImageSplitUrl: '',

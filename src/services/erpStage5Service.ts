@@ -40,6 +40,7 @@ import {
   markPosCatalogCacheStale,
   upsertProductsInAllCachedCatalogs,
 } from '../lib/posCatalogCache.ts';
+import { sanitizePosDeviceDesign } from '../lib/posLocalPrefs.ts';
 import { fetchStoredSunatPayloadText } from '../lib/sunatDownloads.ts';
 import { fetchSaleById } from './erpStage4Service.ts';
 import {
@@ -860,7 +861,8 @@ export function subscribeUiPreferences(
       typeof latestRemote.loginWelcomeAnimation === 'string' ||
       typeof latestRemote.loginSupportText === 'string' ||
       typeof latestRemote.sleepPosEnabled === 'boolean' ||
-      typeof latestRemote.sleepAdminEnabled === 'boolean';
+      typeof latestRemote.sleepAdminEnabled === 'boolean' ||
+      Boolean(latestRemote.posDesignConfig);
     if (hasCloudCustomFields && remoteMs > localOverride.savedAtMs + 2000) {
       clearLocalUiPrefsOverride();
       writeLoginAppearanceCache(latestRemote);
@@ -4245,6 +4247,24 @@ export async function saveUiPreferences(params: {
     params.prefs.posTotalAnimationTarget === 'both'
       ? params.prefs.posTotalAnimationTarget
       : 'total';
+  const cleanPosDesign = sanitizePosDeviceDesign(params.prefs.posDesignConfig);
+  const posDesignConfig = {
+    designPreset: cleanPosDesign.designPreset,
+    borderColorMode: cleanPosDesign.borderColorMode,
+    customBorderHex: cleanPosDesign.customBorderHex,
+    borderWidthMode: cleanPosDesign.borderWidthMode,
+    micaBlurStrength: cleanPosDesign.micaBlurStrength,
+    hoverColorMode: cleanPosDesign.hoverColorMode,
+    customHoverHex: cleanPosDesign.customHoverHex,
+    cardShadowMode: cleanPosDesign.cardShadowMode,
+    showWaves: cleanPosDesign.showWaves,
+    waveColor1: cleanPosDesign.waveColor1,
+    waveColor2: cleanPosDesign.waveColor2,
+    waveColor3: cleanPosDesign.waveColor3,
+    cobrarGradientStart: cleanPosDesign.cobrarGradientStart,
+    cobrarGradientMid: cleanPosDesign.cobrarGradientMid,
+    cobrarGradientEnd: cleanPosDesign.cobrarGradientEnd,
+  };
   const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
   const cleanLoginUrl = (val: unknown): string => {
     const sanitized = sanitizeLoginImageUrl(val);
@@ -4324,6 +4344,7 @@ export async function saveUiPreferences(params: {
     posCardSize,
     posTotalAnimation,
     posTotalAnimationTarget,
+    posDesignConfig,
     loginDesign,
     loginImageGlassUrl,
     loginImageSplitUrl,
@@ -4398,6 +4419,7 @@ export async function saveUiPreferences(params: {
           sidebarTransparency,
           posTotalAnimation,
           posTotalAnimationTarget,
+          posDesignConfig,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,
@@ -4431,6 +4453,7 @@ export async function saveUiPreferences(params: {
           posCardSize,
           posTotalAnimation,
           posTotalAnimationTarget,
+          posDesignConfig,
           loginDesign,
           loginImageGlassUrl,
           loginImageSplitUrl,

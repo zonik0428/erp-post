@@ -133,7 +133,7 @@ export function PosDesignAppearanceControls({
             Estilo visual del Punto de Venta
           </p>
           <span className="text-[11px] text-slate-500">
-            Solo Administrador · Aplicado a todos los usuarios en esta computadora
+            Solo Administrador · Al guardar se aplica a todos los cajeros y equipos
           </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -830,9 +830,9 @@ export function PosDesignAppearanceControls({
       )}
 
       <p className="text-[11px] text-slate-500">
-        Guardado instantáneo en esta computadora (se aplica automáticamente para todos los usuarios
-        que inicien sesión en este equipo). No consume lecturas ni escrituras en Firebase ni en
-        Railway.
+        Pulsa «Guardar diseño para todos» para sincronizar estos cambios en tiempo real con todos
+        los cajeros, computadoras y sedes. Solo ocupa un campo pequeño en la configuración global
+        existente (sin lecturas adicionales).
       </p>
     </div>
   );

@@ -648,7 +648,8 @@ service cloud.firestore {
             (
               docId == 'ui_preferences' &&
               request.resource.data.keys().hasAll(['accentColor', 'sidebarTheme', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'updatedByUid', 'updatedAt']) &&
-              request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'posTotalAnimation', 'posTotalAnimationTarget', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'sleepPosEnabled', 'sleepPosMinutes', 'sleepAdminEnabled', 'sleepAdminMinutes', 'updatedByUid', 'updatedAt']) &&
+              request.resource.data.keys().hasOnly(['accentColor', 'customAccentHex', 'darkSidebarHoverHex', 'sidebarTheme', 'sidebarBlurPx', 'sidebarTransparency', 'themeMode', 'cardStyle', 'interactiveHoverEffects', 'density', 'fontScale', 'borderRadius', 'brandSubtitle', 'showClockLima', 'posGridColumns', 'posCardSize', 'posTotalAnimation', 'posTotalAnimationTarget', 'posDesignConfig', 'loginDesign', 'loginImageGlassUrl', 'loginImageSplitUrl', 'loginImageDarkUrl', 'loginWelcomeEnabled', 'loginWelcomeText', 'loginWelcomeDynamicGreeting', 'loginWelcomeAnimation', 'loginSupportText', 'sleepPosEnabled', 'sleepPosMinutes', 'sleepAdminEnabled', 'sleepAdminMinutes', 'updatedByUid', 'updatedAt']) &&
+              (!('posDesignConfig' in request.resource.data) || isValidPosDesignConfig(request.resource.data.posDesignConfig)) &&
               request.resource.data.accentColor in ['slate', 'emerald', 'blue', 'indigo', 'rose', 'amber', 'custom'] &&
               request.resource.data.sidebarTheme in ['white', 'soft_gray', 'dark_slate', 'glass_blur'] &&
               (!('customAccentHex' in request.resource.data) || (request.resource.data.customAccentHex is string && request.resource.data.customAccentHex.matches('^#[0-9a-fA-F]{6}$'))) &&
@@ -679,6 +680,59 @@ service cloud.firestore {
         )
       );
       allow delete: if false;
+    }
+
+    function isValidPosDesignConfig(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll([
+          'designPreset',
+          'borderColorMode',
+          'customBorderHex',
+          'borderWidthMode',
+          'micaBlurStrength',
+          'hoverColorMode',
+          'customHoverHex',
+          'cardShadowMode',
+          'showWaves',
+          'waveColor1',
+          'waveColor2',
+          'waveColor3',
+          'cobrarGradientStart',
+          'cobrarGradientMid',
+          'cobrarGradientEnd'
+        ]) &&
+        cfg.keys().hasOnly([
+          'designPreset',
+          'borderColorMode',
+          'customBorderHex',
+          'borderWidthMode',
+          'micaBlurStrength',
+          'hoverColorMode',
+          'customHoverHex',
+          'cardShadowMode',
+          'showWaves',
+          'waveColor1',
+          'waveColor2',
+          'waveColor3',
+          'cobrarGradientStart',
+          'cobrarGradientMid',
+          'cobrarGradientEnd'
+        ]) &&
+        cfg.designPreset in ['classic', 'aurora_cristal'] &&
+        cfg.borderColorMode in ['accent', 'custom'] &&
+        cfg.customBorderHex is string && cfg.customBorderHex.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.borderWidthMode in ['thin', 'highlight'] &&
+        cfg.micaBlurStrength in ['subtle', 'medium', 'off'] &&
+        cfg.hoverColorMode in ['border', 'custom', 'off'] &&
+        cfg.customHoverHex is string && cfg.customHoverHex.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.cardShadowMode in ['soft', 'none'] &&
+        cfg.showWaves is bool &&
+        cfg.waveColor1 is string && cfg.waveColor1.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.waveColor2 is string && cfg.waveColor2.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.waveColor3 is string && cfg.waveColor3.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.cobrarGradientStart is string && cfg.cobrarGradientStart.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.cobrarGradientMid is string && cfg.cobrarGradientMid.matches('^#[0-9a-fA-F]{6}$') &&
+        cfg.cobrarGradientEnd is string && cfg.cobrarGradientEnd.matches('^#[0-9a-fA-F]{6}$');
     }
 
     function isValidPublicLoginBranding(data) {

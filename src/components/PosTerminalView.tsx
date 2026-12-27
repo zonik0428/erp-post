@@ -70,6 +70,7 @@ import {
   resetPosLocalPrefs,
   savePosLocalPrefs,
   savePosScreenLocked,
+  sanitizePosDeviceDesign,
   subscribePosDeviceDesignChanged,
   subscribePosLocalPrefsChanged,
   type PosDeviceDesignConfig,
@@ -421,9 +422,16 @@ export function PosTerminalView({
     });
   }, []);
 
+  const effectiveDeviceDesign = useMemo<PosDeviceDesignConfig>(() => {
+    if (uiPreferences.posDesignConfig) {
+      return sanitizePosDeviceDesign(uiPreferences.posDesignConfig);
+    }
+    return deviceDesign;
+  }, [uiPreferences.posDesignConfig, deviceDesign]);
+
   useEffect(() => {
-    applyPosDesignCssVars(posRootRef.current, deviceDesign, accentHex);
-  }, [deviceDesign, accentHex]);
+    applyPosDesignCssVars(posRootRef.current, effectiveDeviceDesign, accentHex);
+  }, [effectiveDeviceDesign, accentHex]);
 
   const setPosLocked = (locked: boolean) => {
     setScreenLocked(locked);

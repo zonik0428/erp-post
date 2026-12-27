@@ -783,6 +783,10 @@
         "posCardSize": { "type": "string", "enum": ["compact", "standard", "large"] },
         "posTotalAnimation": { "type": "string", "enum": ["combo", "counter", "floating_delta", "pulse_box"] },
         "posTotalAnimationTarget": { "type": "string", "enum": ["total", "cobrar_button", "both"] },
+        "posDesignConfig": {
+          "type": "object",
+          "description": "Configuración global del preset visual del POS (Aurora Cristal o Clásico), bordes, hover, sombras, gradiente Cobrar y ondas."
+        },
         "loginDesign": { "type": "string", "enum": ["glass_blur", "split_photo", "dark_aurora"] },
         "loginImageGlassUrl": { "type": "string", "maxLength": 90000 },
         "loginImageSplitUrl": { "type": "string", "maxLength": 90000 },

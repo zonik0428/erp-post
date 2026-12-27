@@ -68,7 +68,7 @@ import { PosDesignAppearanceControls } from './PosDesignAppearanceControls.tsx';
 import {
   loadPosDeviceDesign,
   savePosDeviceDesign,
-  subscribePosDeviceDesignChanged,
+  sanitizePosDeviceDesign,
   type PosDeviceDesignConfig,
 } from '../lib/posLocalPrefs.ts';
 import {
@@ -214,21 +214,17 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
   const [section, setSection] = useState<SettingsSection>('hub');
   const [devicePosDesign, setDevicePosDesign] = useState<PosDeviceDesignConfig>(() =>
-    loadPosDeviceDesign()
+    uiPreferences.posDesignConfig
+      ? sanitizePosDeviceDesign(uiPreferences.posDesignConfig)
+      : loadPosDeviceDesign()
   );
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setDevicePosDesign(loadPosDeviceDesign());
-    return subscribePosDeviceDesignChanged((next) => {
-      setDevicePosDesign(next);
-    });
-  }, []);
-
   const handleUpdateDevicePosDesign = (next: PosDeviceDesignConfig) => {
     if (!canEdit) return;
-    setDevicePosDesign(next);
-    savePosDeviceDesign(next);
+    const clean = sanitizePosDeviceDesign(next);
+    setDevicePosDesign(clean);
+    setUiForm((prev) => ({ ...prev, posDesignConfig: clean }));
   };
   const [savingBranchSurcharge, setSavingBranchSurcharge] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -333,6 +329,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     posTotalAnimationTarget: normalizePosTotalAnimationTarget(
       uiPreferences.posTotalAnimationTarget
     ),
+    posDesignConfig: uiPreferences.posDesignConfig
+      ? sanitizePosDeviceDesign(uiPreferences.posDesignConfig)
+      : loadPosDeviceDesign(),
     loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
     loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
     loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -452,6 +451,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
       posTotalAnimationTarget: normalizePosTotalAnimationTarget(
         uiPreferences.posTotalAnimationTarget
       ),
+      posDesignConfig: uiPreferences.posDesignConfig
+        ? sanitizePosDeviceDesign(uiPreferences.posDesignConfig)
+        : loadPosDeviceDesign(),
       loginDesign: normalizeLoginDesign(uiPreferences.loginDesign),
       loginImageGlassUrl: sanitizeLoginImageUrl(uiPreferences.loginImageGlassUrl),
       loginImageSplitUrl: sanitizeLoginImageUrl(uiPreferences.loginImageSplitUrl),
@@ -475,6 +477,9 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           ? Math.max(1, Math.min(240, Math.round(uiPreferences.sleepAdminMinutes)))
           : 15,
     });
+    if (uiPreferences.posDesignConfig) {
+      setDevicePosDesign(sanitizePosDeviceDesign(uiPreferences.posDesignConfig));
+    }
     setCustomHexDraft(nextAccentHex);
     setDarkHoverHexDraft(nextHoverHex);
   }, [uiPreferences]);
@@ -648,21 +653,23 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     setSaving(true);
     setFeedback(null);
     try {
+      const cleanDesign = sanitizePosDeviceDesign(uiForm.posDesignConfig ?? devicePosDesign);
+      savePosDeviceDesign(cleanDesign);
       const result = await saveUiPreferences({
         actorUid: profile.uid,
         actorName: profile.fullName,
-        prefs: uiForm,
+        prefs: { ...uiForm, posDesignConfig: cleanDesign },
       });
       const fullySynced = result.cloudSyncedAll && result.publicLoginSynced;
       setFeedback({
         type: fullySynced ? 'ok' : 'err',
         text: fullySynced
-          ? 'Personalización visual y pantalla de inicio de sesión guardadas para todos los equipos y sedes.'
+          ? 'Personalización visual, diseño del POS y pantalla de inicio guardados para todos los usuarios, cajas y sedes.'
           : !result.cloudSyncedAll && !result.publicLoginSynced
-            ? 'No se pudo sincronizar la configuración en todos los equipos. Se aplicó en este equipo; verifica tu conexión o permisos de administrador.'
+            ? 'No se pudo sincronizar la configuración en todos los equipos. Se aplicó en este equipo; publica las reglas actualizadas de Firebase (firestore.rules) o verifica tus permisos de administrador.'
             : !result.publicLoginSynced
-              ? 'La interfaz se guardó, pero no se pudo actualizar la pantalla pública de inicio de sesión. Intenta nuevamente en unos segundos.'
-              : 'No se pudieron sincronizar los estilos personalizados en todas las sedes. Se aplicaron en este equipo.',
+              ? 'La interfaz se guardó para todos, pero no se pudo actualizar la pantalla pública de inicio de sesión. Intenta nuevamente en unos segundos.'
+              : 'No se pudieron sincronizar los estilos personalizados (incluyendo Aurora Cristal) para los cajeros. Se aplicó solo en este equipo: publica la versión actualizada de firestore.rules en Firebase.',
       });
     } catch (err) {
       setFeedback({ type: 'err', text: extractReadableError(err) });
@@ -2212,17 +2219,27 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
       {/* APARTADO 2: CATÁLOGO VISUAL DEL POS */}
       {section === 'appearance_pos' && (
-        <div className="space-y-6">
+        <form onSubmit={handleSaveAppearance} className="space-y-6">
           <div className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-4 text-xs`}>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Diseño visual y borde del Punto de Venta
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Cambia entre el diseño Clásico actual y el nuevo estilo Aurora Cristal (compatible
-                con modo claro y oscuro). Solo el Administrador puede modificarlo y se aplica a
-                todos los usuarios en esta computadora.
-              </p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Diseño visual y borde del Punto de Venta
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Cambia entre el diseño Clásico actual y Aurora Cristal (compatible con modo claro
+                  y oscuro). Solo el Administrador puede modificarlo y al guardar se aplica en
+                  tiempo real para todos los cajeros, computadoras y sedes.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={!canEdit || saving}
+                className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg disabled:opacity-50 cursor-pointer shrink-0 ${accent.primaryBtn}`}
+              >
+                <Save className="w-4 h-4" />
+                {saving ? 'Aplicando...' : 'Guardar diseño para todos'}
+              </button>
             </div>
             <PosDesignAppearanceControls
               design={devicePosDesign}
@@ -2232,8 +2249,7 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
             />
           </div>
 
-          <form
-            onSubmit={handleSaveAppearance}
+          <div
             className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
           >
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -2530,8 +2546,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               {saving ? 'Aplicando...' : 'Guardar configuración del POS'}
             </button>
           </div>
-          </form>
-        </div>
+          </div>
+        </form>
       )}
 
       {/* APARTADO 2C: MODO SLEEP POR INACTIVIDAD */}
