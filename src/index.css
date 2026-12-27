@@ -504,44 +504,44 @@ html.dark .thermal-receipt-sheet .thermal-inverted-band * {
    ESTILOS DE TARJETAS (CARDS): Blanco puro, Gris suave, Borde alto contraste, Tinte acento
    ============================================================ */
 
-html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   background-color: #f8fafc !important;
 }
 
-html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="soft_gray"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   background-color: #162033 !important;
 }
 
-html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   border-width: 1.5px !important;
   border-color: #64748b !important;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 
-html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="high_contrast"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   border-width: 1.5px !important;
   border-color: #475569 !important;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 }
 
-html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   background-color: color-mix(in srgb, var(--erp-accent-hex) 4.5%, #ffffff) !important;
   border-color: color-mix(in srgb, var(--erp-accent-hex) 20%, #e2e8f0) !important;
 }
 
-html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet),
-html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet) {
+html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-2xl"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *),
+html.dark[data-erp-card-style="accent_tint"] .bg-white.border[class*="rounded-md"]:not(.thermal-receipt-sheet):not([data-pos-design="aurora_cristal"] *) {
   background-color: color-mix(in srgb, var(--erp-accent-hex) 14%, #0f172a) !important;
   border-color: color-mix(in srgb, var(--erp-accent-hex) 34%, #1e293b) !important;
 }
@@ -1275,3 +1275,558 @@ html.dark .pos-total-box-down {
     background-color: #ffffff !important;
   }
 }
+
+/* ============================================================================
+ * PRESET POS: Aurora Cristal (Claro & Oscuro)
+ * Fondo perlado/medianoche con ondas configurables, paneles acrílicos con blur
+ * inteligente (solo paneles fijos y modales), tarjetas ultra fluidas con borde
+ * y hover independientes, botón Cobrar + barra scroll del Ticket con gradiente
+ * personalizable, Total a cobrar clásico y todos los modales unificados.
+ * ============================================================================ */
+@media screen {
+  [data-pos-design="aurora_cristal"] {
+    --pos-border-hex: #6366f1;
+    --pos-hover-hex: #38bdf8;
+    --pos-mica-blur: 12px;
+    --pos-surface-border: color-mix(in srgb, var(--pos-border-hex) 62%, rgba(255, 255, 255, 0.72));
+    --pos-card-border: color-mix(in srgb, var(--pos-border-hex) 58%, rgba(226, 232, 240, 0.75));
+    --pos-card-border-hover: var(--pos-hover-hex);
+    --pos-card-ring: color-mix(in srgb, var(--pos-hover-hex) 28%, transparent);
+    --pos-price-color: color-mix(in srgb, var(--pos-border-hex) 72%, #4338ca);
+    --pos-gradient-primary: linear-gradient(135deg, #2563eb 0%, #6d28d9 100%);
+    --pos-gradient-cobrar: linear-gradient(95deg, #06b6d4 0%, #3b82f6 48%, #9333ea 100%);
+    --pos-scrollbar-gradient: linear-gradient(180deg, #06b6d4 0%, #3b82f6 50%, #9333ea 100%);
+    --pos-scrollbar-mid: #3b82f6;
+    --pos-wave-url-light: none;
+    --pos-wave-url-dark: none;
+    position: relative;
+    background-color: #eef2ff !important;
+    background-image:
+      var(--pos-wave-url-light),
+      radial-gradient(ellipse 60% 45% at 8% 0%, rgba(129, 140, 248, 0.28), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 95% 8%, rgba(56, 189, 248, 0.26), transparent 65%),
+      linear-gradient(155deg, #f3f6ff 0%, #e9f2ff 46%, #f4eeff 100%) !important;
+    background-repeat: no-repeat, no-repeat, no-repeat, no-repeat !important;
+    background-position: bottom center, top left, top right, center !important;
+    background-size: 100% 340px, 100% 100%, 100% 100%, 100% 100% !important;
+    background-attachment: scroll !important;
+  }
+
+  [data-pos-design="aurora_cristal"][data-pos-waves="off"] {
+    background-image:
+      radial-gradient(ellipse 60% 45% at 8% 0%, rgba(129, 140, 248, 0.26), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 95% 8%, rgba(56, 189, 248, 0.24), transparent 65%),
+      linear-gradient(155deg, #f3f6ff 0%, #e9f2ff 46%, #f4eeff 100%) !important;
+    background-size: 100% 100%, 100% 100%, 100% 100% !important;
+  }
+
+  [data-pos-design="aurora_cristal"][data-pos-border-width="highlight"] {
+    --pos-surface-border: color-mix(in srgb, var(--pos-border-hex) 88%, #ffffff 12%);
+    --pos-card-border: color-mix(in srgb, var(--pos-border-hex) 84%, #ffffff 16%);
+    --pos-card-ring: color-mix(in srgb, var(--pos-hover-hex) 38%, transparent);
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] {
+    --pos-surface-border: color-mix(in srgb, var(--pos-border-hex) 78%, rgba(255, 255, 255, 0.16));
+    --pos-card-border: color-mix(in srgb, var(--pos-border-hex) 70%, rgba(255, 255, 255, 0.14));
+    --pos-card-border-hover: color-mix(in srgb, var(--pos-hover-hex) 92%, #ffffff 8%);
+    --pos-card-ring: color-mix(in srgb, var(--pos-hover-hex) 38%, transparent);
+    --pos-price-color: color-mix(in srgb, var(--pos-border-hex) 42%, #e9d5ff);
+    background-color: #070b18 !important;
+    background-image:
+      var(--pos-wave-url-dark),
+      radial-gradient(ellipse 62% 45% at 10% 0%, color-mix(in srgb, var(--pos-border-hex) 26%, transparent), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 92% 10%, rgba(14, 165, 233, 0.2), transparent 65%),
+      linear-gradient(160deg, #070c1b 0%, #0b142c 52%, #13112e 100%) !important;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"][data-pos-waves="off"] {
+    background-image:
+      radial-gradient(ellipse 62% 45% at 10% 0%, color-mix(in srgb, var(--pos-border-hex) 26%, transparent), transparent 65%),
+      radial-gradient(ellipse 55% 45% at 92% 10%, rgba(14, 165, 233, 0.2), transparent 65%),
+      linear-gradient(160deg, #070c1b 0%, #0b142c 52%, #13112e 100%) !important;
+    background-size: 100% 100%, 100% 100%, 100% 100% !important;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"][data-pos-border-width="highlight"] {
+    --pos-surface-border: color-mix(in srgb, var(--pos-border-hex) 94%, #ffffff 6%);
+    --pos-card-border: color-mix(in srgb, var(--pos-border-hex) 88%, #ffffff 12%);
+  }
+
+  /* Cabecera superior cristalina */
+  html [data-pos-design="aurora_cristal"] .pos-mica-header {
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.8), rgba(244, 247, 255, 0.76)) !important;
+    backdrop-filter: blur(var(--pos-mica-blur)) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--pos-mica-blur)) saturate(160%) !important;
+    border-bottom: 1.5px solid var(--pos-surface-border) !important;
+    box-shadow: 0 8px 24px -16px rgba(37, 99, 235, 0.22) !important;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-header {
+    background: linear-gradient(90deg, rgba(15, 23, 48, 0.82), rgba(22, 22, 54, 0.78)) !important;
+    border-bottom-color: var(--pos-surface-border) !important;
+    box-shadow: 0 10px 26px -16px rgba(0, 0, 0, 0.72) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-mica-header button,
+  html [data-pos-design="aurora_cristal"] .pos-mica-header select,
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-header button,
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-header select {
+    border-radius: 0.75rem !important;
+    border-color: var(--pos-card-border) !important;
+  }
+
+  /* Superficies cristalinas flotantes (Buscador, Listado, Ticket de Venta) */
+  html [data-pos-design="aurora_cristal"] .pos-mica-surface {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.86) 0%, rgba(244, 247, 255, 0.78) 100%) !important;
+    backdrop-filter: blur(var(--pos-mica-blur)) saturate(160%) !important;
+    -webkit-backdrop-filter: blur(var(--pos-mica-blur)) saturate(160%) !important;
+    border: 1.5px solid var(--pos-surface-border) !important;
+    border-radius: 1.25rem !important;
+    box-shadow:
+      0 14px 32px -20px rgba(67, 56, 202, 0.24),
+      inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-surface {
+    background: linear-gradient(155deg, rgba(19, 29, 58, 0.8) 0%, rgba(20, 22, 50, 0.76) 100%) !important;
+    border-color: var(--pos-surface-border) !important;
+    box-shadow:
+      0 16px 34px -20px rgba(0, 0, 0, 0.72),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-mica-header,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-mica-surface,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-mica-card,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-mica-card-pack,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-aurora-cat-tabs button,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-aurora-doc-tabs button,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-aurora-recents button,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"] .pos-aurora-quick-actions button {
+    box-shadow: none !important;
+  }
+
+  html [data-pos-design="aurora_cristal"][data-pos-border-width="highlight"] .pos-mica-surface,
+  html [data-pos-design="aurora_cristal"][data-pos-border-width="highlight"] .pos-mica-card,
+  html [data-pos-design="aurora_cristal"][data-pos-border-width="highlight"] .pos-mica-card-pack {
+    border-width: 2px !important;
+  }
+
+  /* Modo sin blur: sólido limpio para PCs muy básicas */
+  html [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-header,
+  html [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-surface,
+  html [data-pos-design="aurora_cristal"][data-pos-blur="off"] .fixed.inset-0:not(.pointer-events-none) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-header,
+  html [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-surface {
+    background: #ffffff !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-header,
+  html.dark [data-pos-design="aurora_cristal"][data-pos-blur="off"] .pos-mica-surface {
+    background: #101936 !important;
+  }
+
+  /* Buscador estilo cápsula */
+  html [data-pos-design="aurora_cristal"] .pos-mica-search-input {
+    border-radius: 9999px !important;
+    border: 1.5px solid var(--pos-card-border) !important;
+    background-color: rgba(255, 255, 255, 0.92) !important;
+    transition: border-color 110ms ease !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-search-input {
+    background-color: rgba(11, 18, 38, 0.88) !important;
+    border-color: var(--pos-card-border) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-mica-search-input:focus {
+    border-color: var(--pos-card-border-hover) !important;
+    outline: none !important;
+    box-shadow: 0 0 0 2.5px var(--pos-card-ring) !important;
+  }
+
+  /* Pestañas de categorías estilo cápsula */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button {
+    border-radius: 9999px !important;
+    padding-left: 0.95rem !important;
+    padding-right: 0.95rem !important;
+    padding-top: 0.45rem !important;
+    padding-bottom: 0.45rem !important;
+    font-weight: 600 !important;
+    border-width: 1px !important;
+    border-color: var(--pos-card-border) !important;
+    transition: border-color 100ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-active="true"] {
+    background: var(--pos-gradient-primary) !important;
+    color: #ffffff !important;
+    border-color: transparent !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-active="true"] svg {
+    color: #ffffff !important;
+    fill: currentColor !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button:not([data-active="true"]) {
+    background-color: rgba(255, 255, 255, 0.86) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button:not([data-active="true"]) {
+    background-color: rgba(24, 34, 66, 0.8) !important;
+    border-color: var(--pos-card-border) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="fav"]:not([data-active="true"]) {
+    background: linear-gradient(135deg, rgba(255, 251, 235, 0.96), rgba(254, 243, 199, 0.9)) !important;
+    border-color: rgba(251, 191, 36, 0.48) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="fav"]:not([data-active="true"]) {
+    background: rgba(120, 53, 15, 0.28) !important;
+    border-color: rgba(251, 191, 36, 0.42) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="offer"]:not([data-active="true"]) {
+    background: linear-gradient(135deg, rgba(255, 241, 242, 0.96), rgba(255, 228, 230, 0.9)) !important;
+    border-color: rgba(251, 113, 133, 0.48) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="offer"]:not([data-active="true"]) {
+    background: rgba(136, 19, 55, 0.28) !important;
+    border-color: rgba(251, 113, 133, 0.42) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="other"]:not([data-active="true"]) {
+    background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), rgba(224, 231, 255, 0.9)) !important;
+    border-color: rgba(96, 165, 250, 0.48) !important;
+    color: #1d4ed8 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-cat-tabs button[data-tab-tone="other"]:not([data-active="true"]) {
+    background: rgba(30, 58, 138, 0.3) !important;
+    border-color: rgba(96, 165, 250, 0.42) !important;
+    color: #bfdbfe !important;
+  }
+
+  /* Chips de recientes estilo cápsula */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-recents button {
+    border-radius: 9999px !important;
+    border-color: var(--pos-card-border) !important;
+    background-color: rgba(255, 255, 255, 0.88) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-recents button {
+    background-color: rgba(23, 33, 66, 0.82) !important;
+    border-color: var(--pos-card-border) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-recents button:hover {
+    border-color: var(--pos-card-border-hover) !important;
+  }
+
+  /* Tarjetas de productos y packs — TRANSICIONES ULTRA FLUIDAS (sin animar box-shadow) */
+  html [data-pos-design="aurora_cristal"] .pos-mica-card {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 246, 255, 0.94) 100%) !important;
+    border: 1.5px solid var(--pos-card-border) !important;
+    border-radius: 1.15rem !important;
+    box-shadow: 0 3px 10px -6px rgba(30, 41, 59, 0.14) !important;
+    transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), border-color 90ms ease !important;
+    will-change: transform;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-card {
+    background: linear-gradient(180deg, rgba(24, 34, 66, 0.94) 0%, rgba(16, 24, 48, 0.92) 100%) !important;
+    border-color: var(--pos-card-border) !important;
+    box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.5) !important;
+  }
+
+  /* Hover separado con --pos-hover-hex (sin repaint pesado de blur) */
+  html [data-pos-design="aurora_cristal"]:not([data-pos-hover="off"]) .pos-mica-card:not([data-out-of-stock="true"]):hover,
+  html [data-pos-design="aurora_cristal"]:not([data-pos-hover="off"]) .pos-mica-card-pack:not([data-out-of-stock="true"]):hover {
+    border-color: var(--pos-card-border-hover) !important;
+    transform: translateY(-2px) !important;
+    box-shadow: 0 0 0 2px var(--pos-card-ring) !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"]:not([data-pos-hover="off"]) .pos-mica-card:not([data-out-of-stock="true"]):hover,
+  html [data-pos-design="aurora_cristal"][data-pos-shadow="none"]:not([data-pos-hover="off"]) .pos-mica-card-pack:not([data-out-of-stock="true"]):hover {
+    box-shadow: none !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-hover="off"] .pos-mica-card:not([data-out-of-stock="true"]):hover,
+  html [data-pos-design="aurora_cristal"][data-pos-hover="off"] .pos-mica-card-pack:not([data-out-of-stock="true"]):hover {
+    transform: translateY(-1px) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-mica-card[data-in-cart="true"] {
+    border-color: var(--pos-border-hex) !important;
+    background: linear-gradient(180deg, #ffffff 0%, color-mix(in srgb, var(--pos-border-hex) 10%, #ffffff) 100%) !important;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-card[data-in-cart="true"] {
+    border-color: var(--pos-border-hex) !important;
+    background: linear-gradient(180deg, rgba(30, 42, 82, 0.96) 0%, color-mix(in srgb, var(--pos-border-hex) 20%, #101830) 100%) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-mica-card-pack {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(238, 240, 255, 0.94) 100%) !important;
+    border: 1.5px solid color-mix(in srgb, #7c3aed 48%, var(--pos-card-border)) !important;
+    border-radius: 1.15rem !important;
+    box-shadow: 0 3px 10px -6px rgba(109, 40, 217, 0.22) !important;
+    transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), border-color 90ms ease !important;
+    will-change: transform;
+  }
+
+  html.dark [data-pos-design="aurora_cristal"] .pos-mica-card-pack {
+    background: linear-gradient(180deg, rgba(36, 30, 74, 0.94) 0%, rgba(21, 20, 50, 0.92) 100%) !important;
+    border-color: color-mix(in srgb, #a78bfa 55%, var(--pos-card-border)) !important;
+    box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.52) !important;
+  }
+
+  /* Contenedor de imagen degradado pastel celeste-lila */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-thumb-placeholder {
+    background: linear-gradient(135deg, #d7f3ff 0%, #e0ecff 52%, #efe1ff 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.9) !important;
+    border-radius: 0.9rem !important;
+    color: #3b82f6 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-thumb-placeholder {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.22) 0%, rgba(99, 102, 241, 0.24) 55%, rgba(168, 85, 247, 0.26) 100%) !important;
+    border-color: rgba(148, 163, 184, 0.22) !important;
+    color: #93c5fd !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-thumb-image {
+    border-radius: 0.9rem !important;
+    border-color: color-mix(in srgb, var(--pos-border-hex) 28%, rgba(203, 213, 225, 0.5)) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-fav-btn {
+    border-radius: 9999px !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-price {
+    color: var(--pos-price-color) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-stock-pill {
+    border-radius: 9999px !important;
+    border-color: rgba(251, 146, 60, 0.38) !important;
+    background-color: rgba(255, 237, 213, 0.78) !important;
+    color: #c2410c !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-stock-pill {
+    border-color: rgba(251, 146, 60, 0.44) !important;
+    background-color: rgba(234, 88, 12, 0.18) !important;
+    color: #fdba74 !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-unit-pill {
+    border-radius: 9999px !important;
+    border-color: var(--pos-card-border) !important;
+    background-color: rgba(241, 245, 255, 0.9) !important;
+    color: #334155 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-unit-pill {
+    background-color: rgba(30, 41, 76, 0.78) !important;
+    border-color: var(--pos-card-border) !important;
+    color: #cbd5e1 !important;
+  }
+
+  /* Ticket de Venta: cápsulas Boleta/Factura/Ticket, stepper, divisores, scrollbar gradiente */
+  html [data-pos-design="aurora_cristal"] .pos-mica-divider {
+    border-color: color-mix(in srgb, var(--pos-border-hex) 28%, rgba(148, 163, 184, 0.35)) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-doc-tabs button {
+    border-radius: 9999px !important;
+    border-width: 1px !important;
+    border-color: var(--pos-card-border) !important;
+    background-color: rgba(255, 255, 255, 0.88) !important;
+    color: #334155 !important;
+    font-weight: 600 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-doc-tabs button {
+    background-color: rgba(24, 34, 66, 0.85) !important;
+    border-color: var(--pos-card-border) !important;
+    color: #e2e8f0 !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-doc-tabs button[data-active="true"] {
+    background: var(--pos-gradient-primary) !important;
+    border-color: transparent !important;
+    color: #ffffff !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-stepper {
+    border-radius: 9999px !important;
+    border-color: var(--pos-card-border) !important;
+    background-color: rgba(255, 255, 255, 0.9) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-stepper {
+    background-color: rgba(15, 23, 46, 0.88) !important;
+    border-color: var(--pos-card-border) !important;
+  }
+
+  /* Barra de desplazamiento (scrollbar) con el MISMO gradiente del botón Cobrar */
+  [data-pos-design="aurora_cristal"] .pos-aurora-ticket-scroll,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) .overflow-y-auto {
+    scrollbar-width: thin;
+    scrollbar-color: var(--pos-scrollbar-mid) transparent;
+  }
+  [data-pos-design="aurora_cristal"] .pos-aurora-ticket-scroll::-webkit-scrollbar,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) .overflow-y-auto::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  [data-pos-design="aurora_cristal"] .pos-aurora-ticket-scroll::-webkit-scrollbar-track,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) .overflow-y-auto::-webkit-scrollbar-track {
+    background: rgba(148, 163, 184, 0.14);
+    border-radius: 9999px;
+    margin: 4px 0;
+  }
+  [data-pos-design="aurora_cristal"] .pos-aurora-ticket-scroll::-webkit-scrollbar-thumb,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) .overflow-y-auto::-webkit-scrollbar-thumb {
+    background: var(--pos-scrollbar-gradient);
+    border-radius: 9999px;
+    border: 1.5px solid transparent;
+    background-clip: content-box;
+  }
+  [data-pos-design="aurora_cristal"] .pos-aurora-ticket-scroll::-webkit-scrollbar-thumb:hover,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) .overflow-y-auto::-webkit-scrollbar-thumb:hover {
+    filter: brightness(1.08);
+  }
+
+  /* Ticket de Venta: fondo translúcido unificado y divisores */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-ticket-footer {
+    background: linear-gradient(180deg, rgba(244, 247, 255, 0.62) 0%, rgba(236, 240, 255, 0.84) 100%) !important;
+    border-color: color-mix(in srgb, var(--pos-border-hex) 28%, rgba(148, 163, 184, 0.35)) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-ticket-footer {
+    background: linear-gradient(180deg, rgba(19, 27, 54, 0.55) 0%, rgba(13, 19, 42, 0.82) 100%) !important;
+    border-color: color-mix(in srgb, var(--pos-border-hex) 36%, rgba(148, 163, 184, 0.22)) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-ticket-pack-row {
+    background-color: rgba(238, 242, 255, 0.58) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-ticket-pack-row {
+    background-color: rgba(67, 56, 202, 0.16) !important;
+  }
+
+  /* Botones Espera / Proforma / Adelanto estilo cápsula */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-quick-actions button {
+    border-radius: 9999px !important;
+    border: 1.5px solid var(--pos-card-border) !important;
+    background-color: rgba(255, 255, 255, 0.9) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-quick-actions button {
+    background-color: rgba(24, 34, 66, 0.88) !important;
+    border-color: var(--pos-card-border) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-quick-actions button:hover:not(:disabled) {
+    border-color: var(--pos-card-border-hover) !important;
+  }
+
+  /* Botón principal COBRAR estilo cápsula con gradiente personalizable */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cobrar-btn {
+    background: var(--pos-gradient-cobrar) !important;
+    border-radius: 9999px !important;
+    border: 1px solid rgba(255, 255, 255, 0.28) !important;
+    color: #ffffff !important;
+    box-shadow: 0 10px 22px -10px rgba(79, 70, 229, 0.55) !important;
+    transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), filter 120ms ease !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-cobrar-btn:hover:not(:disabled) {
+    filter: brightness(1.07);
+    transform: translateY(-1px);
+  }
+
+  /* TODOS LOS MODALES DEL POS (Cobrar, Espera/Proforma, Ingresos/Retiros, Cuadre, Ajustes POS, Apertura, Cierre, Cliente, PIN) */
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) {
+    background-color: rgba(30, 41, 78, 0.42) !important;
+    backdrop-filter: blur(8px) saturate(140%) !important;
+    -webkit-backdrop-filter: blur(8px) saturate(140%) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) {
+    background-color: rgba(4, 8, 22, 0.68) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(242, 245, 255, 0.92) 100%) !important;
+    border: 1.5px solid var(--pos-surface-border) !important;
+    border-radius: 1.25rem !important;
+    box-shadow:
+      0 22px 50px -20px rgba(67, 56, 202, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.95) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
+    background: linear-gradient(155deg, rgba(18, 27, 54, 0.95) 0%, rgba(16, 20, 46, 0.94) 100%) !important;
+    border-color: var(--pos-surface-border) !important;
+    box-shadow:
+      0 24px 54px -18px rgba(0, 0, 0, 0.82),
+      inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  }
+
+  /* Cabeceras, pestañas, inputs y botones internos de los modales Aurora */
+  html [data-pos-design="aurora_cristal"] .pos-aurora-modal-header {
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(238, 242, 255, 0.72)) !important;
+    border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 26%, rgba(148, 163, 184, 0.35)) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-modal-header {
+    background: linear-gradient(90deg, rgba(22, 33, 66, 0.78), rgba(28, 26, 62, 0.74)) !important;
+    border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 38%, rgba(148, 163, 184, 0.24)) !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-modal-tabs {
+    background: rgba(238, 242, 255, 0.55) !important;
+    border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 22%, rgba(148, 163, 184, 0.3)) !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"] .pos-aurora-modal-tabs {
+    background: rgba(12, 18, 38, 0.6) !important;
+    border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 34%, rgba(148, 163, 184, 0.2)) !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-modal-tabs button[data-active="true"] {
+    background: var(--pos-gradient-primary) !important;
+    border-color: transparent !important;
+    color: #ffffff !important;
+    border-radius: 9999px !important;
+  }
+  html [data-pos-design="aurora_cristal"] .pos-aurora-modal-tabs button {
+    border-radius: 9999px !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) select,
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) textarea {
+    border-color: color-mix(in srgb, var(--pos-border-hex) 36%, rgba(148, 163, 184, 0.48)) !important;
+    border-radius: 0.75rem !important;
+  }
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) input:focus,
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) select:focus,
+  html [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) textarea:focus {
+    border-color: var(--pos-card-border-hover) !important;
+    outline: none !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-checkout-total {
+    border-color: var(--pos-card-border) !important;
+    border-radius: 1rem !important;
+  }
+
+  html [data-pos-design="aurora_cristal"] .pos-aurora-checkout-confirm {
+    background: var(--pos-gradient-cobrar) !important;
+    border-radius: 9999px !important;
+    border: 1px solid rgba(255, 255, 255, 0.25) !important;
+    color: #ffffff !important;
+    box-shadow: 0 10px 22px -10px rgba(79, 70, 229, 0.55) !important;
+  }
+
+  /* Vista previa dentro de Configuración e Interfaz */
+  .pos-border-swatch-active {
+    background-color: var(--pos-border-hex) !important;
+  }
+  [data-pos-design="aurora_cristal"].pos-mica-preview-stage {
+    border: 1.5px solid var(--pos-surface-border) !important;
+    background-size: 100% 130px, 100% 100%, 100% 100%, 100% 100% !important;
+    background-attachment: scroll !important;
+  }
+  [data-pos-design="aurora_cristal"][data-pos-waves="off"].pos-mica-preview-stage {
+    background-size: 100% 100%, 100% 100%, 100% 100% !important;
+  }
+  [data-pos-design="classic"].pos-mica-preview-stage {
+    background-color: #f8fafc;
+  }
+  html.dark [data-pos-design="classic"].pos-mica-preview-stage {
+    background-color: #0b1220;
+  }
+}
+
+

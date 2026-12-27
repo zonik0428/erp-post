@@ -64,6 +64,13 @@ import {
   normalizePosTotalAnimation,
   normalizePosTotalAnimationTarget,
 } from './PosAnimatedTotal.tsx';
+import { PosDesignAppearanceControls } from './PosDesignAppearanceControls.tsx';
+import {
+  loadPosDeviceDesign,
+  savePosDeviceDesign,
+  subscribePosDeviceDesignChanged,
+  type PosDeviceDesignConfig,
+} from '../lib/posLocalPrefs.ts';
 import {
   fetchSunatServerStatus,
   saveBranchCardSurchargeRule,
@@ -202,11 +209,27 @@ const CARD_STYLE_OPTIONS: { id: UiCardStyle; label: string; description: string;
 
 export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceViewProps) {
   const { profile, can } = useAuth();
-  const { companySettings, uiPreferences, accent, radiusClass } = useUiSettings();
+  const { companySettings, uiPreferences, accent, accentHex, radiusClass } = useUiSettings();
   const canEdit = Boolean(profile?.isSuperAdmin) || can('panel_admin', 'editar');
 
   const [section, setSection] = useState<SettingsSection>('hub');
+  const [devicePosDesign, setDevicePosDesign] = useState<PosDeviceDesignConfig>(() =>
+    loadPosDeviceDesign()
+  );
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDevicePosDesign(loadPosDeviceDesign());
+    return subscribePosDeviceDesignChanged((next) => {
+      setDevicePosDesign(next);
+    });
+  }, []);
+
+  const handleUpdateDevicePosDesign = (next: PosDeviceDesignConfig) => {
+    if (!canEdit) return;
+    setDevicePosDesign(next);
+    savePosDeviceDesign(next);
+  };
   const [savingBranchSurcharge, setSavingBranchSurcharge] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [serverStatus, setServerStatus] = useState<SunatServerStatus | null>(null);
@@ -722,14 +745,16 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
     },
     {
       id: 'appearance_pos',
-      title: 'Catálogo Visual del POS',
+      title: 'Diseño y Catálogo del POS',
       description:
-        'Ajusta cuántas columnas de productos se muestran por fila y el tamaño de imagen de cada tarjeta en la terminal de caja.',
+        'Cambia entre Clásico actual y Aurora Cristal, personaliza el color de borde del POS, columnas por fila y tamaño de tarjeta.',
       badge: 'Punto de Venta',
       icon: <LayoutGrid className="w-5 h-5 text-emerald-700" />,
       accentBg: 'bg-emerald-50 border-emerald-200/70',
       summary: `${
-        uiForm.posGridColumns === 'auto' ? 'Columnas Auto' : `${uiForm.posGridColumns} columnas`
+        devicePosDesign.designPreset === 'aurora_cristal' ? 'Aurora Cristal' : 'Clásico actual'
+      } · ${
+        uiForm.posGridColumns === 'auto' ? 'Auto' : `${uiForm.posGridColumns} col.`
       } · Tarjeta ${
         uiForm.posCardSize === 'compact'
           ? 'Compacta'
@@ -998,6 +1023,33 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
           onSubmit={handleSaveAppearance}
           className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
         >
+          {/* ACCESO DIRECTO A PRESET VISUAL DEL POS */}
+          <div className="p-3.5 rounded-xl border border-indigo-200/80 bg-indigo-50/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-indigo-950">
+                Estilo visual del Punto de Venta:{' '}
+                {devicePosDesign.designPreset === 'aurora_cristal'
+                  ? 'Aurora Cristal'
+                  : 'Clásico actual'}
+              </p>
+              <p className="text-[11px] text-indigo-800/80">
+                Cambia el preset completo (ondas, bordes coloreables, Ticket y modal Cobrar) en
+                Diseño y Catálogo del POS.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setFeedback(null);
+                setSection('appearance_pos');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition-colors cursor-pointer shrink-0 self-start sm:self-auto"
+            >
+              Configurar POS
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
           {/* MODO OSCURO TOTAL */}
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -2160,11 +2212,31 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
 
       {/* APARTADO 2: CATÁLOGO VISUAL DEL POS */}
       {section === 'appearance_pos' && (
-        <form
-          onSubmit={handleSaveAppearance}
-          className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
-        >
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          <div className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-4 text-xs`}>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Diseño visual y borde del Punto de Venta
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Cambia entre el diseño Clásico actual y el nuevo estilo Aurora Cristal (compatible
+                con modo claro y oscuro). Solo el Administrador puede modificarlo y se aplica a
+                todos los usuarios en esta computadora.
+              </p>
+            </div>
+            <PosDesignAppearanceControls
+              design={devicePosDesign}
+              onChange={handleUpdateDevicePosDesign}
+              globalAccentHex={accentHex}
+              disabled={!canEdit}
+            />
+          </div>
+
+          <form
+            onSubmit={handleSaveAppearance}
+            className={`bg-white border border-slate-200 ${radiusClass} p-6 space-y-6 text-xs`}
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div>
               <label className="block font-semibold text-slate-800 mb-1.5">
                 Columnas de productos por fila
@@ -2458,7 +2530,8 @@ export function SettingsAppearanceView({ branches = [] }: SettingsAppearanceView
               {saving ? 'Aplicando...' : 'Guardar configuración del POS'}
             </button>
           </div>
-        </form>
+          </form>
+        </div>
       )}
 
       {/* APARTADO 2C: MODO SLEEP POR INACTIVIDAD */}

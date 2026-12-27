@@ -58,8 +58,10 @@ import {
   tokenizeSearchQuery,
 } from '../lib/productSearch.ts';
 import {
+  applyPosDesignCssVars,
   clearPosRecentProductIds,
   eventMatchesShortcut,
+  loadPosDeviceDesign,
   loadPosLocalPrefs,
   loadPosRecentProductIds,
   loadPosScreenLocked,
@@ -68,6 +70,9 @@ import {
   resetPosLocalPrefs,
   savePosLocalPrefs,
   savePosScreenLocked,
+  subscribePosDeviceDesignChanged,
+  subscribePosLocalPrefsChanged,
+  type PosDeviceDesignConfig,
   type PosLocalPrefs,
 } from '../lib/posLocalPrefs.ts';
 import {
@@ -266,7 +271,7 @@ function PosProductThumb({
   if (!isDisplayableProductImage(src) || failed) {
     return (
       <div
-        className={`w-full ${heightClass} rounded-lg bg-slate-50 border border-dashed border-slate-300 flex flex-col items-center justify-center gap-1 text-slate-300`}
+        className={`pos-aurora-thumb-placeholder w-full ${heightClass} rounded-lg bg-slate-50 border border-dashed border-slate-300 flex flex-col items-center justify-center gap-1 text-slate-300`}
       >
         <Package className={size === 'compact' ? 'w-7 h-7 stroke-[1.5]' : 'w-10 h-10 stroke-[1.5]'} />
       </div>
@@ -274,7 +279,7 @@ function PosProductThumb({
   }
   return (
     <div
-      className={`w-full ${heightClass} rounded-lg overflow-hidden bg-white border border-slate-200/80 p-1.5 flex items-center justify-center`}
+      className={`pos-aurora-thumb-image w-full ${heightClass} rounded-lg overflow-hidden bg-white border border-slate-200/80 p-1.5 flex items-center justify-center`}
     >
       <img
         src={src}
@@ -308,11 +313,15 @@ export function PosTerminalView({
   isSleeping = false,
 }: PosTerminalViewProps) {
   const { profile, can, logout } = useAuth();
-  const { companySettings, uiPreferences } = useUiSettings();
+  const { companySettings, uiPreferences, accentHex } = useUiSettings();
+  const posRootRef = useRef<HTMLDivElement | null>(null);
   const posGridColumns = uiPreferences.posGridColumns || 'auto';
   const globalPosCardSize = uiPreferences.posCardSize || 'large';
   const [localPrefs, setLocalPrefs] = useState<PosLocalPrefs>(() =>
     loadPosLocalPrefs(profile?.uid)
+  );
+  const [deviceDesign, setDeviceDesign] = useState<PosDeviceDesignConfig>(() =>
+    loadPosDeviceDesign()
   );
   const [recentProductIds, setRecentProductIds] = useState<string[]>(() =>
     loadPosRecentProductIds(profile?.uid)
@@ -398,6 +407,23 @@ export function PosTerminalView({
         : false
     );
   }, [profile?.uid]);
+
+  useEffect(() => {
+    return subscribePosLocalPrefsChanged(profile?.uid, (next) => {
+      setLocalPrefs(next);
+    });
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    setDeviceDesign(loadPosDeviceDesign());
+    return subscribePosDeviceDesignChanged((next) => {
+      setDeviceDesign(next);
+    });
+  }, []);
+
+  useEffect(() => {
+    applyPosDesignCssVars(posRootRef.current, deviceDesign, accentHex);
+  }, [deviceDesign, accentHex]);
 
   const setPosLocked = (locked: boolean) => {
     setScreenLocked(locked);
@@ -3487,9 +3513,12 @@ export function PosTerminalView({
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col print:block print:min-h-0 print:bg-white">
+    <div
+      ref={posRootRef}
+      className="min-h-screen bg-slate-50 text-slate-900 flex flex-col print:block print:min-h-0 print:bg-white"
+    >
       {/* Barra superior clara del Punto de Venta */}
-      <header className="bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden sm:sticky sm:top-0 z-30">
+      <header className="pos-mica-header bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3 print:hidden sm:sticky sm:top-0 z-30">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <button
             type="button"
@@ -3806,7 +3835,7 @@ export function PosTerminalView({
               : 'lg:col-span-7'
           } ${localPrefs.cartPosition === 'left' ? 'lg:order-2' : 'lg:order-1'} space-y-4`}
         >
-          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="pos-mica-surface bg-white border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="relative flex items-center gap-2">
               <div className="relative flex-1">
                 <Barcode className="w-4 h-4 text-emerald-600 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -3822,7 +3851,7 @@ export function PosTerminalView({
                       ? 'Escanea o escribe y presiona Enter...'
                       : 'Escanea código de barras o escribe palabras (ej: shampoo romero)...'
                   }
-                  className="w-full pl-10 pr-24 py-3 text-sm bg-slate-50 text-slate-900 placeholder-slate-400 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
+                  className="pos-mica-search-input w-full pl-10 pr-24 py-3 text-sm bg-slate-50 text-slate-900 placeholder-slate-400 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
                 />
                 {searchingServer && (
                   <span className="absolute right-9 top-1/2 -translate-y-1/2 text-[11px] text-emerald-600 font-medium">
@@ -3883,9 +3912,10 @@ export function PosTerminalView({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="pos-aurora-cat-tabs flex items-center gap-1.5 overflow-x-auto pb-1">
               <button
                 type="button"
+                data-active={selectedCategoryId === 'all' ? 'true' : undefined}
                 onClick={() => setSelectedCategoryId('all')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedCategoryId === 'all'
@@ -3898,6 +3928,8 @@ export function PosTerminalView({
               <button
                 ref={favTabBtnRef}
                 type="button"
+                data-active={selectedCategoryId === '__favorites__' ? 'true' : undefined}
+                data-tab-tone="fav"
                 onClick={() => setSelectedCategoryId('__favorites__')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedCategoryId === '__favorites__'
@@ -3916,6 +3948,8 @@ export function PosTerminalView({
               </button>
               <button
                 type="button"
+                data-active={selectedCategoryId === '__offers__' ? 'true' : undefined}
+                data-tab-tone="offer"
                 onClick={() => setSelectedCategoryId('__offers__')}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedCategoryId === '__offers__'
@@ -3932,6 +3966,8 @@ export function PosTerminalView({
               </button>
               <button
                 type="button"
+                data-active={selectedCategoryId === '__unassigned__' ? 'true' : undefined}
+                data-tab-tone="other"
                 onClick={() => setSelectedCategoryId('__unassigned__')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   selectedCategoryId === '__unassigned__'
@@ -3944,6 +3980,7 @@ export function PosTerminalView({
               {branchPacks.length > 0 && (
                 <button
                   type="button"
+                  data-active={selectedCategoryId === '__packs__' ? 'true' : undefined}
                   onClick={() => setSelectedCategoryId('__packs__')}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     selectedCategoryId === '__packs__'
@@ -3957,7 +3994,7 @@ export function PosTerminalView({
             </div>
 
             {localPrefs.showRecentProducts && recentCatalogItems.length > 0 && !effectiveSearchQuery.trim() && (
-              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto">
+              <div className="pos-aurora-recents pt-2 border-t pos-mica-divider border-slate-100 flex items-center gap-1.5 overflow-x-auto">
                 <span className="text-[11px] text-slate-400 font-medium shrink-0 mr-1">Recientes:</span>
                 {recentCatalogItems.map(({ product, effSalePrice, effWholesale, stock }) => (
                   <button
@@ -3978,7 +4015,7 @@ export function PosTerminalView({
           </div>
 
           {filteredCatalog.length === 0 && filteredPacks.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
+            <div className="pos-mica-surface bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
               {selectedCategoryId === '__favorites__' ? (
                 <>
                   <Star className="w-8 h-8 text-amber-300 mx-auto" />
@@ -4026,7 +4063,7 @@ export function PosTerminalView({
               )}
             </div>
           ) : localPrefs.catalogViewMode === 'list' ? (
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
+            <div className="pos-mica-surface bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-100">
               {filteredPacks.map(({ pack, availableStock }) => {
                 const outOfStock = availableStock <= 0 && !companySettings.allowNegativeStock;
                 const displayPrice =
@@ -4174,8 +4211,10 @@ export function PosTerminalView({
                   <button
                     key={`pack_${pack.id}`}
                     type="button"
+                    data-in-cart={packQtyInCart > 0 ? 'true' : undefined}
+                    data-out-of-stock={outOfStock ? 'true' : undefined}
                     onClick={() => addPackToCart(pack, availableStock, { fromCatalog: true })}
-                    className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
+                    className={`pos-mica-card-pack relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-60 hover:border-slate-300'
                         : packQtyInCart > 0
@@ -4199,7 +4238,7 @@ export function PosTerminalView({
                     )}
                     <div className="space-y-1.5 w-full">
                       <div
-                        className={`w-full ${packImgHeight} rounded-lg bg-indigo-50/70 border border-dashed border-indigo-300 flex flex-col items-center justify-center gap-1 text-indigo-500`}
+                        className={`pos-aurora-thumb-placeholder w-full ${packImgHeight} rounded-lg bg-indigo-50/70 border border-dashed border-indigo-300 flex flex-col items-center justify-center gap-1 text-indigo-500`}
                       >
                         <Package className={posCardSize === 'compact' ? 'w-7 h-7' : 'w-9 h-9'} />
                         <span className="text-[10px] font-bold uppercase tracking-wider">
@@ -4220,7 +4259,7 @@ export function PosTerminalView({
 
                     <div className="w-full space-y-2 pt-1">
                       <p
-                        className={`font-mono tabular-nums font-bold text-indigo-700 ${
+                        className={`pos-aurora-price font-mono tabular-nums font-bold text-indigo-700 ${
                           posCardSize === 'compact'
                             ? 'text-sm'
                             : posCardSize === 'standard'
@@ -4232,7 +4271,7 @@ export function PosTerminalView({
                       </p>
                       <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono">
                         <span
-                          className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
+                          className={`pos-aurora-stock-pill py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
                             availableStock < 0 || outOfStock
                               ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
                               : availableStock <= 0
@@ -4243,7 +4282,7 @@ export function PosTerminalView({
                           <Package className="w-3 h-3 shrink-0" />
                           {availableStock}
                         </span>
-                        <span className="py-1 px-1.5 rounded border border-indigo-200 bg-indigo-50/60 text-indigo-700 inline-flex items-center justify-center gap-1 truncate">
+                        <span className="pos-aurora-unit-pill py-1 px-1.5 rounded border border-indigo-200 bg-indigo-50/60 text-indigo-700 inline-flex items-center justify-center gap-1 truncate">
                           <Tag className="w-3 h-3 shrink-0" />
                           PACK
                         </span>
@@ -4274,6 +4313,8 @@ export function PosTerminalView({
                     key={product.id}
                     role="button"
                     tabIndex={0}
+                    data-in-cart={qtyInCart > 0 ? 'true' : undefined}
+                    data-out-of-stock={outOfStock ? 'true' : undefined}
                     onClick={() =>
                       addProductToCart(product, effSalePrice, stock, effWholesale, undefined, {
                         fromCatalog: true,
@@ -4287,7 +4328,7 @@ export function PosTerminalView({
                         });
                       }
                     }}
-                    className={`relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
+                    className={`pos-mica-card relative group text-center ${cardPad} rounded-xl border transition-all duration-150 flex flex-col justify-between cursor-pointer active:scale-[0.97] ${
                       outOfStock
                         ? 'bg-slate-50 border-slate-200 opacity-65 hover:border-slate-300'
                         : qtyInCart > 0
@@ -4320,7 +4361,7 @@ export function PosTerminalView({
                       type="button"
                       onClick={(e) => void handleToggleFavorite(e, product)}
                       title={fav ? 'Quitar de la pestaña Favoritos' : 'Enviar a la pestaña Favoritos'}
-                      className={`absolute top-2 right-2 z-10 p-1 rounded-md border transition-transform duration-150 cursor-pointer active:scale-90 ${
+                      className={`pos-aurora-fav-btn absolute top-2 right-2 z-10 p-1 rounded-md border transition-transform duration-150 cursor-pointer active:scale-90 ${
                         fav
                           ? 'bg-amber-50 border-amber-300 text-amber-500'
                           : 'bg-white/90 border-slate-200 text-slate-400 opacity-75 group-hover:opacity-100 hover:text-amber-500'
@@ -4354,7 +4395,7 @@ export function PosTerminalView({
 
                     <div className="w-full space-y-2 pt-1">
                       <p
-                        className={`font-mono tabular-nums font-bold ${
+                        className={`pos-aurora-price font-mono tabular-nums font-bold ${
                           isWholesaleCustomer && effWholesale > 0 ? 'text-amber-700' : 'text-indigo-700'
                         } ${
                           posCardSize === 'compact'
@@ -4369,7 +4410,7 @@ export function PosTerminalView({
                       <div className={`grid ${localPrefs.showProductStock ? 'grid-cols-2' : 'grid-cols-1'} gap-1.5 text-[11px] font-mono`}>
                         {localPrefs.showProductStock && (
                           <span
-                            className={`py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
+                            className={`pos-aurora-stock-pill py-1 px-1.5 rounded border inline-flex items-center justify-center gap-1 truncate ${
                               stock < 0 || outOfStock
                                 ? 'text-red-600 font-semibold border-red-200 bg-red-50/70'
                                 : (localPrefs.lowStockAlertEnabled
@@ -4390,7 +4431,7 @@ export function PosTerminalView({
                           </span>
                         )}
                         <span
-                          className="py-1 px-1.5 rounded border border-slate-200 bg-slate-50/70 text-slate-600 inline-flex items-center justify-center gap-1 truncate"
+                          className="pos-aurora-unit-pill py-1 px-1.5 rounded border border-slate-200 bg-slate-50/70 text-slate-600 inline-flex items-center justify-center gap-1 truncate"
                           title={hasWholesale ? `Precio mayorista: ${formatPEN(effWholesale)}` : `Unidad: ${product.unitOfMeasure || 'UND'}`}
                         >
                           <Tag className="w-3 h-3 shrink-0" />
@@ -4412,10 +4453,10 @@ export function PosTerminalView({
             posGridColumns === '5' || posGridColumns === '6'
               ? 'lg:col-span-5 xl:col-span-4'
               : 'lg:col-span-5'
-          } ${localPrefs.cartPosition === 'left' ? 'lg:order-1' : 'lg:order-2'} bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden scroll-mt-4 lg:sticky lg:top-20`}
+          } ${localPrefs.cartPosition === 'left' ? 'lg:order-1' : 'lg:order-2'} pos-mica-surface bg-white border border-slate-200 rounded-xl flex flex-col overflow-hidden scroll-mt-4 lg:sticky lg:top-20`}
         >
           {/* Cliente y Comprobante */}
-          <div className="p-4 border-b border-slate-200 space-y-3">
+          <div className="p-4 border-b pos-mica-divider border-slate-200 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
                 <ShoppingCart className="w-4 h-4 text-emerald-600" />
@@ -4473,11 +4514,12 @@ export function PosTerminalView({
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="pos-aurora-doc-tabs grid grid-cols-3 gap-1.5">
               {(['boleta', 'factura', 'ticket'] as const).map((dt) => (
                 <button
                   key={dt}
                   type="button"
+                  data-active={docType === dt ? 'true' : undefined}
                   onClick={() => {
                     docTypeManuallySetRef.current = true;
                     setDocType(dt);
@@ -4651,7 +4693,7 @@ export function PosTerminalView({
           </div>
 
           {/* Líneas del carrito */}
-          <div className="divide-y divide-slate-200 max-h-[340px] overflow-y-auto">
+          <div className="pos-aurora-ticket-scroll divide-y pos-mica-divider divide-slate-200 max-h-[340px] overflow-y-auto">
             {cart.length === 0 && cartPacks.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">
                 Escanea un código de barras o selecciona productos / packs de la izquierda.
@@ -4669,7 +4711,7 @@ export function PosTerminalView({
                 return (
                   <div
                     key={`cp_${pl.pack.id}`}
-                    className="relative p-3.5 space-y-2 bg-indigo-50/30 overflow-hidden"
+                    className="pos-aurora-ticket-pack-row relative p-3.5 space-y-2 bg-indigo-50/30 overflow-hidden"
                   >
                     {isPackFlashing && cartFlash && (
                       <span
@@ -4695,7 +4737,7 @@ export function PosTerminalView({
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white">
+                      <div className="pos-aurora-stepper inline-flex items-center border border-slate-300 rounded-lg bg-white">
                         <button
                           type="button"
                           onClick={() =>
@@ -4871,7 +4913,7 @@ export function PosTerminalView({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="inline-flex items-center border border-slate-300 rounded-lg bg-slate-50">
+                      <div className="pos-aurora-stepper inline-flex items-center border border-slate-300 rounded-lg bg-slate-50">
                         <button
                           type="button"
                           onClick={() =>
@@ -5032,7 +5074,7 @@ export function PosTerminalView({
           </div>
 
           {/* Descuentos autorizados con PIN + Totales + Botones */}
-          <div className="p-4 border-t border-slate-200 bg-slate-50 space-y-3">
+          <div className="pos-aurora-ticket-footer pos-mica-divider p-4 border-t border-slate-200 bg-slate-50 space-y-3">
             {cartTotals.discountTotal > 0 && (() => {
               const discountPct =
                 cartTotals.subtotal > 0 ? (cartTotals.discountTotal / cartTotals.subtotal) * 100 : 0;
@@ -5111,7 +5153,7 @@ export function PosTerminalView({
             </div>
 
             <div className="space-y-2 pt-1">
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="pos-aurora-quick-actions grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
                   disabled={(cart.length === 0 && cartPacks.length === 0) || processing || !canCreateSale}
@@ -5154,7 +5196,7 @@ export function PosTerminalView({
                 onClick={openCheckoutModal}
                 formatAmount={formatPEN}
                 icon={<CreditCard className="w-4 h-4 shrink-0" />}
-                className="w-full py-3.5 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl shadow-sm shadow-emerald-900/15 hover:bg-emerald-700 active:scale-[0.995] disabled:opacity-40 disabled:shadow-none cursor-pointer inline-flex items-center justify-center gap-2 transition-all"
+                className="pos-aurora-cobrar-btn w-full py-3.5 px-4 text-sm font-semibold text-white bg-emerald-600 rounded-xl shadow-sm shadow-emerald-900/15 hover:bg-emerald-700 active:scale-[0.995] disabled:opacity-40 disabled:shadow-none cursor-pointer inline-flex items-center justify-center gap-2 transition-all"
                 renderLabel={(formattedAmount) =>
                   !activeSession
                     ? 'Abre caja para cobrar'
@@ -5172,7 +5214,7 @@ export function PosTerminalView({
       {openShiftModal && activeRegister && activeBranch && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Apertura de turno · {activeRegister.code}</h2>
               <button type="button" onClick={() => setOpenShiftModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
@@ -5220,7 +5262,7 @@ export function PosTerminalView({
       {drawerMovModal && activeSession && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
                 Movimiento de efectivo · {activeSession.registerCode}
               </h2>
@@ -5233,28 +5275,30 @@ export function PosTerminalView({
               </button>
             </div>
 
-            <div className="px-6 pt-3 border-b border-slate-200 flex items-center gap-4 text-xs">
+            <div className="pos-aurora-modal-tabs px-6 py-2.5 border-b border-slate-200 flex items-center gap-2 text-xs">
               <button
                 type="button"
+                data-active={drawerMovTab === 'register' ? 'true' : undefined}
                 onClick={() => setDrawerMovTab('register')}
-                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 font-medium border transition-colors cursor-pointer rounded-lg ${
                   drawerMovTab === 'register'
-                    ? 'border-slate-900 text-slate-900'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Registrar movimiento
               </button>
               <button
                 type="button"
+                data-active={drawerMovTab === 'history' ? 'true' : undefined}
                 onClick={() => {
                   setDrawerMovTab('history');
                   void loadMyDrawerMovements();
                 }}
-                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                className={`px-3 py-1.5 font-medium border transition-colors cursor-pointer rounded-lg ${
                   drawerMovTab === 'history'
-                    ? 'border-slate-900 text-slate-900'
-                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
                 }`}
               >
                 Mis movimientos (turno)
@@ -5438,7 +5482,7 @@ export function PosTerminalView({
       {closeShiftModal && activeSession && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Arqueo y Cierre · {activeSession.registerCode}</h2>
               <button type="button" onClick={() => setCloseShiftModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
@@ -5535,7 +5579,7 @@ export function PosTerminalView({
       {checkoutModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full text-slate-900 max-h-[92vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">Procesar Cobro · {activeSeries?.series}</h2>
                 <p className="text-xs text-slate-500">{selectedCustomer.fullName} ({selectedCustomer.documentNumber})</p>
@@ -5546,7 +5590,7 @@ export function PosTerminalView({
             </div>
 
             <form onSubmit={handleConfirmSale} className="p-6 space-y-4 overflow-y-auto text-xs">
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="pos-aurora-checkout-total p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                 {advanceDepositApplied > 0 && (
                   <div className="pb-2 border-b border-slate-200 space-y-1 text-[11px]">
                     <div className="flex items-center justify-between text-slate-600">
@@ -5792,7 +5836,7 @@ export function PosTerminalView({
                 <button
                   type="submit"
                   disabled={processing || Math.abs(paymentSum - payableTotal) > 0.05 || !isOnline}
-                  className="px-5 py-2.5 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                  className="pos-aurora-checkout-confirm px-5 py-2.5 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                 >
                   {processing ? 'Registrando venta...' : 'Confirmar y emitir comprobante'}
                 </button>
@@ -5806,7 +5850,7 @@ export function PosTerminalView({
       {customerModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Nuevo cliente</h2>
               <button type="button" onClick={() => setCustomerModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
                 <X className="w-5 h-5" />
@@ -5948,7 +5992,7 @@ export function PosTerminalView({
       {holdNameModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 max-h-[90vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 {holdOrderKind === 'proforma' ? (
                   <FileText className="w-4 h-4 text-indigo-600" />
@@ -5974,7 +6018,7 @@ export function PosTerminalView({
               </button>
             </div>
             <form onSubmit={(e) => void handleHoldCurrentCart(e)} className="p-6 space-y-4 overflow-y-auto text-xs">
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="pos-aurora-modal-tabs p-1 rounded-full grid grid-cols-3 gap-1.5">
                 {[
                   { id: 'espera' as const, label: 'En Espera' },
                   { id: 'proforma' as const, label: 'Proforma / Cotiz.' },
@@ -5983,6 +6027,7 @@ export function PosTerminalView({
                   <button
                     key={opt.id}
                     type="button"
+                    data-active={holdOrderKind === opt.id ? 'true' : undefined}
                     onClick={() => {
                       setHoldOrderKind(opt.id);
                       if (opt.id === 'pedido_adelanto' && !advanceDepositInput) {
@@ -6187,7 +6232,7 @@ export function PosTerminalView({
       {heldModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full text-slate-900 max-h-[85vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
                 Pedidos en espera, Proformas y Adelantos ({activeBranch?.code})
               </h2>
@@ -6195,7 +6240,7 @@ export function PosTerminalView({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="px-6 pt-3 flex flex-wrap gap-1.5 border-b border-slate-200 pb-3">
+            <div className="pos-aurora-modal-tabs px-6 py-3 flex flex-wrap gap-1.5 border-b border-slate-200">
               {[
                 { id: 'all' as const, label: `Todos (${branchPendingOrders.length})` },
                 {
@@ -6214,6 +6259,7 @@ export function PosTerminalView({
                 <button
                   key={t.id}
                   type="button"
+                  data-active={heldListTab === t.id ? 'true' : undefined}
                   onClick={() => setHeldListTab(t.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
                     heldListTab === t.id
@@ -6372,7 +6418,7 @@ export function PosTerminalView({
       {previewHeldOrder && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
           <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
+            <div className="pos-aurora-modal-header px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-indigo-700 inline-flex items-center gap-1.5">
                 <FileText className="w-4 h-4" />
                 {previewHeldOrder.orderKind === 'pedido_adelanto'
@@ -6534,7 +6580,7 @@ export function PosTerminalView({
       {receiptSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
           <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
-            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
+            <div className="pos-aurora-modal-header px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
                 Venta registrada exitosamente
@@ -6832,7 +6878,7 @@ export function PosTerminalView({
       {pinModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-amber-600" />
                 <h2 className="text-base font-semibold text-slate-900">Autorizar Descuento con PIN</h2>
@@ -6924,7 +6970,7 @@ export function PosTerminalView({
       {offerChoicePending && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:hidden">
           <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4 text-rose-600" />
                 <h2 className="text-base font-semibold text-slate-900">

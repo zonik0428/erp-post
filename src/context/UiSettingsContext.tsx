@@ -159,6 +159,7 @@ interface UiSettingsContextValue {
   companySettings: CompanySettings;
   uiPreferences: UiPreferences;
   accent: AccentThemeTokens;
+  accentHex: string;
   sidebarTokens: (typeof SIDEBAR_CLASSES)[UiSidebarTheme];
   radiusClass: string;
   densityTokens: (typeof DENSITY_CLASSES)[UiDensity];
@@ -170,6 +171,7 @@ const UiSettingsContext = createContext<UiSettingsContextValue>({
   companySettings: { ...DEFAULT_COMPANY_SETTINGS, updatedByUid: '' },
   uiPreferences: { ...DEFAULT_UI_PREFERENCES, updatedByUid: '' },
   accent: ACCENT_TOKENS.slate,
+  accentHex: '#334155',
   sidebarTokens: SIDEBAR_CLASSES.white,
   radiusClass: RADIUS_CLASS.standard,
   densityTokens: DENSITY_CLASSES.standard,
@@ -303,6 +305,10 @@ export const UiSettingsProvider: React.FC<{
       ...companySettings,
     };
     const accent = ACCENT_TOKENS[mergedPrefs.accentColor] || ACCENT_TOKENS.slate;
+    const accentHex =
+      mergedPrefs.accentColor === 'custom'
+        ? customAccentHex
+        : PRESET_ACCENT_HEX[mergedPrefs.accentColor as Exclude<UiAccentColor, 'custom'>] || '#334155';
     const effectiveSidebarKey: UiSidebarTheme =
       mergedPrefs.sidebarTheme === 'glass_blur'
         ? 'glass_blur'
@@ -318,6 +324,7 @@ export const UiSettingsProvider: React.FC<{
       companySettings: mergedCompany,
       uiPreferences: mergedPrefs,
       accent,
+      accentHex,
       sidebarTokens,
       radiusClass,
       densityTokens,

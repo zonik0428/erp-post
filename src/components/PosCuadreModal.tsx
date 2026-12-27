@@ -466,7 +466,7 @@ export function PosCuadreModal({
         }`}
       >
         {/* Cabecera */}
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
+        <div className="pos-aurora-modal-header px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
               Cuadre de Caja {effectiveSession ? `· ${effectiveSession.registerCode}` : ''}
@@ -477,50 +477,55 @@ export function PosCuadreModal({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {effectiveSession && (
+            <div className="pos-aurora-modal-tabs p-1 rounded-full flex items-center gap-1">
+              {effectiveSession && (
+                <button
+                  type="button"
+                  data-active={tab === 'form' ? 'true' : undefined}
+                  onClick={() => {
+                    setFeedback('');
+                    setTab('form');
+                  }}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    tab === 'form'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {isClosedSession ? 'Cuadrar turno' : 'Cuadre actual'}
+                </button>
+              )}
+              {activeRecord && (
+                <button
+                  type="button"
+                  data-active={tab === 'receipt' ? 'true' : undefined}
+                  onClick={() => setTab('receipt')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                    tab === 'receipt'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  Comprobante
+                </button>
+              )}
               <button
                 type="button"
+                data-active={tab === 'history' ? 'true' : undefined}
                 onClick={() => {
-                  setFeedback('');
-                  setTab('form');
+                  setHistory(loadPosLocalCuadres(uid));
+                  setTab('history');
                 }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                  tab === 'form'
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                  tab === 'history'
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                {isClosedSession ? 'Cuadrar turno' : 'Cuadre actual'}
+                <History className="w-3.5 h-3.5" />
+                Historial ({history.length})
               </button>
-            )}
-            {activeRecord && (
-              <button
-                type="button"
-                onClick={() => setTab('receipt')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                  tab === 'receipt'
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                Comprobante
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setHistory(loadPosLocalCuadres(uid));
-                setTab('history');
-              }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
-                tab === 'history'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-              Historial ({history.length})
-            </button>
+            </div>
             <button
               type="button"
               onClick={onClose}

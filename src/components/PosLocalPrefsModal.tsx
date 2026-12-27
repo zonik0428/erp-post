@@ -37,7 +37,6 @@ import {
   type PosSortMode,
   type PosTextScale,
 } from '../lib/posLocalPrefs.ts';
-
 interface PosLocalPrefsModalProps {
   open: boolean;
   uid?: string;
@@ -266,7 +265,7 @@ export function PosLocalPrefsModal({
     <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
       <div className="bg-white rounded-xl max-w-2xl w-full max-h-[90vh] flex flex-col border border-slate-200 shadow-xl overflow-hidden">
         {/* Cabecera */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div className="pos-aurora-modal-header px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <SlidersHorizontal className="w-4 h-4 text-emerald-600 shrink-0" />
             <div className="min-w-0">
@@ -289,19 +288,20 @@ export function PosLocalPrefsModal({
         </div>
 
         {/* Pestañas */}
-        <div className="px-5 pt-2 border-b border-slate-200 flex items-center gap-1 overflow-x-auto bg-slate-50/70">
+        <div className="pos-aurora-modal-tabs px-5 py-2 border-b border-slate-200 flex items-center gap-1 overflow-x-auto bg-slate-50/70">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
               <button
                 key={t.id}
                 type="button"
+                data-active={active ? 'true' : undefined}
                 onClick={() => {
                   setTab(t.id);
                   setRecordingKey(null);
                   setIoFeedback(null);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'border-emerald-600 text-emerald-700 bg-white rounded-t-md'
                     : 'border-transparent text-slate-600 hover:text-slate-900'

@@ -215,7 +215,7 @@ export const PosAnimatedTotal: React.FC<PosAnimatedTotalProps> = ({
   return (
     <div
       key={pulseState ? `box_${pulseState.tick}` : 'box_init'}
-      className={`relative mt-2 flex justify-between items-center rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 overflow-visible transition-colors ${boxPulseClass}`}
+      className={`pos-aurora-total-box relative mt-2 flex justify-between items-center rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 overflow-visible transition-colors ${boxPulseClass}`}
     >
       <span className="text-xs font-bold tracking-wide text-emerald-950 uppercase">{label}</span>
 
@@ -236,7 +236,7 @@ export const PosAnimatedTotal: React.FC<PosAnimatedTotalProps> = ({
 
         <span
           key={pulseState ? `amt_${pulseState.tick}` : 'amt_init'}
-          className={`font-mono tabular-nums text-2xl font-bold tracking-tight text-emerald-700 origin-right ${amountPopClass}`}
+          className={`pos-aurora-total-amount font-mono tabular-nums text-2xl font-bold tracking-tight text-emerald-700 origin-right ${amountPopClass}`}
         >
           {formatAmount(displayAmount)}
         </span>

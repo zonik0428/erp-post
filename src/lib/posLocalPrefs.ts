@@ -23,6 +23,94 @@ export type PosPreferredPayment =
   | 'last';
 export type PosAutoPrintOverride = 'global' | 'on' | 'off';
 export type PosLocalPrintFormat = 'global' | '80mm' | '58mm' | 'a4';
+export type PosDesignPreset = 'classic' | 'aurora_cristal';
+export type PosBorderColorMode = 'accent' | 'custom';
+export type PosBorderWidthMode = 'thin' | 'highlight';
+export type PosMicaBlurStrength = 'subtle' | 'medium' | 'off';
+export type PosHoverColorMode = 'border' | 'custom' | 'off';
+export type PosCardShadowMode = 'soft' | 'none';
+
+export interface PosDeviceDesignConfig {
+  designPreset: PosDesignPreset;
+  borderColorMode: PosBorderColorMode;
+  customBorderHex: string;
+  borderWidthMode: PosBorderWidthMode;
+  micaBlurStrength: PosMicaBlurStrength;
+  // Color de hover/sombra separado del borde + control de rendimiento
+  hoverColorMode: PosHoverColorMode;
+  customHoverHex: string;
+  cardShadowMode: PosCardShadowMode;
+  // Ondas del fondo (mostrar/ocultar + colores)
+  showWaves: boolean;
+  waveColor1: string;
+  waveColor2: string;
+  waveColor3: string;
+  // Gradiente del botón Cobrar (y barra de scroll del Ticket)
+  cobrarGradientStart: string;
+  cobrarGradientMid: string;
+  cobrarGradientEnd: string;
+}
+
+export const DEFAULT_POS_DEVICE_DESIGN: PosDeviceDesignConfig = {
+  designPreset: 'classic',
+  borderColorMode: 'custom',
+  customBorderHex: '#6366f1',
+  borderWidthMode: 'thin',
+  micaBlurStrength: 'subtle',
+  hoverColorMode: 'custom',
+  customHoverHex: '#38bdf8',
+  cardShadowMode: 'soft',
+  showWaves: true,
+  waveColor1: '#60a5fa',
+  waveColor2: '#a78bfa',
+  waveColor3: '#38bdf8',
+  cobrarGradientStart: '#06b6d4',
+  cobrarGradientMid: '#3b82f6',
+  cobrarGradientEnd: '#9333ea',
+};
+
+export const POS_BORDER_COLOR_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#10b981', label: 'Esmeralda' },
+  { hex: '#2563eb', label: 'Azul' },
+  { hex: '#4f46e5', label: 'Índigo' },
+  { hex: '#0ea5e9', label: 'Cielo' },
+  { hex: '#8b5cf6', label: 'Violeta' },
+  { hex: '#e11d48', label: 'Rosa' },
+  { hex: '#d97706', label: 'Ámbar' },
+  { hex: '#334155', label: 'Grafito' },
+];
+
+export const POS_COBRAR_GRADIENT_PRESETS: {
+  id: string;
+  label: string;
+  start: string;
+  mid: string;
+  end: string;
+}[] = [
+  { id: 'aurora', label: 'Aurora', start: '#06b6d4', mid: '#3b82f6', end: '#9333ea' },
+  { id: 'emerald', label: 'Esmeralda', start: '#10b981', mid: '#06b6d4', end: '#2563eb' },
+  { id: 'sunset', label: 'Coral', start: '#f59e0b', mid: '#f97316', end: '#e11d48' },
+  { id: 'berry', label: 'Fucsia', start: '#6366f1', mid: '#a855f7', end: '#ec4899' },
+  { id: 'electric', label: 'Azul', start: '#0ea5e9', mid: '#2563eb', end: '#4f46e5' },
+];
+
+export const POS_WAVE_COLOR_PRESETS: {
+  id: string;
+  label: string;
+  c1: string;
+  c2: string;
+  c3: string;
+}[] = [
+  { id: 'aurora', label: 'Aurora', c1: '#60a5fa', c2: '#a78bfa', c3: '#38bdf8' },
+  { id: 'mint', label: 'Menta', c1: '#34d399', c2: '#38bdf8', c3: '#818cf8' },
+  { id: 'rose', label: 'Rosa', c1: '#f472b6', c2: '#c084fc', c3: '#60a5fa' },
+  { id: 'amber', label: 'Cálido', c1: '#fbbf24', c2: '#fb7185', c3: '#a78bfa' },
+];
+
+export function normalizePosHexColor(value: unknown, fallback = '#2563eb'): string {
+  const clean = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return /^#[0-9a-f]{6}$/.test(clean) ? clean : fallback;
+}
 
 export interface PosShortcutsConfig {
   focusSearch: string;
@@ -44,6 +132,11 @@ export interface PosLocalPrefs {
   cartPosition: PosCartPosition;
   textScale: PosTextScale;
   initialCategoryTab: PosInitialCategoryTab;
+  designPreset: PosDesignPreset;
+  borderColorMode: PosBorderColorMode;
+  customBorderHex: string;
+  borderWidthMode: PosBorderWidthMode;
+  micaBlurStrength: PosMicaBlurStrength;
 
   // 2. Rapidez de atención y flujo de venta
   afterSelectBehavior: PosAfterSelectBehavior;
@@ -99,6 +192,11 @@ export const DEFAULT_POS_LOCAL_PREFS: PosLocalPrefs = {
   cartPosition: 'right',
   textScale: 'normal',
   initialCategoryTab: 'all',
+  designPreset: 'classic',
+  borderColorMode: 'accent',
+  customBorderHex: '#2563eb',
+  borderWidthMode: 'thin',
+  micaBlurStrength: 'subtle',
 
   afterSelectBehavior: 'refocus_select',
   searchMode: 'instant',
@@ -190,6 +288,16 @@ export function sanitizePosLocalPrefs(raw: unknown): PosLocalPrefs {
     )
       ? (src.initialCategoryTab as PosInitialCategoryTab)
       : 'all',
+    designPreset:
+      src.designPreset === 'aurora_cristal' || src.designPreset === 'mica_bento'
+        ? 'aurora_cristal'
+        : 'classic',
+    borderColorMode: src.borderColorMode === 'custom' ? 'custom' : 'accent',
+    customBorderHex: normalizePosHexColor(src.customBorderHex, '#6366f1'),
+    borderWidthMode: src.borderWidthMode === 'highlight' ? 'highlight' : 'thin',
+    micaBlurStrength: ['subtle', 'medium', 'off'].includes(String(src.micaBlurStrength))
+      ? (src.micaBlurStrength as PosMicaBlurStrength)
+      : 'subtle',
 
     afterSelectBehavior: ['refocus_select', 'refocus_clear', 'stay', 'focus_qty'].includes(
       String(src.afterSelectBehavior)
@@ -278,13 +386,208 @@ export function loadPosLocalPrefs(uid: string | undefined): PosLocalPrefs {
   }
 }
 
+const PREFS_UPDATED_EVENT = 'erp:pos-local-prefs-updated';
+const DEVICE_DESIGN_KEY = 'erp_pos_device_design_v1';
+const DEVICE_DESIGN_UPDATED_EVENT = 'erp:pos-device-design-updated';
+
+export function sanitizePosDeviceDesign(raw: unknown): PosDeviceDesignConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const d = DEFAULT_POS_DEVICE_DESIGN;
+  return {
+    designPreset:
+      src.designPreset === 'aurora_cristal' || src.designPreset === 'mica_bento'
+        ? 'aurora_cristal'
+        : 'classic',
+    borderColorMode: src.borderColorMode === 'accent' ? 'accent' : 'custom',
+    customBorderHex: normalizePosHexColor(src.customBorderHex, d.customBorderHex),
+    borderWidthMode: src.borderWidthMode === 'highlight' ? 'highlight' : 'thin',
+    micaBlurStrength: ['subtle', 'medium', 'off'].includes(String(src.micaBlurStrength))
+      ? (src.micaBlurStrength as PosMicaBlurStrength)
+      : d.micaBlurStrength,
+    hoverColorMode: ['border', 'custom', 'off'].includes(String(src.hoverColorMode))
+      ? (src.hoverColorMode as PosHoverColorMode)
+      : d.hoverColorMode,
+    customHoverHex: normalizePosHexColor(src.customHoverHex, d.customHoverHex),
+    cardShadowMode: src.cardShadowMode === 'none' ? 'none' : 'soft',
+    showWaves: typeof src.showWaves === 'boolean' ? src.showWaves : d.showWaves,
+    waveColor1: normalizePosHexColor(src.waveColor1, d.waveColor1),
+    waveColor2: normalizePosHexColor(src.waveColor2, d.waveColor2),
+    waveColor3: normalizePosHexColor(src.waveColor3, d.waveColor3),
+    cobrarGradientStart: normalizePosHexColor(src.cobrarGradientStart, d.cobrarGradientStart),
+    cobrarGradientMid: normalizePosHexColor(src.cobrarGradientMid, d.cobrarGradientMid),
+    cobrarGradientEnd: normalizePosHexColor(src.cobrarGradientEnd, d.cobrarGradientEnd),
+  };
+}
+
+export function loadPosDeviceDesign(): PosDeviceDesignConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_POS_DEVICE_DESIGN };
+  try {
+    const raw = window.localStorage.getItem(DEVICE_DESIGN_KEY);
+    if (!raw) return { ...DEFAULT_POS_DEVICE_DESIGN };
+    return sanitizePosDeviceDesign(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_POS_DEVICE_DESIGN };
+  }
+}
+
+export function savePosDeviceDesign(design: PosDeviceDesignConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DEVICE_DESIGN_KEY, JSON.stringify(design));
+    window.dispatchEvent(new CustomEvent(DEVICE_DESIGN_UPDATED_EVENT));
+  } catch {
+    // ignorar si storage está lleno o bloqueado
+  }
+}
+
+export function subscribePosDeviceDesignChanged(
+  onChange: (next: PosDeviceDesignConfig) => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handler = () => onChange(loadPosDeviceDesign());
+  const storageHandler = (event: StorageEvent) => {
+    if (event.key === DEVICE_DESIGN_KEY) onChange(loadPosDeviceDesign());
+  };
+  window.addEventListener(DEVICE_DESIGN_UPDATED_EVENT, handler);
+  window.addEventListener('storage', storageHandler);
+  return () => {
+    window.removeEventListener(DEVICE_DESIGN_UPDATED_EVENT, handler);
+    window.removeEventListener('storage', storageHandler);
+  };
+}
+
+export function resolvePosBorderHex(
+  prefs: Pick<PosDeviceDesignConfig, 'borderColorMode' | 'customBorderHex'>,
+  globalAccentHex: string
+): string {
+  if (prefs.borderColorMode === 'custom') {
+    return normalizePosHexColor(prefs.customBorderHex, '#6366f1');
+  }
+  return normalizePosHexColor(globalAccentHex, '#6366f1');
+}
+
+function buildAuroraWaveDataUrl(
+  color1: string,
+  color2: string,
+  color3: string,
+  isDark: boolean
+): string {
+  const c1 = normalizePosHexColor(color1, DEFAULT_POS_DEVICE_DESIGN.waveColor1);
+  const c2 = normalizePosHexColor(color2, DEFAULT_POS_DEVICE_DESIGN.waveColor2);
+  const c3 = normalizePosHexColor(color3, DEFAULT_POS_DEVICE_DESIGN.waveColor3);
+  const o1 = isDark ? '0.24' : '0.32';
+  const o2 = isDark ? '0.22' : '0.28';
+  const o3 = isDark ? '0.20' : '0.26';
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 340" preserveAspectRatio="none">` +
+    `<defs>` +
+    `<linearGradient id="g1" x1="0" y1="0" x2="1" y2="0">` +
+    `<stop offset="0%" stop-color="${c1}" stop-opacity="${o1}"/>` +
+    `<stop offset="50%" stop-color="${c2}" stop-opacity="${o2}"/>` +
+    `<stop offset="100%" stop-color="${c3}" stop-opacity="${o1}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="g2" x1="0" y1="0" x2="1" y2="0">` +
+    `<stop offset="0%" stop-color="${c3}" stop-opacity="${o2}"/>` +
+    `<stop offset="55%" stop-color="${c1}" stop-opacity="${o3}"/>` +
+    `<stop offset="100%" stop-color="${c2}" stop-opacity="${o2}"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="g3" x1="0" y1="0" x2="1" y2="0">` +
+    `<stop offset="0%" stop-color="${c2}" stop-opacity="${o3}"/>` +
+    `<stop offset="50%" stop-color="${c3}" stop-opacity="${o1}"/>` +
+    `<stop offset="100%" stop-color="${c1}" stop-opacity="${o3}"/>` +
+    `</linearGradient>` +
+    `</defs>` +
+    `<path fill="url(#g1)" d="M0,190 C240,120 420,270 720,185 C1020,100 1210,245 1440,165 L1440,340 L0,340 Z"/>` +
+    `<path fill="url(#g2)" d="M0,235 C280,170 490,300 790,215 C1080,130 1260,260 1440,210 L1440,340 L0,340 Z"/>` +
+    `<path fill="url(#g3)" d="M0,275 C260,230 540,320 840,265 C1120,215 1290,295 1440,260 L1440,340 L0,340 Z"/>` +
+    `</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+export function applyPosDesignCssVars(
+  target: HTMLElement | null,
+  prefs: PosDeviceDesignConfig,
+  globalAccentHex: string
+): void {
+  if (!target) return;
+  const d = DEFAULT_POS_DEVICE_DESIGN;
+  const borderHex = resolvePosBorderHex(prefs, globalAccentHex);
+  const hoverHex =
+    prefs.hoverColorMode === 'custom'
+      ? normalizePosHexColor(prefs.customHoverHex, d.customHoverHex)
+      : borderHex;
+  const gStart = normalizePosHexColor(prefs.cobrarGradientStart, d.cobrarGradientStart);
+  const gMid = normalizePosHexColor(prefs.cobrarGradientMid, d.cobrarGradientMid);
+  const gEnd = normalizePosHexColor(prefs.cobrarGradientEnd, d.cobrarGradientEnd);
+  const blurPx =
+    prefs.micaBlurStrength === 'off' ? '0px' : prefs.micaBlurStrength === 'medium' ? '20px' : '12px';
+
+  target.dataset.posDesign = prefs.designPreset;
+  target.dataset.posBlur = prefs.micaBlurStrength;
+  target.dataset.posBorderWidth = prefs.borderWidthMode;
+  target.dataset.posShadow = prefs.cardShadowMode;
+  target.dataset.posHover = prefs.hoverColorMode;
+  target.dataset.posWaves = prefs.showWaves ? 'on' : 'off';
+
+  target.style.setProperty('--pos-border-hex', borderHex);
+  target.style.setProperty('--pos-hover-hex', hoverHex);
+  target.style.setProperty('--pos-mica-blur', blurPx);
+  target.style.setProperty(
+    '--pos-gradient-cobrar',
+    `linear-gradient(95deg, ${gStart} 0%, ${gMid} 48%, ${gEnd} 100%)`
+  );
+  target.style.setProperty(
+    '--pos-scrollbar-gradient',
+    `linear-gradient(180deg, ${gStart} 0%, ${gMid} 50%, ${gEnd} 100%)`
+  );
+  target.style.setProperty('--pos-scrollbar-mid', gMid);
+  if (prefs.showWaves) {
+    target.style.setProperty(
+      '--pos-wave-url-light',
+      buildAuroraWaveDataUrl(prefs.waveColor1, prefs.waveColor2, prefs.waveColor3, false)
+    );
+    target.style.setProperty(
+      '--pos-wave-url-dark',
+      buildAuroraWaveDataUrl(prefs.waveColor1, prefs.waveColor2, prefs.waveColor3, true)
+    );
+  } else {
+    target.style.setProperty('--pos-wave-url-light', 'none');
+    target.style.setProperty('--pos-wave-url-dark', 'none');
+  }
+}
+
 export function savePosLocalPrefs(uid: string | undefined, prefs: PosLocalPrefs): void {
   if (typeof window === 'undefined' || !uid) return;
   try {
     window.localStorage.setItem(`${PREFS_KEY_PREFIX}${uid}`, JSON.stringify(prefs));
+    window.dispatchEvent(new CustomEvent(PREFS_UPDATED_EVENT, { detail: { uid } }));
   } catch {
     // ignorar si storage está lleno o bloqueado
   }
+}
+
+export function subscribePosLocalPrefsChanged(
+  uid: string | undefined,
+  onChange: (next: PosLocalPrefs) => void
+): () => void {
+  if (typeof window === 'undefined' || !uid) return () => {};
+  const handler = (event: Event) => {
+    const custom = event as CustomEvent<{ uid?: string }>;
+    if (!custom.detail?.uid || custom.detail.uid === uid) {
+      onChange(loadPosLocalPrefs(uid));
+    }
+  };
+  const storageHandler = (event: StorageEvent) => {
+    if (event.key === `${PREFS_KEY_PREFIX}${uid}`) {
+      onChange(loadPosLocalPrefs(uid));
+    }
+  };
+  window.addEventListener(PREFS_UPDATED_EVENT, handler);
+  window.addEventListener('storage', storageHandler);
+  return () => {
+    window.removeEventListener(PREFS_UPDATED_EVENT, handler);
+    window.removeEventListener('storage', storageHandler);
+  };
 }
 
 export function resetPosLocalPrefs(uid: string | undefined): PosLocalPrefs {
