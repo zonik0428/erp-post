@@ -1159,7 +1159,10 @@ html.dark .pos-total-box-down {
   .pos-cobrar-btn-up,
   .pos-cobrar-btn-down,
   .pos-fav-fly-star,
-  .pos-fav-tab-bump {
+  .pos-fav-tab-bump,
+  .pos-aurora-cobrar-btn,
+  .pos-aurora-cobrar-btn::after,
+  [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
     animation: none !important;
   }
   .erp-logo-sheen-wrap::after {
@@ -1715,18 +1718,127 @@ html.dark .pos-total-box-down {
     border-color: var(--pos-card-border-hover) !important;
   }
 
-  /* Botón principal COBRAR estilo cápsula con gradiente personalizable */
+  /* Botón principal COBRAR estilo cápsula con gradiente personalizable y texto de contraste automático */
   html [data-pos-design="aurora_cristal"] .pos-aurora-cobrar-btn {
+    position: relative;
+    overflow: hidden;
     background: var(--pos-gradient-cobrar) !important;
     border-radius: 9999px !important;
-    border: 1px solid rgba(255, 255, 255, 0.28) !important;
-    color: #ffffff !important;
+    border: 1px solid var(--pos-cobrar-border, rgba(255, 255, 255, 0.28)) !important;
+    color: var(--pos-cobrar-text, #ffffff) !important;
     box-shadow: 0 10px 22px -10px rgba(79, 70, 229, 0.55) !important;
     transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), filter 120ms ease !important;
   }
   html [data-pos-design="aurora_cristal"] .pos-aurora-cobrar-btn:hover:not(:disabled) {
     filter: brightness(1.07);
     transform: translateY(-1px);
+  }
+
+  /* Animaciones ligeras en GPU cuando el botón Cobrar está listo (hay productos en el ticket) */
+  @keyframes posCobrarIdlePulse {
+    0%, 100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.022);
+    }
+  }
+  @keyframes posCobrarShimmer {
+    0% {
+      transform: translateX(-140%) skewX(-22deg);
+    }
+    55%, 100% {
+      transform: translateX(240%) skewX(-22deg);
+    }
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-cobrar-anim="pulse"]:not([data-pos-lightweight="true"]) .pos-aurora-cobrar-btn:not(:disabled) {
+    animation: posCobrarIdlePulse 1.9s ease-in-out infinite;
+    will-change: transform;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-cobrar-anim="shimmer"]:not([data-pos-lightweight="true"]) .pos-aurora-cobrar-btn:not(:disabled)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(255, 255, 255, 0.42) 50%,
+      rgba(255, 255, 255, 0) 100%
+    );
+    animation: posCobrarShimmer 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    will-change: transform;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-cobrar-anim="pulse"]:not([data-pos-lightweight="true"]) .pos-aurora-cobrar-btn:hover:not(:disabled) {
+    animation-play-state: paused;
+  }
+
+  /* Transición suave de entrada para modales POS */
+  @keyframes posAuroraModalIn {
+    0% {
+      opacity: 0;
+      transform: translateY(8px) scale(0.968);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-modal-anim="on"]:not([data-pos-lightweight="true"]) .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
+    animation: posAuroraModalIn 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform-origin: center center;
+  }
+
+  /* Micro-feedback visual al agregar productos (color del tema o desactivable) */
+  html [data-pos-design="aurora_cristal"][data-pos-item-feedback="on"] .pos-card-ring-flash {
+    border-color: var(--pos-hover-hex) !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-item-feedback="off"] .pos-card-ring-flash {
+    display: none !important;
+    animation: none !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-item-feedback="off"] .pos-badge-pop,
+  html [data-pos-design="aurora_cristal"][data-pos-item-feedback="off"] .pos-total-bump {
+    animation: none !important;
+  }
+
+  /* Pulido de contraste en textos secundarios y botones deshabilitados */
+  html [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-aurora-cobrar-btn:disabled {
+    opacity: 0.62 !important;
+    filter: saturate(0.45);
+  }
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-surface .text-slate-500,
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .fixed.inset-0:not(.pointer-events-none) .text-slate-500 {
+    color: #b5c3d9 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-surface .text-slate-400,
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .fixed.inset-0:not(.pointer-events-none) .text-slate-400 {
+    color: #9bb0cf !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-card .text-slate-500,
+  html [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-card-pack .text-slate-500 {
+    color: #475569 !important;
+  }
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-card .text-slate-500,
+  html.dark [data-pos-design="aurora_cristal"][data-pos-contrast="on"] .pos-mica-card-pack .text-slate-500 {
+    color: #cbd5e1 !important;
+  }
+
+  /* Modo ligero para equipos básicos: mantiene colores y bordes, elimina blur/sombras/animaciones continuas */
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-mica-header,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-mica-surface,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .fixed.inset-0:not(.pointer-events-none) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-mica-card,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-mica-card-pack,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-aurora-cobrar-btn,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .pos-aurora-checkout-confirm,
+  html [data-pos-design="aurora_cristal"][data-pos-lightweight="true"] .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
+    box-shadow: none !important;
+    will-change: auto !important;
   }
 
   /* TODOS LOS MODALES DEL POS (Cobrar, Espera/Proforma, Ingresos/Retiros, Cuadre, Ajustes POS, Apertura, Cierre, Cliente, PIN) */
@@ -1743,6 +1855,7 @@ html.dark .pos-total-box-down {
     background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(242, 245, 255, 0.92) 100%) !important;
     border: 1.5px solid var(--pos-surface-border) !important;
     border-radius: 1.25rem !important;
+    overflow: hidden !important;
     box-shadow:
       0 22px 50px -20px rgba(67, 56, 202, 0.36),
       inset 0 1px 0 rgba(255, 255, 255, 0.95) !important;
@@ -1750,6 +1863,7 @@ html.dark .pos-total-box-down {
   html.dark [data-pos-design="aurora_cristal"] .fixed.inset-0:not(.pointer-events-none) > div:not(.thermal-receipt-sheet) {
     background: linear-gradient(155deg, rgba(18, 27, 54, 0.95) 0%, rgba(16, 20, 46, 0.94) 100%) !important;
     border-color: var(--pos-surface-border) !important;
+    overflow: hidden !important;
     box-shadow:
       0 24px 54px -18px rgba(0, 0, 0, 0.82),
       inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
@@ -1759,10 +1873,14 @@ html.dark .pos-total-box-down {
   html [data-pos-design="aurora_cristal"] .pos-aurora-modal-header {
     background: linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(238, 242, 255, 0.72)) !important;
     border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 26%, rgba(148, 163, 184, 0.35)) !important;
+    border-top-left-radius: calc(1.25rem - 1.5px);
+    border-top-right-radius: calc(1.25rem - 1.5px);
   }
   html.dark [data-pos-design="aurora_cristal"] .pos-aurora-modal-header {
     background: linear-gradient(90deg, rgba(22, 33, 66, 0.78), rgba(28, 26, 62, 0.74)) !important;
     border-bottom-color: color-mix(in srgb, var(--pos-border-hex) 38%, rgba(148, 163, 184, 0.24)) !important;
+    border-top-left-radius: calc(1.25rem - 1.5px);
+    border-top-right-radius: calc(1.25rem - 1.5px);
   }
 
   html [data-pos-design="aurora_cristal"] .pos-aurora-modal-tabs {
@@ -1804,8 +1922,8 @@ html.dark .pos-total-box-down {
   html [data-pos-design="aurora_cristal"] .pos-aurora-checkout-confirm {
     background: var(--pos-gradient-cobrar) !important;
     border-radius: 9999px !important;
-    border: 1px solid rgba(255, 255, 255, 0.25) !important;
-    color: #ffffff !important;
+    border: 1px solid var(--pos-cobrar-border, rgba(255, 255, 255, 0.25)) !important;
+    color: var(--pos-cobrar-text, #ffffff) !important;
     box-shadow: 0 10px 22px -10px rgba(79, 70, 229, 0.55) !important;
   }
 

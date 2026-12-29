@@ -672,7 +672,7 @@ export function PosTerminalView({
   // Modal Ingreso/Retiro de Efectivo
   const [drawerMovModal, setDrawerMovModal] = useState(false);
   const [drawerMovTab, setDrawerMovTab] = useState<'register' | 'history'>('register');
-  const [drawerMovType, setDrawerMovType] = useState<CashMovementType>('income');
+  const [drawerMovType, setDrawerMovType] = useState<CashMovementType>('withdrawal');
   const [drawerMovAmount, setDrawerMovAmount] = useState('');
   const [drawerMovReason, setDrawerMovReason] = useState('');
   const [myDrawerMovements, setMyDrawerMovements] = useState<CashMovement[]>([]);
@@ -2398,9 +2398,66 @@ export function PosTerminalView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (prefsModalOpen || cuadreModalOpen || screenLocked || isSleeping) return;
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (confirmClearCartOpen) {
           e.preventDefault();
           setConfirmClearCartOpen(false);
+          return;
+        }
+        if (offerChoicePending) {
+          e.preventDefault();
+          setOfferChoicePending(null);
+          return;
+        }
+        if (pinModalOpen) {
+          e.preventDefault();
+          setPinModalOpen(false);
+          return;
+        }
+        if (customerModal) {
+          e.preventDefault();
+          if (!processing) setCustomerModal(false);
+          return;
+        }
+        if (holdNameModalOpen) {
+          e.preventDefault();
+          if (!processing) setHoldNameModalOpen(false);
+          return;
+        }
+        if (previewHeldOrder) {
+          e.preventDefault();
+          setPreviewHeldOrder(null);
+          return;
+        }
+        if (heldModalOpen) {
+          e.preventDefault();
+          setHeldModalOpen(false);
+          return;
+        }
+        if (receiptSale) {
+          e.preventDefault();
+          setReceiptSale(null);
+          setReceiptSunatDoc(null);
+          return;
+        }
+        if (checkoutModalOpen) {
+          e.preventDefault();
+          if (!processing) setCheckoutModalOpen(false);
+          return;
+        }
+        if (closeShiftModal) {
+          e.preventDefault();
+          if (!processing) setCloseShiftModal(false);
+          return;
+        }
+        if (drawerMovModal) {
+          e.preventDefault();
+          if (!processing) setDrawerMovModal(false);
+          return;
+        }
+        if (openShiftModal) {
+          e.preventDefault();
+          if (!processing) setOpenShiftModal(false);
           return;
         }
         if (calcModalOpen) {
@@ -3689,7 +3746,7 @@ export function PosTerminalView({
                 type="button"
                 onClick={() => {
                   setDrawerMovTab('register');
-                  setDrawerMovType('income');
+                  setDrawerMovType('withdrawal');
                   setDrawerMovAmount('');
                   setDrawerMovReason('');
                   setDrawerMovModal(true);
@@ -5221,7 +5278,7 @@ export function PosTerminalView({
       {/* MODAL APERTURA DE CAJA */}
       {openShiftModal && activeRegister && activeBranch && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Apertura de turno · {activeRegister.code}</h2>
               <button type="button" onClick={() => setOpenShiftModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -5489,7 +5546,7 @@ export function PosTerminalView({
       {/* MODAL CIERRE DE CAJA */}
       {closeShiftModal && activeSession && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Arqueo y Cierre · {activeSession.registerCode}</h2>
               <button type="button" onClick={() => setCloseShiftModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -5586,7 +5643,7 @@ export function PosTerminalView({
       {/* MODAL COBRO MULTI-MÉTODO */}
       {checkoutModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full text-slate-900 max-h-[92vh] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-xl w-full text-slate-900 max-h-[92vh] flex flex-col overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">Procesar Cobro · {activeSeries?.series}</h2>
@@ -5857,7 +5914,7 @@ export function PosTerminalView({
       {/* MODAL NUEVO CLIENTE */}
       {customerModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">Nuevo cliente</h2>
               <button type="button" onClick={() => setCustomerModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -5999,7 +6056,7 @@ export function PosTerminalView({
       {/* MODAL GUARDAR EN ESPERA / PROFORMA / NOTA DE PEDIDO CON ADELANTO */}
       {holdNameModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 max-h-[90vh] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full text-slate-900 max-h-[90vh] flex flex-col overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 {holdOrderKind === 'proforma' ? (
@@ -6239,7 +6296,7 @@ export function PosTerminalView({
       {/* MODAL LISTA PEDIDOS EN ESPERA, PROFORMAS Y ADELANTOS */}
       {heldModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full text-slate-900 max-h-[85vh] flex flex-col">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full text-slate-900 max-h-[85vh] flex flex-col overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
                 Pedidos en espera, Proformas y Adelantos ({activeBranch?.code})
@@ -6425,7 +6482,7 @@ export function PosTerminalView({
       {/* MODAL PREVISUALIZACIÓN E IMPRESIÓN DE PROFORMA / NOTA DE PEDIDO CON ADELANTO */}
       {previewHeldOrder && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="pos-aurora-modal-header px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-indigo-700 inline-flex items-center gap-1.5">
                 <FileText className="w-4 h-4" />
@@ -6587,7 +6644,7 @@ export function PosTerminalView({
       {/* MODAL COMPROBANTE / TICKET IMPRIMIBLE */}
       {receiptSale && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:static print:inset-auto print:bg-transparent print:p-0 print:block">
-          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
+          <div className="print-modal-card bg-white text-slate-900 rounded-xl max-w-lg w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 shadow-xl print:bg-white print:border-0 print:shadow-none print:max-w-none print:max-h-none print:overflow-visible print:rounded-none print:p-0">
             <div className="pos-aurora-modal-header px-5 py-3 border-b border-slate-200 flex items-center justify-between print:hidden">
               <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4" />
@@ -6885,7 +6942,7 @@ export function PosTerminalView({
       {/* MODAL AUTORIZACIÓN DE DESCUENTO CON PIN DE SUPERVISOR */}
       {pinModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-amber-600" />
@@ -6977,7 +7034,7 @@ export function PosTerminalView({
       {/* MODAL SELECCIÓN DE PRECIO NORMAL VS OFERTA */}
       {offerChoicePending && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 shadow-xl">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 shadow-xl overflow-hidden">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4 text-rose-600" />
@@ -7119,7 +7176,7 @@ export function PosTerminalView({
       )}
       {confirmClearCartOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white rounded-xl max-w-sm w-full p-5 border border-slate-200 shadow-xl space-y-4 text-xs">
+          <div className="bg-white rounded-xl max-w-sm w-full p-5 border border-slate-200 shadow-xl space-y-4 text-xs overflow-hidden">
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-slate-900">¿Vaciar carrito actual?</h3>
               <p className="text-slate-600">

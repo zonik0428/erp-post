@@ -716,7 +716,12 @@ service cloud.firestore {
           'waveColor3',
           'cobrarGradientStart',
           'cobrarGradientMid',
-          'cobrarGradientEnd'
+          'cobrarGradientEnd',
+          'cobrarIdleAnimation',
+          'modalEntranceAnim',
+          'lightweightMode',
+          'contrastPolish',
+          'itemAddedFeedback'
         ]) &&
         cfg.designPreset in ['classic', 'aurora_cristal'] &&
         cfg.borderColorMode in ['accent', 'custom'] &&
@@ -732,7 +737,12 @@ service cloud.firestore {
         cfg.waveColor3 is string && cfg.waveColor3.matches('^#[0-9a-fA-F]{6}$') &&
         cfg.cobrarGradientStart is string && cfg.cobrarGradientStart.matches('^#[0-9a-fA-F]{6}$') &&
         cfg.cobrarGradientMid is string && cfg.cobrarGradientMid.matches('^#[0-9a-fA-F]{6}$') &&
-        cfg.cobrarGradientEnd is string && cfg.cobrarGradientEnd.matches('^#[0-9a-fA-F]{6}$');
+        cfg.cobrarGradientEnd is string && cfg.cobrarGradientEnd.matches('^#[0-9a-fA-F]{6}$') &&
+        (!('cobrarIdleAnimation' in cfg) || cfg.cobrarIdleAnimation in ['none', 'pulse', 'shimmer']) &&
+        (!('modalEntranceAnim' in cfg) || cfg.modalEntranceAnim is bool) &&
+        (!('lightweightMode' in cfg) || cfg.lightweightMode is bool) &&
+        (!('contrastPolish' in cfg) || cfg.contrastPolish is bool) &&
+        (!('itemAddedFeedback' in cfg) || cfg.itemAddedFeedback is bool);
     }
 
     function isValidPublicLoginBranding(data) {

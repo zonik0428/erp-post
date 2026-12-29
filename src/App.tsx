@@ -1991,6 +1991,66 @@ function ErpWorkspace() {
     comprasRefreshTick,
   ]);
 
+  // Permitir cerrar con la tecla Esc cualquier ventana modal visible que tenga botón X para salir
+  useEffect(() => {
+    if (isSleeping) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const overlays = Array.from(document.querySelectorAll<HTMLElement>('.fixed.inset-0')).filter(
+        (el) => {
+          if (el.classList.contains('pointer-events-none')) return false;
+          if (el.getAttribute('aria-hidden') === 'true') return false;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') {
+            return false;
+          }
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        }
+      );
+      if (overlays.length === 0) return;
+
+      // Elegir la ventana modal superior (mayor z-index, o última en el DOM)
+      const ranked = overlays
+        .map((el, idx) => {
+          const zRaw = window.getComputedStyle(el).zIndex;
+          const z = Number.isFinite(Number(zRaw)) ? Number(zRaw) : 0;
+          return { el, idx, z };
+        })
+        .sort((a, b) => (b.z !== a.z ? b.z - a.z : b.idx - a.idx));
+
+      const topModal = ranked[0]?.el;
+      if (!topModal) return;
+
+      const isUsableButton = (btn: HTMLButtonElement) => {
+        if (btn.disabled) return false;
+        const rect = btn.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+
+      const closeByLabel = Array.from(
+        topModal.querySelectorAll<HTMLButtonElement>('button[aria-label^="Cerrar" i]')
+      ).find(isUsableButton);
+
+      const closeByIcon = Array.from(topModal.querySelectorAll<HTMLButtonElement>('button')).find(
+        (btn) => {
+          if (!isUsableButton(btn)) return false;
+          if (!btn.querySelector('svg.lucide-x')) return false;
+          const text = (btn.textContent || '').trim();
+          return text === '';
+        }
+      );
+
+      const targetBtn = closeByLabel || closeByIcon;
+      if (targetBtn) {
+        e.preventDefault();
+        targetBtn.click();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isSleeping]);
+
   const handleQuickToggleTheme = (nextMode: 'light' | 'dark') => {
     setQuickThemeOverride(nextMode);
     try {

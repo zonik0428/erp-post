@@ -4264,6 +4264,11 @@ export async function saveUiPreferences(params: {
     cobrarGradientStart: cleanPosDesign.cobrarGradientStart,
     cobrarGradientMid: cleanPosDesign.cobrarGradientMid,
     cobrarGradientEnd: cleanPosDesign.cobrarGradientEnd,
+    cobrarIdleAnimation: cleanPosDesign.cobrarIdleAnimation,
+    modalEntranceAnim: cleanPosDesign.modalEntranceAnim,
+    lightweightMode: cleanPosDesign.lightweightMode,
+    contrastPolish: cleanPosDesign.contrastPolish,
+    itemAddedFeedback: cleanPosDesign.itemAddedFeedback,
   };
   const loginDesign = normalizeLoginDesign(params.prefs.loginDesign);
   const cleanLoginUrl = (val: unknown): string => {

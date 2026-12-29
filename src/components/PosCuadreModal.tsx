@@ -267,6 +267,18 @@ export function PosCuadreModal({
   }, [open, session?.id, uid]);
 
   useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
     if (!open || tab !== 'receipt' || typeof document === 'undefined') return;
     const styleId = 'erp-pos-cuadre-print-page-rule';
     let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;

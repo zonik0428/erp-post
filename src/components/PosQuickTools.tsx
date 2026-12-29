@@ -64,7 +64,7 @@ export function PosQuickCalculatorModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/40 flex items-center justify-center p-4 print:hidden">
       <div className="bg-white rounded-xl max-w-sm w-full border border-slate-200 shadow-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+        <div className="pos-aurora-modal-header px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
             <Calculator className="w-4 h-4 text-emerald-600" />
             Calculadora rápida
@@ -78,7 +78,7 @@ export function PosQuickCalculatorModal({
           </button>
         </div>
 
-        <div className="px-3 pt-2 border-b border-slate-200 flex gap-1 bg-slate-50">
+        <div className="pos-aurora-modal-tabs px-3 pt-2 border-b border-slate-200 flex gap-1 bg-slate-50">
           {[
             { id: 'calc' as const, label: 'Básica' },
             { id: 'bills' as const, label: 'Conteo billetes' },
@@ -87,6 +87,7 @@ export function PosQuickCalculatorModal({
             <button
               key={t.id}
               type="button"
+              data-active={tab === t.id ? 'true' : undefined}
               onClick={() => setTab(t.id)}
               className={`px-3 py-1.5 text-xs font-medium border-b-2 cursor-pointer whitespace-nowrap ${
                 tab === t.id
@@ -354,7 +355,7 @@ export function PosShortcutsHelpModal({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/45 flex items-center justify-center p-4 print:hidden">
       <div className="bg-white rounded-xl max-w-md w-full border border-slate-200 shadow-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
+        <div className="pos-aurora-modal-header px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-900 inline-flex items-center gap-1.5">
             <Keyboard className="w-4 h-4 text-emerald-600" />
             Atajos de teclado del POS

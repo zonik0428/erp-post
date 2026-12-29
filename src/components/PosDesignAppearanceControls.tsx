@@ -1,17 +1,21 @@
 import React, { useEffect, useRef } from 'react';
 import {
   Check,
+  Contrast,
   CreditCard,
   Eye,
   EyeOff,
   Gauge,
+  Layers,
   Monitor,
   MousePointerClick,
   Package,
   Palette,
   Sparkles,
   Star,
+  Wand2,
   Waves,
+  Zap,
 } from 'lucide-react';
 import {
   applyPosDesignCssVars,
@@ -19,11 +23,14 @@ import {
   normalizePosHexColor,
   POS_BORDER_COLOR_PRESETS,
   POS_COBRAR_GRADIENT_PRESETS,
+  POS_THEME_PRESETS,
   POS_WAVE_COLOR_PRESETS,
   resolvePosBorderHex,
+  resolvePosCobrarTextColor,
   type PosBorderColorMode,
   type PosBorderWidthMode,
   type PosCardShadowMode,
+  type PosCobrarIdleAnimation,
   type PosDesignPreset,
   type PosDeviceDesignConfig,
   type PosHoverColorMode,
@@ -62,6 +69,13 @@ const WAVE_PRESET_CLASS_BY_ID: Record<string, string> = {
   mint: 'bg-gradient-to-r from-[#34d399] via-[#38bdf8] to-[#818cf8]',
   rose: 'bg-gradient-to-r from-[#f472b6] via-[#c084fc] to-[#60a5fa]',
   amber: 'bg-gradient-to-r from-[#fbbf24] via-[#fb7185] to-[#a78bfa]',
+};
+
+const THEME_PALETTE_CLASS_BY_ID: Record<string, string> = {
+  aurora: 'bg-gradient-to-r from-[#06b6d4] via-[#3b82f6] to-[#9333ea]',
+  zafiro: 'bg-gradient-to-r from-[#0ea5e9] via-[#2563eb] to-[#4f46e5]',
+  esmeralda: 'bg-gradient-to-r from-[#10b981] via-[#06b6d4] to-[#2563eb]',
+  grafito: 'bg-gradient-to-r from-[#334155] via-[#475569] to-[#0f172a]',
 };
 
 export function PosDesignAppearanceControls({
@@ -172,6 +186,72 @@ export function PosDesignAppearanceControls({
                   }`}
                 >
                   {opt.description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Paletas rápidas de un clic */}
+      <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+            <Wand2 className="w-3.5 h-3.5 text-slate-600" />
+            <span>Paletas rápidas predefinidas</span>
+          </div>
+          <span className="text-[10.5px] text-slate-500">
+            Un clic aplica borde, hover, ondas y botón Cobrar
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {POS_THEME_PRESETS.map((palette) => {
+            const isSelected =
+              isAurora &&
+              design.borderColorMode === 'custom' &&
+              normalizePosHexColor(design.customBorderHex, '') === palette.customBorderHex &&
+              normalizePosHexColor(design.cobrarGradientStart, '') === palette.cobrarGradientStart &&
+              normalizePosHexColor(design.cobrarGradientEnd, '') === palette.cobrarGradientEnd;
+            return (
+              <button
+                key={palette.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => {
+                  if (disabled) return;
+                  onChange({
+                    ...design,
+                    designPreset: 'aurora_cristal',
+                    borderColorMode: 'custom',
+                    customBorderHex: palette.customBorderHex,
+                    hoverColorMode: 'custom',
+                    customHoverHex: palette.customHoverHex,
+                    waveColor1: palette.waveColor1,
+                    waveColor2: palette.waveColor2,
+                    waveColor3: palette.waveColor3,
+                    cobrarGradientStart: palette.cobrarGradientStart,
+                    cobrarGradientMid: palette.cobrarGradientMid,
+                    cobrarGradientEnd: palette.cobrarGradientEnd,
+                  });
+                }}
+                className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                  isSelected
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                    : 'bg-white text-slate-800 border-slate-200 hover:border-slate-400'
+                }`}
+              >
+                <div
+                  className={`h-2.5 w-full rounded-full mb-2 border border-white/50 ${
+                    THEME_PALETTE_CLASS_BY_ID[palette.id] || 'bg-indigo-500'
+                  }`}
+                />
+                <p className="text-xs font-semibold leading-tight">{palette.label}</p>
+                <p
+                  className={`text-[10px] mt-0.5 leading-tight ${
+                    isSelected ? 'text-slate-300' : 'text-slate-500'
+                  }`}
+                >
+                  {palette.description}
                 </p>
               </button>
             );
@@ -677,6 +757,181 @@ export function PosDesignAppearanceControls({
             Oculta las ondas para un fondo limpio y degradado, o ajusta los 3 tonos para combinar
             con la marca de tu tienda.
           </p>
+        </div>
+      </div>
+
+      {/* Animación del botón Cobrar, Transiciones, Contraste y Modo Ligero */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Animación Cobrar cuando hay productos */}
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Sparkles className="w-3.5 h-3.5 text-slate-600" />
+              <span>Animación del botón Cobrar (con productos)</span>
+            </div>
+            {design.lightweightMode && isAurora && (
+              <span className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                Pausada en Modo ligero
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-xs">
+            {(
+              [
+                { id: 'none', label: 'Ninguna' },
+                { id: 'pulse', label: 'Pulso suave' },
+                { id: 'shimmer', label: 'Brillo deslizante' },
+              ] as { id: PosCobrarIdleAnimation; label: string }[]
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled || !isAurora}
+                onClick={() => update('cobrarIdleAnimation', opt.id)}
+                className={`py-2 px-2 rounded-lg border font-medium cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                  design.cobrarIdleAnimation === opt.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-[10.5px] text-slate-500 leading-snug">
+            Se activa únicamente cuando el ticket tiene al menos un producto y la caja está lista
+            para cobrar. Usa animaciones suaves en GPU (mira la vista previa abajo).
+          </p>
+          <p className="text-[10.5px] text-slate-500">
+            Color de texto calculado en Cobrar:{' '}
+            <span className="font-mono font-semibold text-slate-800">
+              {design.contrastPolish
+                ? resolvePosCobrarTextColor(
+                    design.cobrarGradientStart,
+                    design.cobrarGradientMid,
+                    design.cobrarGradientEnd
+                  ) === '#0f172a'
+                  ? 'Oscuro automático (alto contraste)'
+                  : 'Blanco automático (alto contraste)'
+                : 'Blanco fijo'}
+            </span>
+          </p>
+        </div>
+
+        {/* Experiencia, Contraste y Modo ligero */}
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+            <Layers className="w-3.5 h-3.5 text-slate-600" />
+            <span>Experiencia, contraste y rendimiento</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <button
+              type="button"
+              disabled={disabled || !isAurora}
+              onClick={() => update('modalEntranceAnim', !design.modalEntranceAnim)}
+              className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                design.modalEntranceAnim
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 font-semibold text-[11px]">
+                <span>Entrada suave de modales</span>
+                <span className="text-[10px] font-mono opacity-80">
+                  {design.modalEntranceAnim ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p
+                className={`text-[10px] mt-0.5 leading-snug ${
+                  design.modalEntranceAnim ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Zoom y aparición ligera al abrir Cobrar o Cuadre.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled || !isAurora}
+              onClick={() => update('itemAddedFeedback', !design.itemAddedFeedback)}
+              className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                design.itemAddedFeedback
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 font-semibold text-[11px]">
+                <span>Destello al agregar</span>
+                <span className="text-[10px] font-mono opacity-80">
+                  {design.itemAddedFeedback ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p
+                className={`text-[10px] mt-0.5 leading-snug ${
+                  design.itemAddedFeedback ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Flash en el borde de la tarjeta y rebote en total.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled || !isAurora}
+              onClick={() => update('contrastPolish', !design.contrastPolish)}
+              className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                design.contrastPolish
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 font-semibold text-[11px]">
+                <span className="inline-flex items-center gap-1">
+                  <Contrast className="w-3 h-3" />
+                  Pulido de contraste
+                </span>
+                <span className="text-[10px] font-mono opacity-80">
+                  {design.contrastPolish ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p
+                className={`text-[10px] mt-0.5 leading-snug ${
+                  design.contrastPolish ? 'text-slate-300' : 'text-slate-500'
+                }`}
+              >
+                Auto-ajusta texto en Cobrar y textos en oscuro.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled || !isAurora}
+              onClick={() => update('lightweightMode', !design.lightweightMode)}
+              className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                design.lightweightMode
+                  ? 'bg-amber-600 text-white border-amber-700'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 font-semibold text-[11px]">
+                <span className="inline-flex items-center gap-1">
+                  <Zap className="w-3 h-3" />
+                  Modo ligero (PC básica)
+                </span>
+                <span className="text-[10px] font-mono opacity-80">
+                  {design.lightweightMode ? 'ON' : 'OFF'}
+                </span>
+              </div>
+              <p
+                className={`text-[10px] mt-0.5 leading-snug ${
+                  design.lightweightMode ? 'text-amber-50' : 'text-slate-500'
+                }`}
+              >
+                Desactiva blur, sombras y animaciones continuas.
+              </p>
+            </button>
+          </div>
         </div>
       </div>
 

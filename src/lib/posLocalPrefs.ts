@@ -29,6 +29,7 @@ export type PosBorderWidthMode = 'thin' | 'highlight';
 export type PosMicaBlurStrength = 'subtle' | 'medium' | 'off';
 export type PosHoverColorMode = 'border' | 'custom' | 'off';
 export type PosCardShadowMode = 'soft' | 'none';
+export type PosCobrarIdleAnimation = 'none' | 'pulse' | 'shimmer';
 
 export interface PosDeviceDesignConfig {
   designPreset: PosDesignPreset;
@@ -49,6 +50,12 @@ export interface PosDeviceDesignConfig {
   cobrarGradientStart: string;
   cobrarGradientMid: string;
   cobrarGradientEnd: string;
+  // Mejoras configurables (animación Cobrar, transición modales, modo ligero, contraste y micro-feedback)
+  cobrarIdleAnimation: PosCobrarIdleAnimation;
+  modalEntranceAnim: boolean;
+  lightweightMode: boolean;
+  contrastPolish: boolean;
+  itemAddedFeedback: boolean;
 }
 
 export const DEFAULT_POS_DEVICE_DESIGN: PosDeviceDesignConfig = {
@@ -67,7 +74,81 @@ export const DEFAULT_POS_DEVICE_DESIGN: PosDeviceDesignConfig = {
   cobrarGradientStart: '#06b6d4',
   cobrarGradientMid: '#3b82f6',
   cobrarGradientEnd: '#9333ea',
+  cobrarIdleAnimation: 'none',
+  modalEntranceAnim: true,
+  lightweightMode: false,
+  contrastPolish: true,
+  itemAddedFeedback: true,
 };
+
+export interface PosThemePalettePreset {
+  id: 'aurora' | 'zafiro' | 'esmeralda' | 'grafito';
+  label: string;
+  description: string;
+  customBorderHex: string;
+  customHoverHex: string;
+  waveColor1: string;
+  waveColor2: string;
+  waveColor3: string;
+  cobrarGradientStart: string;
+  cobrarGradientMid: string;
+  cobrarGradientEnd: string;
+}
+
+export const POS_THEME_PRESETS: PosThemePalettePreset[] = [
+  {
+    id: 'aurora',
+    label: 'Aurora',
+    description: 'Índigo, celeste y violeta',
+    customBorderHex: '#6366f1',
+    customHoverHex: '#38bdf8',
+    waveColor1: '#60a5fa',
+    waveColor2: '#a78bfa',
+    waveColor3: '#38bdf8',
+    cobrarGradientStart: '#06b6d4',
+    cobrarGradientMid: '#3b82f6',
+    cobrarGradientEnd: '#9333ea',
+  },
+  {
+    id: 'zafiro',
+    label: 'Zafiro',
+    description: 'Azul eléctrico y cielo',
+    customBorderHex: '#2563eb',
+    customHoverHex: '#0ea5e9',
+    waveColor1: '#38bdf8',
+    waveColor2: '#60a5fa',
+    waveColor3: '#818cf8',
+    cobrarGradientStart: '#0ea5e9',
+    cobrarGradientMid: '#2563eb',
+    cobrarGradientEnd: '#4f46e5',
+  },
+  {
+    id: 'esmeralda',
+    label: 'Esmeralda',
+    description: 'Verde fresco y cian',
+    customBorderHex: '#10b981',
+    customHoverHex: '#06b6d4',
+    waveColor1: '#34d399',
+    waveColor2: '#38bdf8',
+    waveColor3: '#6ee7b7',
+    cobrarGradientStart: '#10b981',
+    cobrarGradientMid: '#06b6d4',
+    cobrarGradientEnd: '#2563eb',
+  },
+  {
+    id: 'grafito',
+    label: 'Grafito',
+    description: 'Pizarra sobria y acero',
+    customBorderHex: '#475569',
+    customHoverHex: '#6366f1',
+    waveColor1: '#94a3b8',
+    waveColor2: '#64748b',
+    waveColor3: '#cbd5e1',
+    cobrarGradientStart: '#334155',
+    cobrarGradientMid: '#475569',
+    cobrarGradientEnd: '#0f172a',
+  },
+];
 
 export const POS_BORDER_COLOR_PRESETS: { hex: string; label: string }[] = [
   { hex: '#10b981', label: 'Esmeralda' },
@@ -416,6 +497,17 @@ export function sanitizePosDeviceDesign(raw: unknown): PosDeviceDesignConfig {
     cobrarGradientStart: normalizePosHexColor(src.cobrarGradientStart, d.cobrarGradientStart),
     cobrarGradientMid: normalizePosHexColor(src.cobrarGradientMid, d.cobrarGradientMid),
     cobrarGradientEnd: normalizePosHexColor(src.cobrarGradientEnd, d.cobrarGradientEnd),
+    cobrarIdleAnimation: ['none', 'pulse', 'shimmer'].includes(String(src.cobrarIdleAnimation))
+      ? (src.cobrarIdleAnimation as PosCobrarIdleAnimation)
+      : d.cobrarIdleAnimation,
+    modalEntranceAnim:
+      typeof src.modalEntranceAnim === 'boolean' ? src.modalEntranceAnim : d.modalEntranceAnim,
+    lightweightMode:
+      typeof src.lightweightMode === 'boolean' ? src.lightweightMode : d.lightweightMode,
+    contrastPolish:
+      typeof src.contrastPolish === 'boolean' ? src.contrastPolish : d.contrastPolish,
+    itemAddedFeedback:
+      typeof src.itemAddedFeedback === 'boolean' ? src.itemAddedFeedback : d.itemAddedFeedback,
   };
 }
 
@@ -504,6 +596,23 @@ function buildAuroraWaveDataUrl(
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
 
+function hexRelativeLuminance(hex: string): number {
+  const clean = normalizePosHexColor(hex, '#3b82f6').slice(1);
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+export function resolvePosCobrarTextColor(start: string, mid: string, end: string): string {
+  const lum =
+    hexRelativeLuminance(start) * 0.25 +
+    hexRelativeLuminance(mid) * 0.5 +
+    hexRelativeLuminance(end) * 0.25;
+  return lum > 0.48 ? '#0f172a' : '#ffffff';
+}
+
 export function applyPosDesignCssVars(
   target: HTMLElement | null,
   prefs: PosDeviceDesignConfig,
@@ -520,18 +629,34 @@ export function applyPosDesignCssVars(
   const gMid = normalizePosHexColor(prefs.cobrarGradientMid, d.cobrarGradientMid);
   const gEnd = normalizePosHexColor(prefs.cobrarGradientEnd, d.cobrarGradientEnd);
   const blurPx =
-    prefs.micaBlurStrength === 'off' ? '0px' : prefs.micaBlurStrength === 'medium' ? '20px' : '12px';
+    prefs.lightweightMode || prefs.micaBlurStrength === 'off'
+      ? '0px'
+      : prefs.micaBlurStrength === 'medium'
+        ? '20px'
+        : '12px';
+  const cobrarText = prefs.contrastPolish
+    ? resolvePosCobrarTextColor(gStart, gMid, gEnd)
+    : '#ffffff';
+  const cobrarIconBorder =
+    cobrarText === '#0f172a' ? 'rgba(15, 23, 42, 0.22)' : 'rgba(255, 255, 255, 0.28)';
 
   target.dataset.posDesign = prefs.designPreset;
-  target.dataset.posBlur = prefs.micaBlurStrength;
+  target.dataset.posBlur = prefs.lightweightMode ? 'off' : prefs.micaBlurStrength;
   target.dataset.posBorderWidth = prefs.borderWidthMode;
-  target.dataset.posShadow = prefs.cardShadowMode;
+  target.dataset.posShadow = prefs.lightweightMode ? 'none' : prefs.cardShadowMode;
   target.dataset.posHover = prefs.hoverColorMode;
   target.dataset.posWaves = prefs.showWaves ? 'on' : 'off';
+  target.dataset.posCobrarAnim = prefs.lightweightMode ? 'none' : prefs.cobrarIdleAnimation;
+  target.dataset.posModalAnim = prefs.lightweightMode || !prefs.modalEntranceAnim ? 'off' : 'on';
+  target.dataset.posLightweight = prefs.lightweightMode ? 'true' : 'false';
+  target.dataset.posContrast = prefs.contrastPolish ? 'on' : 'off';
+  target.dataset.posItemFeedback = prefs.itemAddedFeedback ? 'on' : 'off';
 
   target.style.setProperty('--pos-border-hex', borderHex);
   target.style.setProperty('--pos-hover-hex', hoverHex);
   target.style.setProperty('--pos-mica-blur', blurPx);
+  target.style.setProperty('--pos-cobrar-text', cobrarText);
+  target.style.setProperty('--pos-cobrar-border', cobrarIconBorder);
   target.style.setProperty(
     '--pos-gradient-cobrar',
     `linear-gradient(95deg, ${gStart} 0%, ${gMid} 48%, ${gEnd} 100%)`

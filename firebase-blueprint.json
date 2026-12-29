@@ -785,7 +785,7 @@
         "posTotalAnimationTarget": { "type": "string", "enum": ["total", "cobrar_button", "both"] },
         "posDesignConfig": {
           "type": "object",
-          "description": "Configuración global del preset visual del POS (Aurora Cristal o Clásico), bordes, hover, sombras, gradiente Cobrar y ondas."
+          "description": "Configuración global del preset visual del POS (Aurora Cristal o Clásico), paletas, bordes, hover, sombras, gradiente Cobrar, ondas, animación del botón Cobrar, transición de modales, modo ligero, pulido de contraste y micro-feedback."
         },
         "loginDesign": { "type": "string", "enum": ["glass_blur", "split_photo", "dark_aurora"] },
         "loginImageGlassUrl": { "type": "string", "maxLength": 90000 },
