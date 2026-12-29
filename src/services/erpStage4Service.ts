@@ -911,6 +911,7 @@ export async function createPosSale(params: {
   payments: SalePaymentInput[];
   cashTenderedTotal: number;
   cardSurcharge?: number;
+  globalDiscountAmount?: number;
   discountAuthorizedBy: string;
   discountAuthorizedByUid?: string;
   notes: string;
@@ -1270,6 +1271,38 @@ export async function createPosSale(params: {
               `Stock insuficiente en ${params.warehouse.code} para ${st.prodData.internalCode || st.prodData.name}: disponible libre ${Math.max(0, freeQty)}${reservedByOthers > 0 ? ` (reservado ${reservedByOthers})` : ''}, requerido ${requiredQty}.`
             );
           }
+        }
+      }
+
+      // Prorratear descuento global de toda la venta proporcionalmente entre los ítems con saldo positivo
+      const maxGlobalDiscount = round2(Math.max(0, subtotal - discountTotal));
+      const appliedGlobalDiscount = round2(
+        Math.min(maxGlobalDiscount, Math.max(0, Number(params.globalDiscountAmount) || 0))
+      );
+      if (appliedGlobalDiscount > 0 && saleItems.length > 0) {
+        const totalEligible = saleItems.reduce((acc, item) => acc + Math.max(0, item.lineTotal), 0);
+        const eligibleIndexes = saleItems
+          .map((item, idx) => (item.lineTotal > 0 ? idx : -1))
+          .filter((idx) => idx >= 0);
+        if (totalEligible > 0 && eligibleIndexes.length > 0) {
+          let allocated = 0;
+          eligibleIndexes.forEach((itemIdx, pos) => {
+            const item = saleItems[itemIdx];
+            const isLast = pos === eligibleIndexes.length - 1;
+            const share = isLast
+              ? round2(appliedGlobalDiscount - allocated)
+              : round2(
+                  Math.min(
+                    item.lineTotal,
+                    appliedGlobalDiscount * (item.lineTotal / totalEligible)
+                  )
+                );
+            const clampedShare = round2(Math.min(item.lineTotal, Math.max(0, share)));
+            allocated = round2(allocated + clampedShare);
+            item.discountAmount = round2(item.discountAmount + clampedShare);
+            item.lineTotal = round2(item.lineTotal - clampedShare);
+          });
+          discountTotal = round2(discountTotal + allocated);
         }
       }
 

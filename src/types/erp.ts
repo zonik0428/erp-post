@@ -1249,5 +1249,34 @@ export function resolveBranchFiscalCompany(
   };
 }
 
+export type DiscountRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'used';
+
+export interface DiscountRequest {
+  id: string;
+  branchId: string;
+  branchCode: string;
+  registerId: string;
+  registerCode: string;
+  requesterUid: string;
+  requesterName: string;
+  subtotal: number;
+  lineDiscountTotal: number;
+  globalDiscountAmount: number;
+  requestedDiscountTotal: number;
+  requestedDiscountPct: number;
+  reason: string;
+  itemsSummary: string;
+  itemCount: number;
+  status: DiscountRequestStatus;
+  expiresAtMs: number;
+  approvedMaxDiscount: number;
+  respondedByUid: string;
+  respondedByName: string;
+  responseNote: string;
+  usedSaleId: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 
 

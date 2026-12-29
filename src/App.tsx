@@ -24,6 +24,7 @@ import { AdminHubView, type AdminHubSubTab } from './components/AdminHubView.tsx
 import { CashControlSalesView } from './components/CashControlSalesView.tsx';
 import { CatalogProductsView } from './components/CatalogProductsView.tsx';
 import { ComprasView } from './components/ComprasView.tsx';
+import { DiscountApprovalCenter } from './components/DiscountApprovalCenter.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { InventoryWarehousesView } from './components/InventoryWarehousesView.tsx';
 import { LoginView } from './components/LoginView.tsx';
@@ -967,6 +968,8 @@ function ErpWorkspaceShell({
                 </div>
               );
             })()}
+
+            <DiscountApprovalCenter isSleeping={isSleeping} compact />
 
             <button
               type="button"

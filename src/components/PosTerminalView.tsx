@@ -22,10 +22,13 @@ import {
   Minus,
   Package,
   PauseCircle,
+  Percent,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  Send,
+  ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
   Star,
@@ -38,6 +41,7 @@ import {
   Wallet,
   WifiOff,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { useUiSettings } from '../context/UiSettingsContext.tsx';
@@ -90,7 +94,15 @@ import {
   PosVisualLockOverlay,
 } from './PosQuickTools.tsx';
 import { PrintableReceiptDocument } from './PrintableReceiptDocument.tsx';
+import { DiscountApprovalCenter } from './DiscountApprovalCenter.tsx';
 import { verifySupervisorPinForUser } from '../services/erpStage1Service.ts';
+import {
+  cancelDiscountRequest,
+  createDiscountRequest,
+  markDiscountRequestUsed,
+  playDiscountAlertChime,
+  subscribeDiscountRequestById,
+} from '../services/discountApprovalService.ts';
 import {
   cancelHeldOrder,
   closeCashSession,
@@ -134,6 +146,7 @@ import {
   type Customer,
   type CustomerDocType,
   type CustomerType,
+  type DiscountRequest,
   type DocumentSeries,
   type HeldOrder,
   type HeldOrderKind,
@@ -225,7 +238,15 @@ interface PersistedPosDraft {
   paymentRows?: CheckoutPaymentRow[];
   cashTenderedInput?: string;
   idempotencyKey?: string;
-  verifiedSupervisor?: { uid: string; name: string } | null;
+  verifiedSupervisor?: {
+    uid: string;
+    name: string;
+    maxDiscount?: number;
+    requestId?: string;
+    via?: 'pin' | 'remote';
+  } | null;
+  globalDiscountMode?: 'amount' | 'percent';
+  globalDiscountValue?: string;
   cart: PersistedPosCartLine[];
   cartPacks: PersistedPosPackLine[];
   updatedAt: number;
@@ -648,13 +669,31 @@ export function PosTerminalView({
     };
   }, []);
 
-  // Autorización de descuento por PIN de supervisor verificado (Paso 2)
-  const [verifiedSupervisor, setVerifiedSupervisor] = useState<{ uid: string; name: string } | null>(null);
+  // Autorización de descuento por PIN presencial o solicitud remota al Admin
+  const [verifiedSupervisor, setVerifiedSupervisor] = useState<{
+    uid: string;
+    name: string;
+    maxDiscount?: number;
+    requestId?: string;
+    via?: 'pin' | 'remote';
+  } | null>(null);
+  const [globalDiscountMode, setGlobalDiscountMode] = useState<'amount' | 'percent'>('amount');
+  const [globalDiscountValue, setGlobalDiscountValue] = useState('');
+  const [showGlobalDiscountRow, setShowGlobalDiscountRow] = useState(false);
+
   const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalTab, setPinModalTab] = useState<'pin' | 'remote'>('pin');
   const [pinSupervisorUid, setPinSupervisorUid] = useState('');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [verifyingPin, setVerifyingPin] = useState(false);
+
+  const [discountReqReason, setDiscountReqReason] = useState('');
+  const [activeDiscountReqId, setActiveDiscountReqId] = useState('');
+  const [activeDiscountReq, setActiveDiscountReq] = useState<DiscountRequest | null>(null);
+  const [sendingDiscountReq, setSendingDiscountReq] = useState(false);
+  const [discountReqError, setDiscountReqError] = useState('');
+  const [discountReqNowMs, setDiscountReqNowMs] = useState<number>(() => Date.now());
 
   const activeSupervisorPins = useMemo(
     () => supervisorPins.filter((p) => p.isActive),
@@ -803,7 +842,31 @@ export function PosTerminalView({
           typeof parsed.verifiedSupervisor.uid === 'string' &&
           typeof parsed.verifiedSupervisor.name === 'string'
         ) {
-          setVerifiedSupervisor(parsed.verifiedSupervisor);
+          setVerifiedSupervisor({
+            uid: parsed.verifiedSupervisor.uid,
+            name: parsed.verifiedSupervisor.name,
+            maxDiscount:
+              typeof parsed.verifiedSupervisor.maxDiscount === 'number'
+                ? parsed.verifiedSupervisor.maxDiscount
+                : undefined,
+            requestId:
+              typeof parsed.verifiedSupervisor.requestId === 'string'
+                ? parsed.verifiedSupervisor.requestId
+                : undefined,
+            via:
+              parsed.verifiedSupervisor.via === 'remote' || parsed.verifiedSupervisor.via === 'pin'
+                ? parsed.verifiedSupervisor.via
+                : undefined,
+          });
+        }
+        if (parsed.globalDiscountMode === 'amount' || parsed.globalDiscountMode === 'percent') {
+          setGlobalDiscountMode(parsed.globalDiscountMode);
+        }
+        if (typeof parsed.globalDiscountValue === 'string') {
+          setGlobalDiscountValue(parsed.globalDiscountValue);
+          if ((Number(parsed.globalDiscountValue) || 0) > 0) {
+            setShowGlobalDiscountRow(true);
+          }
         }
         const restoredCart = Array.isArray(parsed.cart)
           ? parsed.cart.filter(
@@ -873,6 +936,8 @@ export function PosTerminalView({
           cashTenderedInput,
           idempotencyKey,
           verifiedSupervisor,
+          globalDiscountMode,
+          globalDiscountValue,
           cart,
           cartPacks,
           updatedAt: Date.now(),
@@ -900,6 +965,8 @@ export function PosTerminalView({
     cashTenderedInput,
     idempotencyKey,
     verifiedSupervisor,
+    globalDiscountMode,
+    globalDiscountValue,
     cart,
     cartPacks,
   ]);
@@ -2038,15 +2105,15 @@ export function PosTerminalView({
     );
   }, [isWholesaleCustomer, branchConfigByProdId, selectedCustomerId, allPosCustomers]);
 
-  // Cálculos del carrito (productos + packs)
+  // Cálculos del carrito (productos + packs + descuento global)
   const cartTotals = useMemo(() => {
     let subtotal = 0;
-    let discountTotal = 0;
+    let lineDiscountTotal = 0;
     for (const line of cart) {
       const gross = Math.round(line.quantity * line.unitPrice * 100) / 100;
       const disc = Math.min(gross, Math.max(0, line.discountAmount));
       subtotal = Math.round((subtotal + gross) * 100) / 100;
-      discountTotal = Math.round((discountTotal + disc) * 100) / 100;
+      lineDiscountTotal = Math.round((lineDiscountTotal + disc) * 100) / 100;
     }
     for (const pl of cartPacks) {
       const rate =
@@ -2056,18 +2123,121 @@ export function PosTerminalView({
       const gross = Math.round(pl.quantity * rate * 100) / 100;
       const disc = Math.min(gross, Math.max(0, pl.discountAmount));
       subtotal = Math.round((subtotal + gross) * 100) / 100;
-      discountTotal = Math.round((discountTotal + disc) * 100) / 100;
+      lineDiscountTotal = Math.round((lineDiscountTotal + disc) * 100) / 100;
     }
-    const total = Math.round((subtotal - discountTotal) * 100) / 100;
+    const afterLine = Math.max(0, Math.round((subtotal - lineDiscountTotal) * 100) / 100);
+    const rawGlobal = Math.max(0, Number(globalDiscountValue) || 0);
+    let globalDiscountAmount = 0;
+    if (rawGlobal > 0 && afterLine > 0) {
+      if (globalDiscountMode === 'percent') {
+        const clampedPct = Math.min(100, rawGlobal);
+        globalDiscountAmount = Math.min(
+          afterLine,
+          Math.round(afterLine * (clampedPct / 100) * 100) / 100
+        );
+      } else {
+        globalDiscountAmount = Math.min(afterLine, Math.round(rawGlobal * 100) / 100);
+      }
+    }
+    const discountTotal = Math.round((lineDiscountTotal + globalDiscountAmount) * 100) / 100;
+    const total = Math.max(0, Math.round((subtotal - discountTotal) * 100) / 100);
     const taxTotal = Math.round((total - total / 1.18) * 100) / 100;
-    return { subtotal, discountTotal, taxTotal, total };
-  }, [cart, cartPacks]);
+    return {
+      subtotal,
+      lineDiscountTotal,
+      globalDiscountAmount,
+      discountTotal,
+      taxTotal,
+      total,
+    };
+  }, [cart, cartPacks, globalDiscountMode, globalDiscountValue]);
 
   useEffect(() => {
     if (cartTotals.discountTotal <= 0 && verifiedSupervisor) {
       setVerifiedSupervisor(null);
+      return;
+    }
+    if (
+      verifiedSupervisor &&
+      verifiedSupervisor.maxDiscount !== undefined &&
+      cartTotals.discountTotal > verifiedSupervisor.maxDiscount + 0.01
+    ) {
+      const cap = verifiedSupervisor.maxDiscount;
+      setVerifiedSupervisor(null);
+      setFeedback({
+        type: 'error',
+        text: `El descuento (${formatPEN(cartTotals.discountTotal)}) superó el máximo aprobado remotamente (${formatPEN(cap)}). Solicita o valida una nueva autorización.`,
+      });
     }
   }, [cartTotals.discountTotal, verifiedSupervisor]);
+
+  // Escucha en tiempo real (solo 1 documento) de la solicitud remota activa del cajero
+  const latestCartDiscountRef = useRef(cartTotals.discountTotal);
+  useEffect(() => {
+    latestCartDiscountRef.current = cartTotals.discountTotal;
+  }, [cartTotals.discountTotal]);
+
+  useEffect(() => {
+    if (!activeDiscountReqId || isSleeping) return;
+    const unsub = subscribeDiscountRequestById(
+      activeDiscountReqId,
+      (req) => {
+        if (!req) {
+          setActiveDiscountReqId('');
+          setActiveDiscountReq(null);
+          return;
+        }
+        setActiveDiscountReq(req);
+        if (req.status === 'approved') {
+          playDiscountAlertChime();
+          const currentDisc = latestCartDiscountRef.current;
+          setActiveDiscountReqId('');
+          if (req.approvedMaxDiscount + 0.01 >= currentDisc) {
+            setVerifiedSupervisor({
+              uid: req.respondedByUid,
+              name: req.respondedByName || 'Administrador',
+              maxDiscount: req.approvedMaxDiscount,
+              requestId: req.id,
+              via: 'remote',
+            });
+            setDiscountReqError('');
+            setPinModalOpen(false);
+            setFeedback({
+              type: 'success',
+              text: `Descuento aprobado remotamente por ${req.respondedByName || 'Administrador'} (máx. ${formatPEN(req.approvedMaxDiscount)}).`,
+            });
+          } else {
+            setDiscountReqError(
+              `El administrador aprobó hasta ${formatPEN(req.approvedMaxDiscount)}${req.responseNote ? ` — "${req.responseNote}"` : ''}. Ajusta tu descuento a ese monto o envía una nueva solicitud.`
+            );
+          }
+        } else if (req.status === 'rejected') {
+          playDiscountAlertChime();
+          setActiveDiscountReqId('');
+          setDiscountReqError(
+            `Solicitud rechazada por ${req.respondedByName || 'Administrador'}${req.responseNote ? `: "${req.responseNote}"` : '.'}`
+          );
+          setFeedback({
+            type: 'error',
+            text: `Descuento rechazado por ${req.respondedByName || 'Administrador'}.`,
+          });
+        } else if (req.status === 'cancelled' || req.status === 'used') {
+          setActiveDiscountReqId('');
+        }
+      },
+      (err) => {
+        setDiscountReqError(extractReadableError(err));
+      }
+    );
+    return () => unsub();
+  }, [activeDiscountReqId, isSleeping]);
+
+  useEffect(() => {
+    if (!activeDiscountReq || activeDiscountReq.status !== 'pending') return;
+    setDiscountReqNowMs(Date.now());
+    const id = window.setInterval(() => setDiscountReqNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeDiscountReq]);
 
   const triggerCartFeedback = (key: string) => {
     animTickRef.current += 1;
@@ -2370,6 +2540,9 @@ export function PosTerminalView({
   };
 
   const performClearCart = () => {
+    if (activeDiscountReqId && activeDiscountReq?.status === 'pending') {
+      void cancelDiscountRequest(activeDiscountReqId).catch(() => undefined);
+    }
     setCheckoutModalOpen(false);
     setConfirmClearCartOpen(false);
     setPaymentRows([]);
@@ -2382,6 +2555,13 @@ export function PosTerminalView({
     setActiveHeldOrderId(undefined);
     setActiveHeldOrderSnapshot(null);
     setVerifiedSupervisor(null);
+    setGlobalDiscountValue('');
+    setGlobalDiscountMode('amount');
+    setShowGlobalDiscountRow(false);
+    setActiveDiscountReqId('');
+    setActiveDiscountReq(null);
+    setDiscountReqReason('');
+    setDiscountReqError('');
   };
 
   const requestClearCart = () => {
@@ -2805,6 +2985,31 @@ export function PosTerminalView({
           });
         }
       }
+      // Prorratear descuento global en ítems de la proforma / pedido en espera
+      if (cartTotals.globalDiscountAmount > 0 && holdItems.length > 0) {
+        const netTotals = holdItems.map((it) =>
+          Math.max(0, round2Pos(it.quantity * it.unitPrice - it.discountAmount))
+        );
+        const totalEligible = netTotals.reduce((acc, n) => acc + n, 0);
+        const eligibleIndexes = netTotals
+          .map((n, idx) => (n > 0 ? idx : -1))
+          .filter((idx) => idx >= 0);
+        if (totalEligible > 0 && eligibleIndexes.length > 0) {
+          let allocated = 0;
+          eligibleIndexes.forEach((itemIdx, pos) => {
+            const avail = netTotals[itemIdx];
+            const isLast = pos === eligibleIndexes.length - 1;
+            const share = isLast
+              ? round2Pos(cartTotals.globalDiscountAmount - allocated)
+              : round2Pos(Math.min(avail, cartTotals.globalDiscountAmount * (avail / totalEligible)));
+            const clampedShare = round2Pos(Math.min(avail, Math.max(0, share)));
+            allocated = round2Pos(allocated + clampedShare);
+            holdItems[itemIdx].discountAmount = round2Pos(
+              holdItems[itemIdx].discountAmount + clampedShare
+            );
+          });
+        }
+      }
       const created = await createHeldOrder({
         actorUid: profile.uid,
         actorName: profile.fullName,
@@ -3124,6 +3329,12 @@ export function PosTerminalView({
     setPinSupervisorUid((prev) => prev || activeSupervisorPins[0]?.uid || '');
     setPinInput('');
     setPinError('');
+    setDiscountReqError('');
+    if (activeDiscountReq?.status === 'pending' && activeDiscountReq.expiresAtMs > Date.now()) {
+      setPinModalTab('remote');
+    } else {
+      setPinModalTab('pin');
+    }
     setPinModalOpen(true);
   };
 
@@ -3146,7 +3357,12 @@ export function PosTerminalView({
         setPinError(res.error || 'PIN de supervisor incorrecto.');
         return;
       }
-      setVerifiedSupervisor({ uid: res.supervisorUid, name: res.supervisorName });
+      if (activeDiscountReqId && activeDiscountReq?.status === 'pending') {
+        void cancelDiscountRequest(activeDiscountReqId).catch(() => undefined);
+        setActiveDiscountReqId('');
+        setActiveDiscountReq(null);
+      }
+      setVerifiedSupervisor({ uid: res.supervisorUid, name: res.supervisorName, via: 'pin' });
       setPinModalOpen(false);
       setPinInput('');
       setFeedback({
@@ -3158,6 +3374,66 @@ export function PosTerminalView({
     } finally {
       setVerifyingPin(false);
     }
+  };
+
+  const handleSendDiscountRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !activeBranch || !activeRegister) return;
+    if (cartTotals.discountTotal <= 0) {
+      setDiscountReqError('No hay descuento aplicado en el ticket.');
+      return;
+    }
+    setSendingDiscountReq(true);
+    setDiscountReqError('');
+    try {
+      if (activeDiscountReqId && activeDiscountReq?.status === 'pending') {
+        await cancelDiscountRequest(activeDiscountReqId).catch(() => undefined);
+      }
+      const summaryParts: string[] = [];
+      for (const line of cart) {
+        summaryParts.push(`${line.quantity}x ${line.product.name}`);
+      }
+      for (const pl of cartPacks) {
+        summaryParts.push(`${pl.quantity}x Pack ${pl.pack.name}`);
+      }
+      const itemsSummary = summaryParts.join(', ').slice(0, 400);
+      const itemCount = Math.max(1, cart.length + cartPacks.length);
+      const created = await createDiscountRequest({
+        branchId: activeBranch.id,
+        branchCode: activeBranch.code,
+        registerId: activeRegister.id,
+        registerCode: activeRegister.code,
+        requesterUid: profile.uid,
+        requesterName: profile.fullName,
+        subtotal: cartTotals.subtotal,
+        lineDiscountTotal: cartTotals.lineDiscountTotal,
+        globalDiscountAmount: cartTotals.globalDiscountAmount,
+        requestedDiscountTotal: cartTotals.discountTotal,
+        reason: discountReqReason,
+        itemsSummary,
+        itemCount,
+        ttlMinutes: 5,
+      });
+      setActiveDiscountReq(created);
+      setActiveDiscountReqId(created.id);
+      setDiscountReqNowMs(Date.now());
+    } catch (err) {
+      setDiscountReqError(extractReadableError(err));
+    } finally {
+      setSendingDiscountReq(false);
+    }
+  };
+
+  const handleCancelDiscountRequest = async () => {
+    if (!activeDiscountReqId) return;
+    try {
+      await cancelDiscountRequest(activeDiscountReqId);
+    } catch {
+      // ignorar si ya fue respondida o expirada
+    }
+    setActiveDiscountReqId('');
+    setActiveDiscountReq(null);
+    setDiscountReqError('');
   };
 
   const netPayableBase = useMemo(
@@ -3336,7 +3612,18 @@ export function PosTerminalView({
     if (discountRequiresPin && !verifiedSupervisor) {
       setFeedback({
         type: 'error',
-        text: `Autoriza el descuento (${discountPct.toFixed(1)}% supera ${maxFreeDiscountPct}%) con PIN de supervisor antes de cobrar.`,
+        text: `Autoriza el descuento (${discountPct.toFixed(1)}% supera ${maxFreeDiscountPct}%) con PIN presencial o aprobación remota del Administrador antes de cobrar.`,
+      });
+      return;
+    }
+    if (
+      verifiedSupervisor &&
+      verifiedSupervisor.maxDiscount !== undefined &&
+      cartTotals.discountTotal > verifiedSupervisor.maxDiscount + 0.01
+    ) {
+      setFeedback({
+        type: 'error',
+        text: `El descuento actual (${formatPEN(cartTotals.discountTotal)}) supera el tope aprobado remotamente (${formatPEN(verifiedSupervisor.maxDiscount)}).`,
       });
       return;
     }
@@ -3406,11 +3693,16 @@ export function PosTerminalView({
         payments: cleanPayments,
         cardSurcharge,
         cashTenderedTotal: cashRowAmount > 0 ? Number(cashTenderedInput) || cashRowAmount : 0,
+        globalDiscountAmount: cartTotals.globalDiscountAmount,
         discountAuthorizedBy: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.name ?? '') : '',
         discountAuthorizedByUid: cartTotals.discountTotal > 0 ? (verifiedSupervisor?.uid ?? '') : '',
         notes: saleNotes,
         heldOrderId: linkedHeldOrderId,
       });
+
+      if (verifiedSupervisor?.requestId) {
+        void markDiscountRequestUsed(verifiedSupervisor.requestId, res.sale.id).catch(() => undefined);
+      }
 
       if (linkedHeldOrderId) {
         setHiddenHeldOrderIds((prev) =>
@@ -3711,6 +4003,8 @@ export function PosTerminalView({
           >
             <Keyboard className="w-4 h-4" />
           </button>
+
+          <DiscountApprovalCenter isSleeping={isSleeping} compact />
 
           <button
             type="button"
@@ -5138,8 +5432,79 @@ export function PosTerminalView({
             )}
           </div>
 
-          {/* Descuentos autorizados con PIN + Totales + Botones */}
+          {/* Descuento global + autorización (PIN o remota) + Totales + Botones */}
           <div className="pos-aurora-ticket-footer pos-mica-divider p-4 border-t border-slate-200 bg-slate-50 space-y-3">
+            {/* Control compacto de descuento global sobre toda la lista */}
+            {(cart.length > 0 || cartPacks.length > 0) && (
+              !showGlobalDiscountRow && cartTotals.globalDiscountAmount <= 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowGlobalDiscountRow(true)}
+                  className="w-full py-1.5 px-2.5 text-[11px] font-medium text-slate-600 bg-white border border-dashed border-slate-300 rounded-lg hover:border-slate-400 hover:text-slate-900 cursor-pointer inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Percent className="w-3.5 h-3.5 text-amber-600" />
+                  Aplicar descuento global al ticket (S/ o %)
+                </button>
+              ) : (
+                <div className="p-2 rounded-lg bg-white border border-slate-200 flex items-center gap-2 text-xs">
+                  <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0">
+                    Desc. global
+                  </span>
+                  <div className="inline-flex rounded-md border border-slate-200 overflow-hidden shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setGlobalDiscountMode('amount')}
+                      className={`px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                        globalDiscountMode === 'amount'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      S/
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGlobalDiscountMode('percent')}
+                      className={`px-2 py-1 text-[11px] font-semibold cursor-pointer transition-colors border-l border-slate-200 ${
+                        globalDiscountMode === 'percent'
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      %
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    max={globalDiscountMode === 'percent' ? 100 : undefined}
+                    step="0.01"
+                    inputMode="decimal"
+                    value={globalDiscountValue}
+                    onChange={(e) => setGlobalDiscountValue(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full min-w-0 px-2 py-1 text-right font-mono text-xs bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:border-slate-400"
+                  />
+                  {cartTotals.globalDiscountAmount > 0 && (
+                    <span className="font-mono text-[11px] font-semibold text-amber-700 whitespace-nowrap shrink-0">
+                      -{formatPEN(cartTotals.globalDiscountAmount)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGlobalDiscountValue('');
+                      setShowGlobalDiscountRow(false);
+                    }}
+                    title="Quitar descuento global"
+                    className="p-1 text-slate-400 hover:text-red-600 cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )
+            )}
+
             {cartTotals.discountTotal > 0 && (() => {
               const discountPct =
                 cartTotals.subtotal > 0 ? (cartTotals.discountTotal / cartTotals.subtotal) * 100 : 0;
@@ -5148,19 +5513,35 @@ export function PosTerminalView({
                   ? companySettings.maxDiscountWithoutPinPercent
                   : 0;
               const requiresPin = discountPct > maxFreePct;
+              const isRemotePending =
+                Boolean(activeDiscountReq && activeDiscountReq.status === 'pending' && activeDiscountReq.expiresAtMs > Date.now());
 
               return (
                 <div
                   className={`p-2.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
                     verifiedSupervisor || !requiresPin
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                      : isRemotePending
+                        ? 'bg-sky-50 border-sky-200 text-sky-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
                   <div className="min-w-0">
                     {verifiedSupervisor ? (
-                      <span>
-                        Autorizado por: <strong className="text-emerald-950">{verifiedSupervisor.name}</strong>
+                      <span className="inline-flex items-center gap-1 flex-wrap">
+                        {verifiedSupervisor.via === 'remote' ? (
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
+                        ) : null}
+                        Autorizado por{' '}
+                        <strong className="text-emerald-950">{verifiedSupervisor.name}</strong>
+                        {verifiedSupervisor.via === 'remote' && verifiedSupervisor.maxDiscount !== undefined
+                          ? ` (remoto, máx. ${formatPEN(verifiedSupervisor.maxDiscount)})`
+                          : ''}
+                      </span>
+                    ) : isRemotePending ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 shrink-0 text-sky-700" />
+                        Esperando aprobación remota del Admin…
                       </span>
                     ) : !requiresPin ? (
                       <span>
@@ -5168,7 +5549,7 @@ export function PosTerminalView({
                       </span>
                     ) : (
                       <span>
-                        Descuento de {formatPEN(cartTotals.discountTotal)} ({discountPct.toFixed(1)}%) supera el límite de {maxFreePct}% y requiere PIN
+                        Descuento de {formatPEN(cartTotals.discountTotal)} ({discountPct.toFixed(1)}%) supera el límite de {maxFreePct}% y requiere autorización
                       </span>
                     )}
                   </div>
@@ -5177,8 +5558,18 @@ export function PosTerminalView({
                     onClick={openPinAuthModal}
                     className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-white text-slate-800 border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer shrink-0"
                   >
-                    <KeyRound className="w-3 h-3" />
-                    {verifiedSupervisor ? 'Cambiar PIN' : requiresPin ? 'Autorizar PIN' : 'Supervisión'}
+                    {isRemotePending ? (
+                      <Clock className="w-3 h-3" />
+                    ) : (
+                      <KeyRound className="w-3 h-3" />
+                    )}
+                    {verifiedSupervisor
+                      ? 'Cambiar'
+                      : isRemotePending
+                        ? 'Ver estado'
+                        : requiresPin
+                          ? 'Autorizar'
+                          : 'Supervisión'}
                   </button>
                 </div>
               );
@@ -5189,12 +5580,32 @@ export function PosTerminalView({
                 <span>Subtotal</span>
                 <span className="font-mono tabular-nums">{formatPEN(cartTotals.subtotal)}</span>
               </div>
-              {cartTotals.discountTotal > 0 && (
+              {cartTotals.lineDiscountTotal > 0 && cartTotals.globalDiscountAmount > 0 ? (
+                <>
+                  <div className="flex justify-between text-amber-700 font-medium">
+                    <span>Desc. por producto</span>
+                    <span className="font-mono tabular-nums">-{formatPEN(cartTotals.lineDiscountTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-amber-700 font-medium">
+                    <span>
+                      Desc. global
+                      {globalDiscountMode === 'percent' && (Number(globalDiscountValue) || 0) > 0
+                        ? ` (${Number(globalDiscountValue)}%)`
+                        : ''}
+                    </span>
+                    <span className="font-mono tabular-nums">-{formatPEN(cartTotals.globalDiscountAmount)}</span>
+                  </div>
+                </>
+              ) : cartTotals.discountTotal > 0 ? (
                 <div className="flex justify-between text-amber-700 font-medium">
-                  <span>Descuentos</span>
+                  <span>
+                    {cartTotals.globalDiscountAmount > 0
+                      ? `Desc. global${globalDiscountMode === 'percent' && (Number(globalDiscountValue) || 0) > 0 ? ` (${Number(globalDiscountValue)}%)` : ''}`
+                      : 'Descuentos'}
+                  </span>
                   <span className="font-mono tabular-nums">-{formatPEN(cartTotals.discountTotal)}</span>
                 </div>
-              )}
+              ) : null}
               <div className="flex justify-between text-slate-600">
                 <span>IGV (18% incluido)</span>
                 <span className="font-mono tabular-nums">{formatPEN(cartTotals.taxTotal)}</span>
@@ -6939,94 +7350,305 @@ export function PosTerminalView({
         </div>
       )}
 
-      {/* MODAL AUTORIZACIÓN DE DESCUENTO CON PIN DE SUPERVISOR */}
+      {/* MODAL AUTORIZACIÓN DE DESCUENTO: PIN PRESENCIAL O SOLICITUD REMOTA AL ADMIN */}
       {pinModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4 print:hidden">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 overflow-hidden">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full text-slate-900 overflow-hidden shadow-xl">
             <div className="pos-aurora-modal-header px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-amber-600" />
-                <h2 className="text-base font-semibold text-slate-900">Autorizar Descuento con PIN</h2>
+                {pinModalTab === 'remote' ? (
+                  <ShieldCheck className="w-4 h-4 text-sky-600" />
+                ) : (
+                  <KeyRound className="w-4 h-4 text-amber-600" />
+                )}
+                <h2 className="text-base font-semibold text-slate-900">Autorizar Descuento</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setPinModalOpen(false)}
                 className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Cerrar ventana"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleVerifySupervisorPin} className="p-6 space-y-4 text-xs">
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
-                <span className="text-slate-600">Descuento total solicitado</span>
-                <span className="font-mono text-sm font-bold text-amber-700">
-                  {formatPEN(cartTotals.discountTotal)}
-                </span>
-              </div>
 
-              {activeSupervisorPins.length === 0 ? (
-                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
-                  No hay supervisores con PIN configurado. Un administrador o encargado debe crear su PIN Supervisor en el panel.
+            <div className="pos-aurora-modal-tabs px-6 py-2.5 border-b border-slate-200 bg-slate-50 flex gap-2">
+              <button
+                type="button"
+                data-active={pinModalTab === 'pin' ? 'true' : 'false'}
+                onClick={() => setPinModalTab('pin')}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                  pinModalTab === 'pin'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                PIN presencial
+              </button>
+              <button
+                type="button"
+                data-active={pinModalTab === 'remote' ? 'true' : 'false'}
+                onClick={() => setPinModalTab('remote')}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
+                  pinModalTab === 'remote'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Send className="w-3.5 h-3.5" />
+                Solicitar al Admin
+                {activeDiscountReq?.status === 'pending' &&
+                  activeDiscountReq.expiresAtMs > discountReqNowMs && (
+                    <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+                  )}
+              </button>
+            </div>
+
+            {pinModalTab === 'pin' ? (
+              <form onSubmit={handleVerifySupervisorPin} className="p-6 space-y-4 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
+                  <span className="text-slate-600">Descuento total solicitado</span>
+                  <span className="font-mono text-sm font-bold text-amber-700">
+                    {formatPEN(cartTotals.discountTotal)}
+                  </span>
                 </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">Supervisor autorizador *</label>
-                    <select
-                      required
-                      value={pinSupervisorUid}
-                      onChange={(e) => setPinSupervisorUid(e.target.value)}
-                      className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
-                    >
-                      {activeSupervisorPins.map((sp) => (
-                        <option key={sp.uid} value={sp.uid}>
-                          {sp.fullName} (@{sp.username})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
 
-                  <div>
-                    <label className="block font-medium text-slate-700 mb-1">PIN de autorización (4 a 6 dígitos) *</label>
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      pattern="\d{4,6}"
-                      maxLength={6}
-                      required
-                      autoFocus
-                      value={pinInput}
-                      onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="••••"
-                      className="w-full px-3 py-2.5 font-mono text-center tracking-widest text-base bg-white text-slate-900 border border-slate-300 rounded-lg"
-                    />
+                {activeSupervisorPins.length === 0 ? (
+                  <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                    No hay supervisores con PIN configurado. Usa la pestaña &ldquo;Solicitar al Admin&rdquo; o pide que creen un PIN Supervisor.
                   </div>
-                </>
-              )}
+                ) : (
+                  <>
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">Supervisor autorizador *</label>
+                      <select
+                        required
+                        value={pinSupervisorUid}
+                        onChange={(e) => setPinSupervisorUid(e.target.value)}
+                        className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg"
+                      >
+                        {activeSupervisorPins.map((sp) => (
+                          <option key={sp.uid} value={sp.uid}>
+                            {sp.fullName} (@{sp.username})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-              {pinError && (
-                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
-                  {pinError}
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">PIN de autorización (4 a 6 dígitos) *</label>
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        pattern="\d{4,6}"
+                        maxLength={6}
+                        required
+                        autoFocus
+                        value={pinInput}
+                        onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="••••"
+                        className="w-full px-3 py-2.5 font-mono text-center tracking-widest text-base bg-white text-slate-900 border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {pinError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                    {pinError}
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPinModalOpen(false)}
+                    className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={verifyingPin || activeSupervisorPins.length === 0 || pinInput.length < 4}
+                    className="px-4 py-2 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
+                  >
+                    {verifyingPin ? 'Verificando...' : 'Validar PIN'}
+                  </button>
                 </div>
-              )}
+              </form>
+            ) : (
+              <div className="p-6 space-y-4 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-mono font-medium text-slate-900">{formatPEN(cartTotals.subtotal)}</span>
+                  </div>
+                  {cartTotals.lineDiscountTotal > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Desc. por producto</span>
+                      <span className="font-mono text-amber-700">-{formatPEN(cartTotals.lineDiscountTotal)}</span>
+                    </div>
+                  )}
+                  {cartTotals.globalDiscountAmount > 0 && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>Desc. global</span>
+                      <span className="font-mono text-amber-700">-{formatPEN(cartTotals.globalDiscountAmount)}</span>
+                    </div>
+                  )}
+                  <div className="pt-1.5 border-t border-slate-200 flex justify-between items-center">
+                    <span className="font-semibold text-slate-800">Descuento solicitado</span>
+                    <span className="font-mono text-sm font-bold text-amber-700">
+                      {formatPEN(cartTotals.discountTotal)} (
+                      {cartTotals.subtotal > 0
+                        ? ((cartTotals.discountTotal / cartTotals.subtotal) * 100).toFixed(1)
+                        : '0.0'}
+                      %)
+                    </span>
+                  </div>
+                </div>
 
-              <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPinModalOpen(false)}
-                  className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={verifyingPin || activeSupervisorPins.length === 0 || pinInput.length < 4}
-                  className="px-4 py-2 font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
-                >
-                  {verifyingPin ? 'Verificando...' : 'Validar PIN'}
-                </button>
+                {activeDiscountReq?.status === 'pending' &&
+                activeDiscountReq.expiresAtMs > discountReqNowMs ? (
+                  (() => {
+                    const remainingSec = Math.max(
+                      0,
+                      Math.floor((activeDiscountReq.expiresAtMs - discountReqNowMs) / 1000)
+                    );
+                    const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+                    const ss = String(remainingSec % 60).padStart(2, '0');
+                    return (
+                      <div className="space-y-4">
+                        <div className="p-4 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-center space-y-2">
+                          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-sky-200 text-sky-700 font-semibold">
+                            <Clock className="w-3.5 h-3.5 animate-pulse" />
+                            Esperando respuesta del Admin ({mm}:{ss})
+                          </div>
+                          <p className="text-[11px] text-sky-800">
+                            Se envió una alerta en tiempo real al administrador. Cuando apruebe, esta venta se desbloqueará automáticamente.
+                          </p>
+                          {activeDiscountReq.reason && (
+                            <p className="text-[11px] text-sky-700 italic">
+                              Motivo: &ldquo;{activeDiscountReq.reason}&rdquo;
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPinModalOpen(false)}
+                            className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                          >
+                            Seguir en caja
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelDiscountRequest}
+                            className="px-4 py-2 font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 cursor-pointer inline-flex items-center gap-1.5"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            Cancelar solicitud
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <form onSubmit={handleSendDiscountRequest} className="space-y-4">
+                    {activeDiscountReq?.status === 'pending' &&
+                      activeDiscountReq.expiresAtMs <= discountReqNowMs && (
+                        <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800">
+                          La solicitud anterior expiró. Puedes enviar una nueva solicitud al administrador.
+                        </div>
+                      )}
+
+                    {activeDiscountReq?.status === 'approved' &&
+                      activeDiscountReq.approvedMaxDiscount + 0.01 < cartTotals.discountTotal && (
+                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                          <p>
+                            Aprobado hasta{' '}
+                            <strong className="font-mono">
+                              {formatPEN(activeDiscountReq.approvedMaxDiscount)}
+                            </strong>{' '}
+                            por {activeDiscountReq.respondedByName || 'Administrador'}.
+                            {activeDiscountReq.responseNote
+                              ? ` Nota: "${activeDiscountReq.responseNote}"`
+                              : ''}
+                          </p>
+                          {cartTotals.globalDiscountAmount > 0 &&
+                            activeDiscountReq.approvedMaxDiscount >= cartTotals.lineDiscountTotal && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const maxGlobalAllowed = Math.max(
+                                    0,
+                                    round2Pos(
+                                      activeDiscountReq.approvedMaxDiscount -
+                                        cartTotals.lineDiscountTotal
+                                    )
+                                  );
+                                  setGlobalDiscountMode('amount');
+                                  setGlobalDiscountValue(maxGlobalAllowed.toFixed(2));
+                                  setVerifiedSupervisor({
+                                    uid: activeDiscountReq.respondedByUid,
+                                    name: activeDiscountReq.respondedByName || 'Administrador',
+                                    maxDiscount: activeDiscountReq.approvedMaxDiscount,
+                                    requestId: activeDiscountReq.id,
+                                    via: 'remote',
+                                  });
+                                  setDiscountReqError('');
+                                  setPinModalOpen(false);
+                                }}
+                                className="px-3 py-1.5 text-[11px] font-semibold text-white bg-emerald-600 rounded-md hover:bg-emerald-700 cursor-pointer"
+                              >
+                                Ajustar desc. global al monto aprobado
+                              </button>
+                            )}
+                        </div>
+                      )}
+
+                    {discountReqError && (
+                      <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700">
+                        {discountReqError}
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block font-medium text-slate-700 mb-1">
+                        Motivo para el administrador (opcional)
+                      </label>
+                      <textarea
+                        rows={2}
+                        maxLength={240}
+                        value={discountReqReason}
+                        onChange={(e) => setDiscountReqReason(e.target.value)}
+                        placeholder="Ej: Cliente frecuente, lleva varios productos, empaque con detalle..."
+                        className="w-full px-3 py-2 bg-white text-slate-900 border border-slate-300 rounded-lg resize-none"
+                      />
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-200 flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPinModalOpen(false)}
+                        className="px-4 py-2 text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={sendingDiscountReq || cartTotals.discountTotal <= 0}
+                        className="px-4 py-2 font-semibold text-white bg-sky-600 rounded-lg hover:bg-sky-700 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {sendingDiscountReq ? 'Enviando...' : 'Enviar solicitud al Admin'}
+                      </button>
+                    </div>
+                  </form>
+                )}
               </div>
-            </form>
+            )}
           </div>
         </div>
       )}

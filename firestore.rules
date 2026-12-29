@@ -793,5 +793,85 @@ service cloud.firestore {
         isValidPublicLoginBranding(request.resource.data);
       allow delete: if false;
     }
+
+    match /discount_requests/{requestId} {
+      allow get: if requestId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || hasPerms('pos_ventas', ['autorizar']) || (request.auth != null && resource != null && resource.data.requesterUid == request.auth.uid));
+      allow list: if isAdmin() || hasPerms('pos_ventas', ['autorizar']) || (request.auth != null && resource.data.requesterUid == request.auth.uid);
+      allow create: if requestId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        (isAdmin() || (hasPerms('pos_ventas', ['crear']) && hasBranch(request.resource.data.branchCode))) &&
+        request.resource.data.keys().hasAll([
+          'branchId', 'branchCode', 'registerId', 'registerCode',
+          'requesterUid', 'requesterName', 'subtotal', 'lineDiscountTotal',
+          'globalDiscountAmount', 'requestedDiscountTotal', 'requestedDiscountPct',
+          'reason', 'itemsSummary', 'itemCount', 'status', 'expiresAtMs',
+          'approvedMaxDiscount', 'respondedByUid', 'respondedByName',
+          'responseNote', 'usedSaleId', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.keys().hasOnly([
+          'branchId', 'branchCode', 'registerId', 'registerCode',
+          'requesterUid', 'requesterName', 'subtotal', 'lineDiscountTotal',
+          'globalDiscountAmount', 'requestedDiscountTotal', 'requestedDiscountPct',
+          'reason', 'itemsSummary', 'itemCount', 'status', 'expiresAtMs',
+          'approvedMaxDiscount', 'respondedByUid', 'respondedByName',
+          'responseNote', 'usedSaleId', 'createdAt', 'updatedAt'
+        ]) &&
+        request.resource.data.requesterUid == request.auth.uid &&
+        request.resource.data.requesterName is string && request.resource.data.requesterName.size() <= 120 &&
+        request.resource.data.branchId is string && request.resource.data.branchId.size() <= 128 &&
+        request.resource.data.branchCode is string && request.resource.data.branchCode.size() <= 32 &&
+        request.resource.data.registerId is string && request.resource.data.registerId.size() <= 128 &&
+        request.resource.data.registerCode is string && request.resource.data.registerCode.size() <= 32 &&
+        request.resource.data.subtotal is number && request.resource.data.subtotal >= 0 &&
+        request.resource.data.lineDiscountTotal is number && request.resource.data.lineDiscountTotal >= 0 &&
+        request.resource.data.globalDiscountAmount is number && request.resource.data.globalDiscountAmount >= 0 &&
+        request.resource.data.requestedDiscountTotal is number && request.resource.data.requestedDiscountTotal > 0 &&
+        request.resource.data.requestedDiscountPct is number && request.resource.data.requestedDiscountPct >= 0 && request.resource.data.requestedDiscountPct <= 100 &&
+        request.resource.data.reason is string && request.resource.data.reason.size() <= 240 &&
+        request.resource.data.itemsSummary is string && request.resource.data.itemsSummary.size() <= 400 &&
+        request.resource.data.itemCount is int && request.resource.data.itemCount >= 1 && request.resource.data.itemCount <= 200 &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.expiresAtMs is number && request.resource.data.expiresAtMs > 0 &&
+        request.resource.data.approvedMaxDiscount == 0 &&
+        request.resource.data.respondedByUid == '' &&
+        request.resource.data.respondedByName == '' &&
+        request.resource.data.responseNote == '' &&
+        request.resource.data.usedSaleId == '' &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if requestId.matches('^[a-zA-Z0-9_-]{1,128}$') &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          (
+            (isAdmin() || hasPerms('pos_ventas', ['autorizar'])) &&
+            resource.data.status == 'pending' &&
+            request.resource.data.status in ['approved', 'rejected'] &&
+            request.resource.data.respondedByUid == request.auth.uid &&
+            request.resource.data.respondedByName is string && request.resource.data.respondedByName.size() <= 120 &&
+            request.resource.data.responseNote is string && request.resource.data.responseNote.size() <= 240 &&
+            request.resource.data.approvedMaxDiscount is number && request.resource.data.approvedMaxDiscount >= 0 &&
+            (request.resource.data.status != 'approved' || request.resource.data.approvedMaxDiscount > 0) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'approvedMaxDiscount', 'respondedByUid', 'respondedByName', 'responseNote', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth != null &&
+            resource.data.requesterUid == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            request.resource.data.status == 'cancelled' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            request.auth != null &&
+            resource.data.requesterUid == request.auth.uid &&
+            resource.data.status == 'approved' &&
+            request.resource.data.status == 'used' &&
+            request.resource.data.usedSaleId is string && request.resource.data.usedSaleId.size() <= 128 &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'usedSaleId', 'updatedAt'])
+          )
+        );
+      allow delete: if requestId.matches('^[a-zA-Z0-9_-]{1,128}$') && isAdmin();
+    }
   }
 }

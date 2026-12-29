@@ -830,6 +830,44 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["version", "updatedByUid", "updatedAt"]
+    },
+    "DiscountRequest": {
+      "title": "DiscountRequest",
+      "description": "Solicitudes de autorización remota de descuento en tiempo real desde POS hacia administradores y supervisores.",
+      "type": "object",
+      "properties": {
+        "branchId": { "type": "string", "maxLength": 128 },
+        "branchCode": { "type": "string", "maxLength": 32 },
+        "registerId": { "type": "string", "maxLength": 128 },
+        "registerCode": { "type": "string", "maxLength": 32 },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "requesterName": { "type": "string", "maxLength": 120 },
+        "subtotal": { "type": "number" },
+        "lineDiscountTotal": { "type": "number" },
+        "globalDiscountAmount": { "type": "number" },
+        "requestedDiscountTotal": { "type": "number" },
+        "requestedDiscountPct": { "type": "number" },
+        "reason": { "type": "string", "maxLength": 240 },
+        "itemsSummary": { "type": "string", "maxLength": 400 },
+        "itemCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled", "used"] },
+        "expiresAtMs": { "type": "number" },
+        "approvedMaxDiscount": { "type": "number" },
+        "respondedByUid": { "type": "string", "maxLength": 128 },
+        "respondedByName": { "type": "string", "maxLength": 120 },
+        "responseNote": { "type": "string", "maxLength": 240 },
+        "usedSaleId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "branchId", "branchCode", "registerId", "registerCode",
+        "requesterUid", "requesterName", "subtotal", "lineDiscountTotal",
+        "globalDiscountAmount", "requestedDiscountTotal", "requestedDiscountPct",
+        "reason", "itemsSummary", "itemCount", "status", "expiresAtMs",
+        "approvedMaxDiscount", "respondedByUid", "respondedByName",
+        "responseNote", "usedSaleId", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -968,6 +1006,10 @@
     "/public_branding/{docId}": {
       "schema": { "$ref": "#/entities/PublicLoginBranding" },
       "description": "Apariencia pública del login sincronizada para todas las sedes y PCs."
+    },
+    "/discount_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/DiscountRequest" },
+      "description": "Solicitudes de autorización remota de descuentos en tiempo real desde POS."
     }
   }
 }
